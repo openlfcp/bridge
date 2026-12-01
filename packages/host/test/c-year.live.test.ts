@@ -2,7 +2,8 @@
 // past the seven-day cleanup) checks the generator, the measures and that the cleanup of C leaves
 // control_exec whole. `pnpm c-year` (LFCP_C_YEAR=1) runs the year of T§3 — 365 days, 20
 // transitions a day per binding — and holds it to the budget of A§3.5; LFCP_C_DAYS and
-// LFCP_C_TRANSITIONS change it, LFCP_C_REPORT names a JSON file for the figures. The nightly
+// LFCP_C_TRANSITIONS change it, LFCP_C_REPORT names a JSON file for the figures;
+// `pnpm c-year:scaled` runs a few shorter sizes and extrapolates them to the year. The nightly
 // c-year.yml runs it. Skipped without LFCP_SERVER_BIN.
 
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -42,7 +43,7 @@ afterAll(async () => {
 
 describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
   it(`writes ${days} days of C within the budget; control_exec keeps the dedup evidence`, {
-    timeout: year ? 6 * 3_600_000 : 600_000,
+    timeout: year || days > 14 ? 6 * 3_600_000 : 600_000,
   }, async () => {
     const live = server as LiveServer;
     const dir = mkdtempSync(join(tmpdir(), "lfcp-c-year-"));
@@ -115,10 +116,18 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(history.units).toBeGreaterThan(0);
       expect(history.snapshots).toBeGreaterThan(0);
       // Over budget fails the run: a release blocker (A§3.5, T§3). There is no report-only mode.
-      expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
-      expect(cold.coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
-      expect(cold.maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
-      expect(admission.ms).toBeLessThanOrEqual(BUDGET.admissionMs);
+      // Every breach is collected and reported together, so one run shows all four measures.
+      const breaches = (
+        [
+          ["historyBytes", history.total, BUDGET.historyBytes],
+          ["coldMs", cold.coldMs, BUDGET.coldMs],
+          ["maxRssBytes", cold.maxRssBytes, BUDGET.maxRssBytes],
+          ["admissionMs", admission.ms, BUDGET.admissionMs],
+        ] as const
+      )
+        .filter(([, got, max]) => got > max)
+        .map(([name, got, max]) => `${name}: ${got} > ${max}`);
+      expect(breaches, `over the A§3.5 budget:\n${breaches.join("\n")}`).toEqual([]);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
