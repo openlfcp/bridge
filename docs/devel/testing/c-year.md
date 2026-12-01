@@ -58,8 +58,31 @@ The year prints its progress once a simulated week with the elapsed time, and th
 `docs/NAVIGATOR.md`). `LFCP_C_DAYS` and `LFCP_C_TRANSITIONS` change the year; `LFCP_C_REPORT` names a
 JSON file for the figures. A whole year takes hours: run it in CI, not locally.
 
+`pnpm c-year:scaled` (`scripts/c-year-scaled.mjs`) runs 14, 28 and 56 days (`--days`; 20 transitions a day,
+about 7 minutes in all), fits each measure's growth on the unit count and extrapolates it to 365 days
+against the same budget; it fails when a projection is over budget or a measure grows worse than linear
+(exponent over 1.15). `--reports a.json,b.json` fits figures already taken. A run reports every budget
+breach together, not only the first.
+
 Every `pnpm test` with a server runs eight sparse days (past the cleanup) through the same checks.
 
 `.github/workflows/c-year.yml` runs the year nightly on `macos-15`, `macos-15-intel` and `macos-26`
 (the server built at `server.lock`, the SDK packed at `sdk-ts.lock`), nightly (`schedule`) for the whole year,
 and any length by `workflow_dispatch`. The figures are the job summary and the `c-year-<runner>` artifact.
+
+## Measurement note (2026-12-01, sdk-ts `a2efb02`, server `c12c3dd`, Linux, 20 transitions a day)
+
+| Days | Units | coldMs | admissionMs | maxRssBytes | historyBytes |
+|---|---|---|---|---|---|
+| 14 | 791 | 2548 | 203 | 217 MB | 0.43 MB |
+| 28 | 1584 | 7167 | 417 | 303 MB | 0.88 MB |
+| 56 | 3191 | 21262 | 803 | 359 MB | 1.87 MB |
+
+Units, admission and history grow linearly. The cold connection does not (exponent about 1.5,
+2.8x for 2x the units): a CPU profile of the cold client puts about half its time in
+`InMemoryLfcpStorage` of `@openlfcp/storage` (sdk-ts): `#at()` scans every stored unit and builds a tuple
+string per row on each `recordSeen`, and `stage()` copies every map on each write. Both are O(history)
+per unit, so O(n^2) in all; the rest is signature verification (linear). The year's peak memory
+(about 0.97 GB projected) is the same storage holding the whole history plus the staged copies. The fix
+belongs in sdk-ts (index units by (resource, actor, seq); stage by journal instead of copying), not in
+the bridge; then move `sdk-ts.lock`.
