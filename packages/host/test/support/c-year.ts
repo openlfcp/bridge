@@ -114,8 +114,8 @@ export interface YearResult {
   readonly wallMs: number;
   stop(): Promise<void>;
   /**
-   * Admission of the whole history (A§3.5): a fresh profile over the bridge's stored units, as at a
-   * restart with no state (replayStored). After stop().
+   * The bridge's replay of every unit it holds through a fresh profile, as at a restart with no
+   * state (replayStored), for reference; A§3.5's admission is the cold client's. After stop().
    */
   admitHistory(): Promise<{ readonly ms: number; readonly units: number }>;
 }
@@ -123,9 +123,22 @@ export interface YearResult {
 /** The measures of a new personal client's cold connection (c-year-cold.mjs, its own process). */
 export interface ColdResult {
   readonly coldMs: number;
+  /** The admission of the whole history: the Snapshot's load against its units, then the tail. */
   readonly admissionMs: number;
+  readonly admittedUnits: number;
+  /** The units of C fetched before the Snapshot, which carry its changes (§2.5). */
+  readonly coveredUnits: number;
+  /** Whether the Snapshot loaded; otherwise the client replayed every unit. */
+  readonly snapshotLoaded: boolean;
+  readonly phases: Readonly<Record<string, number>>;
   readonly maxRssBytes: number;
 }
+
+/**
+ * The cold client's V8 heap limits (the owner's Q-16/Q-17): a client's heap, its young generation
+ * small, so that peak RSS is the client's working set rather than garbage V8 lets accumulate.
+ */
+export const COLD_NODE_FLAGS = ["--max-old-space-size=200", "--max-semi-space-size=4"] as const;
 
 /**
  * How long the cold client may run before it is killed. Far above the 10 s budget, so that an
@@ -154,10 +167,21 @@ export async function coldConnect(
   const started = Date.now();
   let stdout: string;
   try {
-    ({ stdout } = await promisify(execFile)(process.execPath, [script, arg], {
-      timeout: timeoutMs,
-      maxBuffer: 1 << 20,
-    }));
+    ({ stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        ...COLD_NODE_FLAGS,
+        ...(process.env.LFCP_COLD_PROF
+          ? ["--cpu-prof", `--cpu-prof-dir=${process.env.LFCP_COLD_PROF}`]
+          : []),
+        script,
+        arg,
+      ],
+      {
+        timeout: timeoutMs,
+        maxBuffer: 1 << 20,
+      },
+    ));
   } catch (e) {
     throw new Error(coldFailure(e, Date.now() - started, timeoutMs), { cause: e });
   }
