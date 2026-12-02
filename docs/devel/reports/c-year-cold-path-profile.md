@@ -52,7 +52,9 @@ last sample of the phase's frames) give their whole time.
 | Key derivation (`deriveActorDataKey`, once per unit) | 204 / 204 (1.6%) | 175 / 175 (1.4%) | 343 / 343 (1.4%) |
 | DEK commitment (`dekCommitment`, once per unit) | 25 / 42 (0.3%) | 48 / 109 (0.9%) | 46 / 86 (0.4%) |
 | AEAD (`decryptDataUnit`, `@noble/ciphers` ChaCha20-Poly1305) | 270 / 270 (2.1%) | 273 / 273 (2.2%) | 437 / 437 (1.8%) |
-| Storage transactions (`commit`, `transaction`) | 41 / 41 (0.3%) | 32 / 32 (0.3%) | 55 / 55 (0.2%) |
+| Storage transactions (`commit`, `apply` of `InMemoryLfcpStorage`; the `DATA_BATCH` `commit`) | 0 / 0 (no sample) | 0 / 0 (no sample) | 10 / 21 (0.1%) |
+| Storage reads (`InMemoryLfcpStorage`, the client's storage rows; mostly `dekResolver`'s `epochs()` and its deep copy, once per unit) | 64 / 94 (0.7%) | 97 / 120 (1.0%) | 182 / 208 (0.9%) |
+| The harness's SeenUnits (`ActorSeenUnits` in the cold client, test code, not sdk-ts) | 353 / 381 (3.0%) | 247 / 266 (2.1%) | 311 / 330 (1.4%) |
 | Network wait: idle in the units window | 325 (2.6%) | 366 (2.9%) | 695 (2.9%) |
 | `parseDataUnit` (twice per unit) | 769 / 1387 (11.0%) | 1105 / 1832 (14.7%) | 1910 / 2928 (12.0%) |
 | Profile `decode` (`unframeChange`, `checkChange`) | 1226 / 1362 (10.8%) | 1208 / 1338 (10.7%) | 2380 / 2677 (11.0%) |
@@ -68,6 +70,7 @@ last sample of the phase's frames) give their whole time.
 | of which `refusedChangeHash` | 94 / 437 (3.5%) | 50 / 389 (3.1%) | 104 / 816 (3.4%) |
 | of which `entryDiagnostics` | 346 / 346 (2.8%) | 489 / 489 (3.9%) | 858 / 858 (3.5%) |
 | of which Automerge `load` | 269 / 269 (2.1%) | 247 / 247 (2.0%) | 665 / 665 (2.7%) |
+| of which `#commit` (ServiceControl admission's bookkeeping, not storage) | 41 / 41 (0.3%) | 32 / 32 (0.3%) | 33 / 33 (0.1%) |
 
 Of the 1387 ms of `parseDataUnit` on macos-15, 749 ms is the cold client's own call (for
 `controlHead` and the actor) and 633 ms the call in `verifyUnit`.
@@ -80,41 +83,88 @@ window counts as network wait, so the wait per range is at most 325 / 22 ≈ 15 
 macos-26, 32 ms on macos-15-intel), and the units phase spends at most 2.6–2.9% of the cold
 connection waiting on the network.
 
-**Storage transactions.** The cold client stores in `InMemoryLfcpStorage`: `fetchCovered` stores
-nothing, and the sync client's writes (one transaction per `DATA_BATCH` in the pinned sdk-ts) take
-41 ms. This is the measurement limit: the run does not measure the transaction cost of the bridge's
-SQLite storage.
+**Storage.** The cold client stores in `InMemoryLfcpStorage`; `fetchCovered` stores nothing. The
+sync client's transactions (one per `DATA_BATCH` in the pinned sdk-ts) have no sample on macos-15
+and macos-26, where the profiler samples about every 6.0 and 4.6 ms (median interval), and 21 ms on
+macos-15-intel (2.9 ms). So their cost is below what this profile resolves on the arm64 runners.
+The 41 / 32 / 33 ms of `#commit` are ServiceControl admission's own bookkeeping
+(`#judge` → `accept`), counted under admission above. The storage reads cost 94 / 120 / 208 ms,
+nearly all in `dekResolver`, which reads and deep-copies every epoch row for each unit. The run
+does not measure the bridge's SQLite storage.
 
-## The sdk-ts changes, ranked
+**CBOR `encode`, by its nearest caller** (exclusive, ms, macos-15 / macos-26 / macos-15-intel):
 
-By the time each would remove from the cold connection (macos-15, profiled; on macos-15-intel, 3
-comes first). Each stays inside sdk-ts and keeps the protocol unchanged.
+| Caller | ms | Required by LFCP-WIRE-01? |
+|---|---|---|
+| `decodeDeterministic` in the cold client's own `parseDataUnit` | 237 / 258 / 364 | yes, per parse; the parse itself is redundant (change B2) |
+| `decodeDeterministic` in `verifyUnit`'s `parseDataUnit` | 186 / 219 / 387 | yes, §5.2 re-encode comparison |
+| `sigStructureBytes` in `verifySignedObject` | 63 / 37 / 62 | yes, the signature input |
+| `sigStructureBytes` in `prepareSignedObject` | 36 / 38 / 80 | no: with native Ed25519 `prepareSignedObject` does nothing but still builds the Sig_structure |
+| `dataUnitAad` | 33 / 86 / 119 | yes, the AEAD's AAD |
+| `decodeDeterministic` of the message envelope, other | 4 / 34 / 139 | yes |
 
-1. **Verify the units' signatures off the main thread** (a worker pool over `verifySignedObject`, or
-   a verify-ahead stage in `receiveDataUnit` while the previous unit is decoded): up to 2.1 s (17.0%).
-   One verify per unit already; `node:crypto` has no batch Ed25519 verify, so the gain is parallelism.
-2. **Return `controlHead` (or the parsed payload) from an accepted `receiveDataUnit`**, so a caller
-   does not parse the unit a second time: 0.75 s (6.0%; 1.0 s on macos-26), and its garbage.
-3. **Allocate less on receive and admission**: GC is 2.7 s (21.5%) on macos-15, 6.9 s (28.3%) on
-   macos-15-intel. Skip the canonical re-encode of every change (CBOR `encode` 0.55 s, 4.4%) and run
-   `checkChange` once instead of at receive and again at admission (the profile `decode` in the
-   admission window is 0.5 s). Estimate: 1.0 s on macos-15 (the 0.55 s and 0.5 s directly, plus the
-   GC of their allocations), 2 s or more on macos-15-intel. A larger young generation is not the
-   answer: the cold client runs with `--max-semi-space-size=4` to keep its peak under the gate.
-4. **Hash each change once** (`refusedChangeHash` re-hashes what admission hashed): 0.38 s (3.0%).
-5. **Memoize `deriveActorDataKey` per (epoch, actor)**: 0.20 s (1.6%). **Memoize `dekCommitment` per
-   epoch**: 0.04 s (0.3%). There are a few epochs and actors against 20933 units, so nearly all of
-   both goes.
-6. **Native AEAD**: decrypt through `node:crypto` `chacha20-poly1305` (the same IETF construction,
+The decode side has one more redundancy: `parseWith` decodes the payload again (`decodeStrict`)
+after `parseSignedObject` decoded it for its deterministic check: 111 / 137 / 257 ms in
+`verifyUnit`'s parse (91 / 97 / 229 ms in the cold client's own parse). The admission window
+runs `checkChange` again on the Snapshot's changes, already checked when their units were received:
+501 / 432 / 1109 ms (740 / 830 / 1406 ms at receive).
+
+## The changes, ranked
+
+By the time each would remove from the cold connection (macos-15, profiled, 12573 ms). Each keeps the
+protocol unchanged and every check of LFCP-WIRE-01 §5.2 (the deterministic re-encode comparison, the
+deterministic AAD). The estimates are exclusive: the samples the change removes, not counted twice.
+The garbage collection their allocations cause would fall too; it is not credited.
+
+### A. Inside sdk-ts alone
+
+The cold client's loop stays as it is; these change only what sdk-ts does inside its calls.
+
+1. **Reuse the receive-time `checkChange` at admission**: a Snapshot change whose bytes are those of
+   a change already checked when its unit was received is not checked again. The profile's `decode`
+   records its result in a module-level `WeakMap` keyed by the `bytes` it returns, which the client
+   already passes on unchanged in `coveredUnits`; admission reuses it for the covered unit it
+   matches when the Snapshot change's bytes are equal:
+   0.50 s (4.0%; 0.43 s on macos-26, 1.11 s on macos-15-intel).
+2. **Hash each change once** (`refusedChangeHash` re-hashes what admission hashed): 0.38 s (3.0%).
+3. **Memoize `deriveActorDataKey` per (DEK, epoch, actor)** in `receiveDataUnit`: 0.20 s (1.6%).
+   **Memoize `dekCommitment` per epoch**: 0.04 s (0.3%). A few epochs and actors against 20933 units,
+   so nearly all of both goes.
+4. **Native AEAD**: decrypt through `node:crypto` `chacha20-poly1305` (the same IETF construction,
    so the same bytes), with `@noble/ciphers` as the fallback, as for Ed25519. The JS cipher costs
    about 12.9 µs per unit (mean ciphertext about 570 bytes); a native call is mostly its fixed
    overhead, a few µs. Estimate: 0.15–0.2 s (1.2–1.6%) of the 0.27 s.
-7. **Pipeline several `DATA_GET` ranges** (send the next request before the current answer is
-   processed): at most 0.33 s (2.6%), the bound above; at least 22 round trips, at most 15 ms each.
-8. **Storage transactions**: the pinned sdk-ts already commits one transaction per `DATA_BATCH`.
-   What remains in this run is 41 ms (0.3%), so no further storage change is proposed for the cold
-   path; at most 0.04 s here. The SQLite cost is not measured by this harness.
+5. **Decode the payload once**: `parseSignedObject` returns the value its `decodeDeterministic`
+   of the payload already produced, and `parseWith` uses it instead of a second `decodeStrict`. The
+   re-encode comparison stays. 0.11 s (0.9%; 0.14 s, 0.26 s).
+6. **Memoize the DEK per epoch in `dekResolver`**, instead of reading and copying every epoch row for
+   each unit: up to 0.07 s (0.6%; 0.11 s, 0.15 s), the whole of `dekResolver`.
+7. **Build the Sig_structure once per unit**: `prepareSignedObject` builds it only when it has a
+   non-native verifier to prepare; `verifySignedObject` still builds and verifies it. 0.04 s
+   (0.3%; 0.04 s, 0.08 s).
+8. **Storage transactions**: none proposed. They have no sample on the arm64 runners and 21 ms on
+   macos-15-intel; the bridge's SQLite cost is not measured here.
 
-Changes 1 and 2 together would take the profiled macos-15 run from 12.6 s to 9.7 s at best, just
-under the budget; 3 to 6 add about 1.8 s more. macos-15-intel (24.3 s profiled) needs 3 first, and is
-unlikely to meet 10 s on these changes alone.
+Together about 1.5 s on macos-15: 12.6 s to about 11.1 s at best, still over the 10 s budget. On
+macos-15-intel, 1, 3 and 5–7 alone remove about 2.0 s of 24.3 s.
+
+### B. sdk-ts changes that need the bridge's client loop to change
+
+The loop that receives the units (`fetchCovered` in the cold client, and the bridge's client that it
+models) parses each unit before `receiveDataUnit` to pick the codec by `payload.actor`, awaits one
+unit at a time, and sends one `DATA_GET` at a time. sdk-ts can offer the API, but the time goes only
+when the loop uses it.
+
+1. **Verify several units' signatures in parallel**: a `receiveDataUnits` over one `DATA_UNITS`
+   answer that verifies on a worker pool (`node:crypto` has no batch Ed25519 verify), adopted by
+   the loop in place of its per-unit `await`: up to 2.1 s (17.0%).
+2. **Drop the loop's own parse**: `receiveDataUnit` takes a codec resolver by actor and returns
+   `controlHead` with an accepted unit, and the loop stops calling `parseDataUnit`: 0.75 s (6.0%;
+   1.0 s, 1.45 s).
+3. **Pipeline several `DATA_GET` ranges** (an sdk-ts fetch helper the loop adopts): at most 0.33 s
+   (2.6%), the bound above; at least 22 round trips, at most 15 ms each.
+4. **An indexed SeenUnits in sdk-ts** in place of the cold client's own `ActorSeenUnits`, which sorts
+   and hex-encodes per unit: up to 0.38 s (3.0%), its whole cost.
+
+A and B1–B2 together would take the profiled macos-15 run to about 8.2 s at best. macos-15-intel
+(24.3 s profiled) is unlikely to meet 10 s on these changes alone.
