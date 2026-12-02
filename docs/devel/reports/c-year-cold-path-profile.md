@@ -134,8 +134,8 @@ first). The garbage collection their allocations cause would fall too; it is not
 ### A. Inside sdk-ts alone
 
 The cold client's loop stays as it is; these change only what sdk-ts does inside its calls. The
-numbers are kept for the cross-references. Ranked by saving on macos-15, the order is 2, 3, 1, 4, 9,
-5, 6, 7, 8.
+numbers are kept for the cross-references. Ranked by saving on macos-15, the order is 2, 3, 1 and 4
+(about equal), 9, 5, 6, 7, 8.
 
 1. **Reuse the receive-time `checkChange` at admission**: a Snapshot change whose bytes are those of
    a change already checked when its unit was received is not checked again. The lookup key must
@@ -144,8 +144,7 @@ numbers are kept for the cross-references. Ranked by saving on macos-15, the ord
    `Uint8Array.from`). It drops the `CheckedChange` itself. The Snapshot binding then passes those
    same `Uint8Array` objects as `unit.bytes`, and admission calls `checkChange(unit.bytes)`. So
    `checkChange` records each result in a module-level `WeakMap` keyed by the `bytes` object it
-   returns. An entry lives as long as the caller keeps the bytes; here that is until `covered = []`
-   after the load. The bytes are writable, so the object's identity alone does not show that they
+   returns. The bytes are writable, so the object's identity alone does not show that they
    are still the validated bytes. The entry holds a private copy of them. On a lookup hit,
    `checkChange` reuses the result only when the bytes equal that copy, byte for byte
    (`Buffer.equals` on views, no copy). Otherwise it checks them as now.
@@ -158,23 +157,29 @@ numbers are kept for the cross-references. Ranked by saving on macos-15, the ord
    runs with a 200 MiB old space (`COLD_NODE_FLAGS`). So the entry holds only the header fields:
    `hash`, `actor`, `seq`, `deps`, `otherActors` and `beginsWithAuthor`. Their strings are copied
    flat, because the ones `checkCanonicalChange` returns are slices that keep the walk's own strings
-   alive. A hit returns a new frozen `CheckedChange` of those fields with `bytes` set to the key. With
-   the copies, the entries retain about 34 MiB more than the bytes alone on 21.5 MiB, so about
-   41 MiB for the year. That memory is held until admission ends. It is under the 640 MiB owner
-   budget, but the baseline's 342.3 MiB peak may then exceed the harness's 350 MiB gate.
+   alive. A hit returns a new frozen `CheckedChange` of those fields whose `bytes` is a fresh copy
+   of the key (`Uint8Array.from`, as now), never the key itself. The replica keeps `change.bytes` in
+   its accepted history and admits it again on a rebuild, so that copy is what keeps admitted
+   history apart from later writes by the caller to its own bytes, and it keeps the replica from
+   holding the key. An entry then lives exactly as long as the caller keeps the key; here that is
+   until `covered = []` after the load. With the private copies, the entries retain about 34 MiB more
+   than the bytes alone on 21.5 MiB, so about 41 MiB for the year, held until `covered` is cleared.
+   It is under the 640 MiB owner budget, but the baseline's 342.3 MiB peak may then exceed the
+   harness's 350 MiB gate.
 
-   A hit skips what admission's `checkChange` spends on the expansion check, the hash and its own
-   copy: 118 + 76 + 46 + 9 = 249 ms on macos-15 (169 ms on macos-26, 558 ms on macos-15-intel). It
-   does not skip the canonical walk (252 / 263 / 551 ms of that `checkChange`). Admission needs the
-   walk's operations (`parsedOf` in `#receive` and in the reference check), and the walk is not
-   retained, so `parsedOf` runs it again. The private copy and the comparison cost about 20 and
-   10 ms (measured off the runners, so an estimate). Net: 0.22 s (1.7%; 0.14 s on macos-26, about
-   0.53 s on macos-15-intel).
+   A hit skips what admission's `checkChange` spends on the expansion check and the hash:
+   118 + 76 + 9 = 203 ms on macos-15 (163 ms on macos-26, 461 ms on macos-15-intel). It keeps
+   `checkChange`'s own time, where the copy of the bytes falls (46 / 6 / 97 ms self; all of it is
+   counted as kept). It does not skip the canonical walk (252 / 263 / 551 ms of that `checkChange`).
+   Admission needs the walk's operations (`parsedOf` in `#receive` and in the reference check), and
+   the walk is not retained, so `parsedOf` runs it again. The private copy and the comparison cost
+   about 20 and 10 ms (measured off the runners, so an estimate). Net: 0.17 s (1.4%; 0.13 s on
+   macos-26, about 0.43 s on macos-15-intel).
 2. **Hash each change once** (`refusedChangeHash` re-hashes what admission hashed): 377 / 322 /
    670 ms in the admission window. Of that, 76 / 64 / 151 ms is the `refusedChangeHash` called by
    admission's `checkChange`, which change 1 already removes (its entry holds the hash). Counted
-   once, A2 adds 0.30 s (2.4%; 0.26 s, 0.52 s). Together, 1 and 2 remove 0.55 s (4.4%; 0.43 s,
-   1.08 s), less the cost of 1's copy and comparison.
+   once, A2 adds 0.30 s (2.4%; 0.26 s, 0.52 s). Together, 1 and 2 remove 0.50 s (4.0%; 0.42 s,
+   0.98 s), less the cost of 1's private copy and comparison.
 3. **Memoize `deriveActorDataKey` per (DEK, epoch, actor)** in `receiveDataUnit`: 0.20 s (1.6%).
    **Memoize `dekCommitment` per epoch**: 0.04 s (0.3%). A few epochs and actors against 20933 units,
    so nearly all of both goes.
@@ -210,8 +215,8 @@ numbers are kept for the cross-references. Ranked by saving on macos-15, the ord
    `encode`. Its copies and comparisons cost about 30 ms. Each entry lives only as long as one
    `DATA_UNITS` answer. Net: 0.16 s (1.3%; 0.19 s, 0.36 s).
 
-Together about 1.3 s on macos-15: 12.6 s to about 11.3 s at best, still over the 10 s budget. On
-macos-15-intel, 1, 3, 5–7 and 9 alone remove about 1.8 s of 24.3 s. This is the in-scope projection.
+Together about 1.25 s on macos-15: 12.6 s to about 11.3 s at best, still over the 10 s budget. On
+macos-15-intel, 1, 3, 5–7 and 9 alone remove about 1.7 s of 24.3 s. This is the in-scope projection.
 The next sdk-ts part can deliver every change in A without the loop changing.
 
 ### B. Where the caller's interface prevents a saving inside sdk-ts
@@ -249,4 +254,4 @@ part, so the projection above does not count them:
    and hex-encodes per unit: up to 0.38 s (3.0%), its whole cost.
 
 With the loop also changed (A, then B1–B2, without A9), the profiled macos-15 run would take about
-8.3 s at best. macos-15-intel (24.3 s profiled) is unlikely to meet 10 s on these changes alone.
+8.35 s at best. macos-15-intel (24.3 s profiled) is unlikely to meet 10 s on these changes alone.
