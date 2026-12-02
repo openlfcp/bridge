@@ -21,18 +21,26 @@ questions a week per binding.
 
 | Measure | How | Budget (A§3.5) |
 |---|---|---|
-| History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 20 MiB |
-| Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored, until it reads the last status | ≤ 10 s |
-| Peak memory | that process's `maxRSS` | ≤ 640 MiB (0.6) |
-| Admission of the whole history | `replayStored` of every unit the bridge holds through a fresh profile | ≤ 5 s |
+| History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 32 MiB (0.6) |
+| Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status | ≤ 10 s |
+| Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4` | ≤ 350 MiB (0.6) |
+| Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge | ≤ 5 s |
 | Dedup evidence | every answer the cleanup removed from `C` keeps its `applied` `control_exec` row (A§3.4 step 5) | all |
 
-"History of `C` ≤ 20 MiB" counts the objects the server keeps for `C`, not the size of its database
-file (the owner's decision for A§3.5). The figures also give the size of the server's `state_dir`, for
-reference only.
+The history of `C` counts the objects the server keeps for `C`, not the size of its database
+file (the owner's decision for A§3.5). For 0.6 it is 32 MiB over the year (the owner's decision; 25.9 MiB
+measured): the 20 MiB of A§3.5 and a compact Snapshot of `C` come after 0.6. The figures also give the
+size of the server's `state_dir`, for reference only.
 
-The peak memory budget for 0.6 is 640 MiB for a one-year history: the owner's decision of 2026-11-25
-(A§3.5, answer C). The 200 MiB whole-process figure of A§3.5 is the goal for later phases.
+The cold client loads a Snapshot of `C` only with the admission of its changes against the verified
+units that carry them (§2.5, the profile's `coveredUnits`): it fetches `C`'s units (`DATA_GET`) and
+receives them as the sync client would, in a storage of their own, before it opens `C`; the sync client
+then loads the latest Snapshot and replays only the units beyond it. The run fails if the Snapshot did
+not load.
+
+The peak memory budget for 0.6 is 350 MiB with the cold client's heap limited as above (the owner's
+Q-16/Q-17). The 200 MiB whole-process figure of A§3.5 is the goal for later phases. The bridge's own
+replay of every unit it holds (a restart with no profile state) is in the figures for reference.
 
 Over budget fails the run: a release blocker (A§3.5, T§3). Every measure above fails it, the nightly
 job included; there is no report-only mode. Admission, the cold connection and its memory depend on
@@ -51,6 +59,9 @@ The client itself stops waiting one minute before the kill and reports how far i
 phase (chain, DEKs, start), the units admitted and the time spent admitting them, the state of `C`, the
 last heartbeat it read, and its peak memory.
 The year prints its progress once a simulated week with the elapsed time, and the cold client's time.
+`LFCP_COLD_PROF=<dir>` writes a CPU profile of the cold client (`--cpu-prof`) into that directory.
+In CI, dispatch the `C year` workflow with `cold_prof` set: the profile is uploaded in the
+`c-year-<runner>` artifact under `prof/`.
 
 ## Running it
 

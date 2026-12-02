@@ -15,16 +15,17 @@ import { type LiveServer, serverSkip, startServer } from "./support/server.js";
 
 const MiB = 1024 * 1024;
 /**
- * A§3.5, for a year. `historyBytes` — "history of C ≤ 20 MiB on the server" — is the stored bytes of
- * C's Data Units and Snapshots (the owner's decision), not the server's database file.
- * `maxRssBytes` — the cold client's peak RSS over a one-year history — is 640 MiB for 0.6: the
- * owner's decision of 2026-11-25 (A§3.5, answer C). The 200 MiB whole-process figure of A§3.5 is
- * the goal for later phases, not the 0.6 budget.
+ * A§3.5, for a year, as the owner set it for 0.6. `historyBytes` is the stored bytes of C's Data
+ * Units and Snapshots, not the server's database file: 32 MiB for 0.6 (20 MiB and a compact
+ * Snapshot of C come after 0.6). The cold client — a new personal device: C's units, the latest
+ * Snapshot loaded with admission (§2.5), the tail — connects within `coldMs`, admits the whole
+ * history (the Snapshot's changes and the tail) within `admissionMs`, and peaks at `maxRssBytes`
+ * with the heap limits of COLD_NODE_FLAGS (Q-16/Q-17).
  */
 const BUDGET = {
-  historyBytes: 20 * MiB,
+  historyBytes: 32 * MiB,
   coldMs: 10_000,
-  maxRssBytes: 640 * MiB,
+  maxRssBytes: 350 * MiB,
   admissionMs: 5_000,
 } as const;
 const year = process.env.LFCP_C_YEAR === "1";
@@ -67,7 +68,8 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       } finally {
         await y.stop();
       }
-      const admission = await y.admitHistory();
+      // For reference: a restart of the bridge with no profile state replays every unit it holds.
+      const replay = await y.admitHistory();
       // What the server keeps, its write-ahead log checkpointed: stopped, not disposed.
       await live.stop();
       const history = historyBytes(live.stateDir, y.C);
@@ -91,10 +93,14 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
         counts: y.counts,
         controlExec: y.controlExec,
         coldMs: cold.coldMs,
-        coldAdmissionMs: cold.admissionMs,
+        coldPhases: cold.phases,
+        coldCoveredUnits: cold.coveredUnits,
+        snapshotLoaded: cold.snapshotLoaded,
         maxRssBytes: cold.maxRssBytes,
-        admissionMs: admission.ms,
-        admittedUnits: admission.units,
+        admissionMs: cold.admissionMs,
+        admittedUnits: cold.admittedUnits,
+        replayMs: replay.ms,
+        replayedUnits: replay.units,
         wallMs: y.wallMs,
         budget: BUDGET,
       };
@@ -110,7 +116,10 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(y.controlExec.cleaned).toBeGreaterThan(0);
       expect(y.controlExec.kept).toBe(y.controlExec.cleaned);
       expect(y.controlExec.rows).toBe(y.counts.questions);
-      expect(admission.units).toBe(y.units.bridge + y.units.root);
+      expect(replay.units).toBe(y.units.bridge + y.units.root);
+      // The cold client took the Snapshot with the units that carry it, not a replay of them all.
+      expect(cold.coveredUnits).toBe(y.units.bridge + y.units.root);
+      expect(cold.snapshotLoaded).toBe(true);
       // The budget is the year's; a shorter one is within it too.
       expect(history.units).toBeGreaterThan(0);
       expect(history.snapshots).toBeGreaterThan(0);
@@ -118,7 +127,7 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
       expect(cold.coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
       expect(cold.maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
-      expect(admission.ms).toBeLessThanOrEqual(BUDGET.admissionMs);
+      expect(cold.admissionMs).toBeLessThanOrEqual(BUDGET.admissionMs);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
