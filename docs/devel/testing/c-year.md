@@ -60,6 +60,8 @@ phase (chain, DEKs, start), the units admitted and the time spent admitting them
 last heartbeat it read, and its peak memory.
 The year prints its progress once a simulated week with the elapsed time, and the cold client's time.
 `LFCP_COLD_PROF=<dir>` writes a CPU profile of the cold client (`--cpu-prof`) into that directory.
+In CI, dispatch the `C year` workflow with `cold_prof` set: the profile is uploaded in the
+`c-year-<runner>` artifact under `prof/`.
 
 ## Running it
 

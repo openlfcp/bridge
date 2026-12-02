@@ -22,6 +22,10 @@ on:
       transitions:
         description: Transitions a day per binding
         default: "20"
+      cold_prof:
+        description: CPU profile of the cold client (LFCP_COLD_PROF), uploaded with the figures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +43,7 @@ jobs:
       LFCP_C_TRANSITIONS: ${{ github.event_name == 'workflow_dispatch' && inputs.transitions || '20' }}
       LFCP_C_REPORT: ${{ github.workspace }}/build/c-year/figures.json
       LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
+      LFCP_COLD_PROF: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_prof && format('{0}/build/c-year/prof', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v5
       # The reference server at the commit in server.lock.
