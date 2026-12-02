@@ -92,6 +92,14 @@ The 41 / 32 / 33 ms of `#commit` are ServiceControl admission's own bookkeeping
 nearly all in `dekResolver`, which reads and deep-copies every epoch row for each unit. The run
 does not measure the bridge's SQLite storage.
 
+The `DATA_BATCH` transaction also has a read side: while a batch is open, `ReceiveBatchStorage`
+answers `range`, `withStatus` and `at` by merging the batch's held rows into the stored ones
+(`#merge`), filtering every held row and re-sorting on each read, so its cost grows with the batch.
+It has samples on every runner: 16 / 11 / 9 ms inclusive (0.1% / 0.1% / 0.04%). On macos-15-intel
+the whole transaction path, the overlay and both `commit`s, is 31 ms (0.1%), of which 11 ms is
+`InMemoryLfcpStorage.commit` copying Control Records (`own` in `putImmutable`, under `#onSnapshot`)
+and 10 ms the batch's own `commit`.
+
 **CBOR `encode`, by its nearest caller** (exclusive, ms, macos-15 / macos-26 / macos-15-intel):
 
 | Caller | ms | Required by LFCP-WIRE-01? |
@@ -113,8 +121,9 @@ runs `checkChange` again on the Snapshot's changes, already checked when their u
 
 By the time each would remove from the cold connection (macos-15, profiled, 12573 ms). Each keeps the
 protocol unchanged and every check of LFCP-WIRE-01 §5.2 (the deterministic re-encode comparison, the
-deterministic AAD). The estimates are exclusive: the samples the change removes, not counted twice.
-The garbage collection their allocations cause would fall too; it is not credited.
+deterministic AAD). The estimates are exclusive: the samples the change removes, not counted twice
+(where two changes remove the same samples, as 1 and 2 do, the shared time is counted under the
+first). The garbage collection their allocations cause would fall too; it is not credited.
 
 ### A. Inside sdk-ts alone
 
@@ -122,11 +131,19 @@ The cold client's loop stays as it is; these change only what sdk-ts does inside
 
 1. **Reuse the receive-time `checkChange` at admission**: a Snapshot change whose bytes are those of
    a change already checked when its unit was received is not checked again. The profile's `decode`
-   records its result in a module-level `WeakMap` keyed by the `bytes` it returns, which the client
-   already passes on unchanged in `coveredUnits`; admission reuses it for the covered unit it
-   matches when the Snapshot change's bytes are equal:
-   0.50 s (4.0%; 0.43 s on macos-26, 1.11 s on macos-15-intel).
-2. **Hash each change once** (`refusedChangeHash` re-hashes what admission hashed): 0.38 s (3.0%).
+   records its result in a module-level `WeakMap` keyed by the `CheckedChange` it returns, together
+   with a private copy of the bytes it validated. The `bytes` of the frozen `CheckedChange` are a
+   writable `Uint8Array` (`Uint8Array.from(bytes)`), so neither their identity nor a comparison with
+   them shows that they are still the validated bytes; admission reuses the cached result only when
+   the Snapshot change's bytes equal the private copy, byte for byte (`Buffer.equals` on views, no
+   copy). Admission's `checkChange` is 501 / 432 / 1109 ms. The private copy and the comparison cost
+   about 20 and 10 ms for 20996 changes of 25.9 MiB (measured off the runners, so an estimate), and
+   the copies hold up to 25.9 MiB more until admission ends. Net: 0.47 s (3.7%; 0.40 s on macos-26,
+   about 1.05 s on macos-15-intel).
+2. **Hash each change once** (`refusedChangeHash` re-hashes what admission hashed): 377 / 322 /
+   670 ms in the admission window. Of it, 76 / 64 / 151 ms is the `refusedChangeHash` that admission's
+   `checkChange` calls, which change 1 already removes; counted once, A2 adds 0.30 s (2.4%; 0.26 s,
+   0.52 s), and 1 and 2 together remove 0.80 s (6.4%; 0.69 s, 1.63 s) less the cost of 1's check.
 3. **Memoize `deriveActorDataKey` per (DEK, epoch, actor)** in `receiveDataUnit`: 0.20 s (1.6%).
    **Memoize `dekCommitment` per epoch**: 0.04 s (0.3%). A few epochs and actors against 20933 units,
    so nearly all of both goes.
@@ -142,10 +159,17 @@ The cold client's loop stays as it is; these change only what sdk-ts does inside
 7. **Build the Sig_structure once per unit**: `prepareSignedObject` builds it only when it has a
    non-native verifier to prepare; `verifySignedObject` still builds and verifies it. 0.04 s
    (0.3%; 0.04 s, 0.08 s).
-8. **Storage transactions**: none proposed. They have no sample on the arm64 runners and 21 ms on
-   macos-15-intel; the bridge's SQLite cost is not measured here.
+8. **Index the `DATA_BATCH` transaction's held rows**: `ReceiveBatchStorage` keeps its held rows
+   also by (resource, actor) in seq order and by (resource, status), so `range`, `withStatus` and
+   `at` merge only the held rows they select instead of filtering all of them and re-sorting the
+   result on every read. The commit and its one write per unit stay as they are. Estimate, by runner:
+   on macos-15 and macos-26 the transactions' `commit`s have no sample, so nothing is claimed for
+   them; the saving is at most the overlay's 16 / 11 ms (0.1%). On macos-15-intel the overlay is 9 ms
+   and the `commit`s 21 ms; the index removes at most the 9 ms, and the 11 ms of Control Record
+   copies stay (the in-memory store copies what it keeps). At most 0.02 s on any runner. The bridge's
+   SQLite transactions are not measured here.
 
-Together about 1.5 s on macos-15: 12.6 s to about 11.1 s at best, still over the 10 s budget. On
+Together about 1.4 s on macos-15: 12.6 s to about 11.2 s at best, still over the 10 s budget. On
 macos-15-intel, 1, 3 and 5–7 alone remove about 2.0 s of 24.3 s.
 
 ### B. sdk-ts changes that need the bridge's client loop to change
@@ -166,5 +190,5 @@ when the loop uses it.
 4. **An indexed SeenUnits in sdk-ts** in place of the cold client's own `ActorSeenUnits`, which sorts
    and hex-encodes per unit: up to 0.38 s (3.0%), its whole cost.
 
-A and B1–B2 together would take the profiled macos-15 run to about 8.2 s at best. macos-15-intel
+A and B1–B2 together would take the profiled macos-15 run to about 8.3 s at best. macos-15-intel
 (24.3 s profiled) is unlikely to meet 10 s on these changes alone.
