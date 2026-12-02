@@ -64,13 +64,18 @@ last sample of the phase's frames) give their whole time.
 | `verifyUnit` | 418 / 3294 (26.2%) | 385 / 3812 (30.5%) | 570 / 4477 (18.4%) |
 | `receiveDataUnit` | 580 / 2624 (20.9%) | 493 / 2929 (23.5%) | 687 / 4764 (19.6%) |
 | `fetchCovered` (window: 8450 / 8627 / 14306 ms) | 116 / 1634 (13.0%) | 158 / 2096 (16.8%) | 219 / 3311 (13.6%) |
-| Admission: `snapshot.load` (window: 3826 ms on macos-15, of which GC 1023 ms) | 676 / 2737 (21.8%) | 542 / 2746 (22.0%) | 1488 / 6387 (26.2%) |
-| of which `receiveChanges` | 152 / 1530 (12.2%) | 139 / 1740 (13.9%) | 350 / 3836 (15.8%) |
-| of which `admitBatch` | 470 / 855 (6.8%) | 614 / 1134 (9.1%) | 1447 / 2337 (9.6%) |
-| of which `refusedChangeHash` | 94 / 437 (3.5%) | 50 / 389 (3.1%) | 104 / 816 (3.4%) |
+| Admission: `snapshot.load` (the cold client's frame and its callees only) | 520 / 2581 (20.5%) | 483 / 2687 (21.5%) | 1329 / 6228 (25.6%) |
+| of which `receiveChanges` | 112 / 1490 (11.9%) | 95 / 1696 (13.6%) | 241 / 3714 (15.3%) |
+| of which `admitBatch` | 470 / 855 (6.8%) | 614 / 1134 (9.1%) | 1434 / 2324 (9.5%) |
+| of which `refusedChangeHash` | 76 / 377 (3.0%) | 42 / 322 (2.6%) | 93 / 670 (2.8%) |
 | of which `entryDiagnostics` | 346 / 346 (2.8%) | 489 / 489 (3.9%) | 858 / 858 (3.5%) |
 | of which Automerge `load` | 269 / 269 (2.1%) | 247 / 247 (2.0%) | 665 / 665 (2.7%) |
 | of which `#commit` (ServiceControl admission's bookkeeping, not storage) | 41 / 41 (0.3%) | 32 / 32 (0.3%) | 33 / 33 (0.1%) |
+
+The `snapshot.load` rows count only the samples with the cold client's `snapshot.load` frame on
+their stack; samples with other frames named `load` but not under it are not counted.
+The measured wall time of the Snapshot and its tail, between the first and last sample of the
+admission phase, is a separate figure: 3826 ms on macos-15, of which garbage collection 1023 ms.
 
 Of the 1387 ms of `parseDataUnit` on macos-15, 749 ms is the cold client's own call (for
 `controlHead` and the actor) and 633 ms the call in `verifyUnit`.
