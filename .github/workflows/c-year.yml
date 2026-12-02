@@ -107,7 +107,7 @@ jobs:
             "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail) | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
             "| control_exec: answers cleaned / kept | \(.controlExec.cleaned) / \(.controlExec.kept) | equal | \(if .controlExec.cleaned == .controlExec.kept then "ok" else "broken" end) |",
             "",
-            "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB. The bridge's replay of every unit it holds (a restart with no profile state), for reference: \(.replayMs) ms (\(.replayedUnits) units).",
+            "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB. A replay by the bridge of every unit it holds (a restart with no profile state), for reference: \(.replayMs) ms (\(.replayedUnits) units).",
             "",
             "Units: bridge \(.units.bridge) (\(.unitBytes.bridge) B), root \(.units.root) (\(.unitBytes.root) B); run \(.wallMs / 1000 | round) s."
           ' "$f" >> "$GITHUB_STEP_SUMMARY"
