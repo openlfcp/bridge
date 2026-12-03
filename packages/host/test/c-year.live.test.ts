@@ -15,11 +15,13 @@ import { type LiveServer, serverSkip, startServer } from "./support/server.js";
 
 const MiB = 1024 * 1024;
 /**
- * A§3.5, for a year. `historyBytes` — "history of C ≤ 20 MiB on the server" — is the stored bytes of
- * C's Data Units and Snapshots (the owner's decision), not the server's database file.
+ * A§3.5, for a year. `historyBytes` is the stored bytes of C's Data Units and Snapshots (the
+ * owner's decision), not the server's database file.
  */
 const BUDGET = {
-  historyBytes: 20 * MiB,
+  // 32 MiB, not A§3.5's 20: owner-queue Q-18 (A), 2026-12-01, sets the 0.6 budget; the 20 MiB
+  // target and a compact Snapshot wait until after 0.6. The Snapshot cadence stays weekly.
+  historyBytes: 32 * MiB,
   coldMs: 10_000,
   // 350 MiB, not A§3.5's 200: owner-queue Q-16 (B) and Q-17 (A), 2026-11-27; the redesign to 200 MiB
   // waits until after 0.6. Measured with the capped V8 heap the cold client runs with (V8_CAPS).
