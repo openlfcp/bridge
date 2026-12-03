@@ -127,7 +127,11 @@ export interface ColdResult {
   /** Where the time went: the chain, units admitted, Snapshot events (diagnostics, not budgets). */
   readonly chainMs?: number;
   readonly admittedCalls?: number;
+  /** The tail: units admitted after the Snapshot (the units it covers are not replayed). */
   readonly admittedUnits?: number;
+  readonly coveredUnits?: number;
+  readonly fetchedMs?: number;
+  readonly snapshotLoadMs?: number;
   readonly events?: readonly { type: string; atMs: number }[];
 }
 

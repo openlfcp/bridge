@@ -117,6 +117,9 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
       // A release blocker (A§3.5): a failed cold client fails the run, with its exit code and stderr.
       if ("failed" in cold) expect.fail(`the cold client failed: ${cold.failed}`);
+      // The cold client loaded the plugin's Snapshot and admitted only the tail after it.
+      expect(cold.events?.some((e) => e.type === "snapshot-loaded")).toBe(true);
+      expect(cold.admittedUnits).toBeLessThan(y.units.bridge + y.units.root);
       expect(cold.coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
       expect(cold.maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
       expect(admission.ms).toBeLessThanOrEqual(BUDGET.admissionMs);
