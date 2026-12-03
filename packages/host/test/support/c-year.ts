@@ -138,6 +138,13 @@ export interface ColdFailure {
 }
 
 /**
+ * The cold client runs with a capped V8 heap, as sdk-ts's cold-client does and hosts are advised to
+ * (Node: --max-old-space-size=200 --max-semi-space-size=4); without it V8 lets garbage pile up and
+ * RSS overshoots the budget.
+ */
+export const V8_CAPS = ["--max-old-space-size=200", "--max-semi-space-size=4"];
+
+/**
  * Runs c-year-cold.mjs as a new personal device of the year's root. A child that fails or runs out
  * of time is a result, not an exception, so the run still writes its figures; the test then fails
  * with the child's exit code and stderr.
@@ -147,7 +154,7 @@ export async function coldConnect(url: string, y: YearResult): Promise<ColdResul
   const script = fileURLToPath(new URL("./c-year-cold.mjs", import.meta.url));
   const started = performance.now();
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [script, arg], {
+    const { stdout } = await promisify(execFile)(process.execPath, [...V8_CAPS, script, arg], {
       timeout: 600_000,
       maxBuffer: 1 << 20,
     });

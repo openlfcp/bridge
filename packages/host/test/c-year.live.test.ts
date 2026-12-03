@@ -21,7 +21,9 @@ const MiB = 1024 * 1024;
 const BUDGET = {
   historyBytes: 20 * MiB,
   coldMs: 10_000,
-  maxRssBytes: 200 * MiB,
+  // 350 MiB, not A§3.5's 200: owner-queue Q-16 (B) and Q-17 (A), 2026-11-27; the redesign to 200 MiB
+  // waits until after 0.6. Measured with the capped V8 heap the cold client runs with (V8_CAPS).
+  maxRssBytes: 350 * MiB,
   admissionMs: 5_000,
 } as const;
 const year = process.env.LFCP_C_YEAR === "1";

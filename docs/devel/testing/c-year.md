@@ -23,7 +23,7 @@ questions a week per binding.
 |---|---|---|
 | History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 20 MiB |
 | Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored, until it reads the last status | ≤ 10 s |
-| Peak memory | that process's `maxRSS` | ≤ 200 MiB |
+| Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4` | ≤ 350 MiB (owner-queue Q-16/Q-17, 2026-11-27, overrides A§3.5's 200 MiB until after 0.6) |
 | Admission of the whole history | `replayStored` of every unit the bridge holds through a fresh profile | ≤ 5 s |
 | Dedup evidence | every answer the cleanup removed from `C` keeps its `applied` `control_exec` row (A§3.4 step 5) | all |
 
