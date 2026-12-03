@@ -327,27 +327,27 @@ packages:
     engines: {node: '>= 20.19.0'}
 
   '@openlfcp/client@file:vendor/sdk-ts/openlfcp-client-0.6.0.tgz':
-    resolution: {integrity: sha512-4sJr9f3At0N0X+YJsTvwGCZtgGy+j8QBWS/Sq2+uK8aAP+3S3Go3qp+S8tW94SEFceNCqqHHZ6uPUGYRyzpeIw==, tarball: file:vendor/sdk-ts/openlfcp-client-0.6.0.tgz}
+    resolution: {integrity: sha512-2eTAe+0IWDAwMXI0m4HhsxjfSUwLIFMTtdAWqT85H1JHWTXvzqf8a/35pqJoOf2ukO5Uztx8xFty54V1harhOw==, tarball: file:vendor/sdk-ts/openlfcp-client-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
 
   '@openlfcp/core@file:vendor/sdk-ts/openlfcp-core-0.6.0.tgz':
-    resolution: {integrity: sha512-bCQV40VqO1/1sJtqkUdqBo1sWg7e5NkzEihY033n2SOxz6czqIzEomSZX9kZU1LSZ2rlhRnuBktutm4toC8YNA==, tarball: file:vendor/sdk-ts/openlfcp-core-0.6.0.tgz}
+    resolution: {integrity: sha512-5Wzu343o/aPa/h2+cCxCnrR/DYTBVrY0SRaQLjo4ArplJLzbFhA0B5m0OsVC3sY3FOSXA4dv1o0fLzetVVZVwA==, tarball: file:vendor/sdk-ts/openlfcp-core-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
 
   '@openlfcp/crypto@file:vendor/sdk-ts/openlfcp-crypto-0.6.0.tgz':
-    resolution: {integrity: sha512-cd0JmGwFAfsOZBiMcmjH32XMUrNjgHUiHAV9gG9OeUlrS92wJGULwlrPQ3NiF9+Sv0oUgFNP4B1EhRFwEXlLuw==, tarball: file:vendor/sdk-ts/openlfcp-crypto-0.6.0.tgz}
+    resolution: {integrity: sha512-dSct+HNhcYQbmCUHssi+8P36PZ32UBTBVtIrwvrZgqWHa+hRnYsy3QQg+XGVYqZ/tzB2LzjasYGrtc0pOLm1dw==, tarball: file:vendor/sdk-ts/openlfcp-crypto-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
 
   '@openlfcp/shared-objects@file:vendor/sdk-ts/openlfcp-shared-objects-0.6.0.tgz':
-    resolution: {integrity: sha512-wl6BIQe1SqI5bHGYQyyVqFW8jVTfeEfP66JfKb8ExDbT4ym0669oFIH9NtmMGBpjhhRLnChgvr4f+SVsd39V4Q==, tarball: file:vendor/sdk-ts/openlfcp-shared-objects-0.6.0.tgz}
+    resolution: {integrity: sha512-3loA7hmIwqvlCRJJ9ySsAkvSA9JIKV4PxsuYoYBpz2Escpg8PWK73+gxHOWQeX9OzFVOZx//Jun1Rk68iOQ6Qg==, tarball: file:vendor/sdk-ts/openlfcp-shared-objects-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
 
   '@openlfcp/storage-node@file:vendor/sdk-ts/openlfcp-storage-node-0.6.0.tgz':
-    resolution: {integrity: sha512-SBAfwloQYdkO/MsUX44mO3Wwrry4rKNdSFmAtEE0QvAyFeiqmlsVOUplKOPDrib7Lw9kvqK/n50SlHvjsjv5jA==, tarball: file:vendor/sdk-ts/openlfcp-storage-node-0.6.0.tgz}
+    resolution: {integrity: sha512-YF4EvALAJOcjFDK6FimJ3SBBeki5xY8BSD59g0RXxKYy9rFZfvWeakj27Vt339RIiAQ8sp7g3Goxx/34jI6ZLg==, tarball: file:vendor/sdk-ts/openlfcp-storage-node-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
     hasBin: true
@@ -358,7 +358,7 @@ packages:
     engines: {node: '>=24'}
 
   '@openlfcp/wire@file:vendor/sdk-ts/openlfcp-wire-0.6.0.tgz':
-    resolution: {integrity: sha512-xviLm8ZspeWvpDHx8+lNT8hSXfx6tYHcddWn6SpXK6NEmG4ByFvni35+k6UQsQdjpGlTYtgP2yyhceBZaonaHA==, tarball: file:vendor/sdk-ts/openlfcp-wire-0.6.0.tgz}
+    resolution: {integrity: sha512-ArFTU2RYlleUKkwBd77lK0LjDHzwiZn2eeKSRWPTM6VHG7n4h6/OrViQ9eRJ003k37n3rFh2rDSsQWy1hyvaCQ==, tarball: file:vendor/sdk-ts/openlfcp-wire-0.6.0.tgz}
     version: 0.6.0
     engines: {node: '>=24'}
 
