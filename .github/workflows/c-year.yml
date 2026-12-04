@@ -5,7 +5,7 @@ name: C year
 # with answers and events, the 7-day cleanup, a weekly Snapshot — written through the host's
 # ControlClient and sdk-ts against the reference server at server.lock, then held to the budget of
 # A§3.5: the history of C on the server (the stored bytes of C's units and Snapshots), a new
-# personal client's cold connection and peak memory, the admission of the whole history;
+# personal client's cold connection and peak memory, Snapshot-plus-tail admission;
 # control_exec keeps the dedup evidence through the cleanup. The history budget and the dedup
 # evidence fail the job, and so do the admission, the cold connection and its memory (a release
 # blocker under A§3.5; no report-only switch). The figures are the artifact and the job summary
@@ -113,8 +113,10 @@ jobs:
             "| History of C on the server (units \(.historyUnitBytes | mib) + Snapshots \(.historySnapshotBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
             "| Cold connection | \(.coldMs // "failed") ms | \(.budget.coldMs) ms | \(sdk(.coldMs; .budget.coldMs; false)) |",
             "| Peak memory of the cold client | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(sdk(.maxRssBytes; .budget.maxRssBytes; false)) |",
-            "| Admission of the whole history | \(.admissionMs) ms (\(.admittedUnits) units) | \(.budget.admissionMs) ms | \(sdk(.admissionMs; .budget.admissionMs; false)) |",
+            "| Admission: Snapshot (bulk verify of \(.coldDetail.coveredUnits // 0) covered units) plus tail (\(.coldDetail.admittedUnits // 0)) | \(.coldAdmissionMs // "failed") ms | \(.budget.admissionMs) ms | \(sdk(.coldAdmissionMs; .budget.admissionMs; false)) |",
             "| control_exec: answers cleaned / kept | \(.controlExec.cleaned) / \(.controlExec.kept) | equal | \(if .controlExec.cleaned == .controlExec.kept then "ok" else "broken" end) |",
+            "",
+            "Diagnostic, not a budget: re-admitting the whole history (replayStored) takes \(.historyReplayMs) ms (\(.historyReplayUnits) units).",
             "",
             "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB.",
             "",

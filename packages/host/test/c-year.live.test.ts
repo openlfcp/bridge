@@ -93,8 +93,10 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
         maxRssBytes: "failed" in cold ? null : cold.maxRssBytes,
         coldDetail: cold,
         coldFailed: "failed" in cold ? cold.failed : null,
-        admissionMs: admission.ms,
-        admittedUnits: admission.units,
+        // The asserted figure is the cold client's own (coldAdmissionMs: Snapshot admission plus the
+        // tail). The re-admission of the whole history is a diagnostic only.
+        historyReplayMs: admission.ms,
+        historyReplayUnits: admission.units,
         wallMs: y.wallMs,
         budget: BUDGET,
       };
@@ -121,8 +123,11 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(cold.events?.some((e) => e.type === "snapshot-loaded")).toBe(true);
       expect(cold.admittedUnits).toBeLessThan(y.units.bridge + y.units.root);
       expect(cold.coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
-      expect(cold.maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
-      expect(admission.ms).toBeLessThanOrEqual(BUDGET.admissionMs);
+      // The peak-memory budget is opt-in (LFCP_SC_RSS_BUDGET=1): the owner moved it to its own task.
+      if (process.env.LFCP_SC_RSS_BUDGET === "1")
+        expect(cold.maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
+      // Admission is the cold client's: the Snapshot's (every covered unit verified in bulk) and the tail.
+      expect(cold.admissionMs).toBeLessThanOrEqual(BUDGET.admissionMs);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
