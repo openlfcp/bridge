@@ -62,6 +62,7 @@ import {
   type Signer,
 } from "@openlfcp/wire";
 import type { ControlPort } from "../control/client.js";
+import type { ConnectionBudget } from "./budget.js";
 import { type BasisCheck, type GuardedBinding, guardCommitBinding } from "./commit-guard.js";
 import { type LiveChange, LiveTracker } from "./live.js";
 import { LIVENESS, type LivenessOptions, LivenessProbe } from "./liveness.js";
@@ -98,6 +99,12 @@ export interface SectionHostOptions {
   readonly upgradeProbe?: UpgradeProbe;
   /** Checkpoints at most this often (default 2 s, as the plugin). */
   readonly checkpointIntervalMs?: number;
+  /**
+   * The bridge's budget of new connections (A§5.2, budget.ts): every connection of this host,
+   * the first, a reconnect, one after a wake, waits for its slot, and a 429 backs off with full
+   * jitter. None: connections are made as the reconnect policy says.
+   */
+  readonly budget?: ConnectionBudget;
 }
 
 /** A section's checkpoint could not be restored: its replica was rebuilt from the units. */
@@ -171,6 +178,8 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
+  /** A connection waiting for its slot in the budget: made on the first tick at or after it. */
+  #connectAt: number | null = null;
 
   constructor(options: SectionHostOptions) {
     this.#o = options;
@@ -190,13 +199,20 @@ export class SectionHost {
       secrets: options.secrets,
       outbound: new OutboundQueue({ storage, requestTimeout: OUTBOUND_REQUEST_TIMEOUT }),
       now: () => this.#timers.now(),
-      reconnect: this.#reconnect.policy,
+      reconnect:
+        options.budget === undefined
+          ? this.#reconnect.policy
+          : options.budget.policy(this.#reconnect.policy),
       ...(options.antiEntropyMs === undefined ? {} : { antiEntropyMs: options.antiEntropyMs }),
       webSocket: this.#probe.factory,
-      upgradeProbe: options.upgradeProbe ?? nodeUpgradeProbe(),
+      upgradeProbe:
+        options.budget === undefined
+          ? (options.upgradeProbe ?? nodeUpgradeProbe())
+          : options.budget.probe(options.upgradeProbe ?? nodeUpgradeProbe()),
       // No snapshotPolicy: the bridge never publishes a Snapshot.
     });
     this.#client.on((e) => {
+      if (e.type === "connection" && e.state === "READY") options.budget?.connected();
       this.#live.event(e);
       if (e.type === "status" && e.event.kind === "batch")
         for (const l of this.#batches) l(e.resourceId, e.event);
@@ -272,7 +288,7 @@ export class SectionHost {
   networkBack(): void {
     this.#reconnect.restart();
     if (!this.#stopped && this.#started && this.#client.connectionState === "DISCONNECTED")
-      this.#client.start();
+      this.#connect();
   }
 
   /** Write access to `resource` as the SDK's validated Control state says (§6 SDK-SECTIONS-INTEGRATION-01). */
@@ -292,9 +308,24 @@ export class SectionHost {
     void this.#client
       .stop()
       .then(() => {
-        if (!this.#stopped) this.#client.start();
+        if (!this.#stopped) this.#connect();
       })
       .catch(() => undefined);
+  }
+
+  /** Starts the session now, or on the first tick at its slot in the budget. */
+  #connect(): void {
+    if (this.#connectAt !== null) return;
+    const wait = this.#o.budget?.reserve() ?? 0;
+    if (wait <= 0) this.#client.start();
+    else this.#connectAt = this.#timers.now() + wait;
+  }
+
+  /** A connection whose slot has come is made. */
+  #due(): void {
+    if (this.#connectAt === null || this.#stopped || this.#timers.now() < this.#connectAt) return;
+    this.#connectAt = null;
+    this.#client.start();
   }
 
   /** The replica of an open section, for reading (a plan reads it; it never writes it). */
@@ -461,8 +492,9 @@ export class SectionHost {
   start(): void {
     if (this.#stopped) throw new Error("the section host is stopped");
     this.#started = true;
-    this.#client.start();
-    // The liveness probe runs on the sync driver's timer, after each tick.
+    this.#connect();
+    // The liveness probe and a connection waiting for its slot run on the sync driver's timer,
+    // after each tick.
     const timers = this.#timers;
     this.#stopDriver ??= startSyncDriver(
       this.#client,
@@ -471,6 +503,7 @@ export class SectionHost {
         setInterval: (fn, ms) =>
           timers.setInterval(() => {
             fn();
+            this.#due();
             this.#probing();
           }, ms),
         clearInterval: (h) => timers.clearInterval(h),
