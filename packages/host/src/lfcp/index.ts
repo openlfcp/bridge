@@ -17,7 +17,13 @@ export {
   guardCommitBinding,
   UnguardedCommitError,
 } from "./commit-guard.js";
-export { type CurrentLfcp, type Delivery, type DeliveryOptions, deliver } from "./delivery.js";
+export {
+  type CurrentLfcp,
+  type Delivery,
+  type DeliveryOptions,
+  deliver,
+  retryRejected,
+} from "./delivery.js";
 export { type LiveChange, type LiveReset, LiveTracker } from "./live.js";
 export { LIVENESS, type LivenessOptions, LivenessProbe, tapMessages } from "./liveness.js";
 export {

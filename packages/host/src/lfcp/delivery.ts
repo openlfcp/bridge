@@ -229,3 +229,38 @@ function rejected(
   });
   return partial ? "partial" : "refused";
 }
+
+/**
+ * An explicit Try again on a partly-synced binding (A§7.2: a new pass by generation rules).
+ * Resolves the open `lfcp_rejected` / `lfcp_partial` conflicts of the binding whose field is
+ * still of the generation that failed (`bases.intent_id` is the conflict's intent): the field
+ * is no longer held, so the next pass plans it again from the Reminders edit made since.
+ * Their LFCP base is already the replica's (set by `deliver`), so nothing is replanned unless
+ * Reminders changed the field after the rejected value. Other conflict kinds and conflicts of
+ * a field a newer intent has finalized since are left as they are.
+ * Returns the number of conflicts resolved.
+ */
+export function retryRejected(
+  db: BridgeDatabase,
+  bindingId: string,
+  now: () => number = Date.now,
+): number {
+  return db
+    .transaction(
+      () =>
+        db
+          .prepare(
+            `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
+               WHERE binding_id = ? AND resolved_at IS NULL
+                 AND kind IN ('lfcp_rejected', 'lfcp_partial')
+                 AND intent_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM bases b
+                               WHERE b.binding_id = conflicts.binding_id
+                                 AND b.task_id = conflicts.task_id
+                                 AND b.field = conflicts.field
+                                 AND b.intent_id = conflicts.intent_id)`,
+          )
+          .run(new Date(now()).toISOString(), bindingId).changes,
+    )
+    .immediate();
+}

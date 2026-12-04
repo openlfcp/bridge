@@ -26,6 +26,7 @@ import {
   offlineTestPort,
   openBridgeDatabase,
   Pass,
+  retryRejected,
   SectionHost,
   transportStateKV,
 } from "../src/index.js";
@@ -350,6 +351,61 @@ describe("generation (§5.9, r3 P2-3)", () => {
     expect(db.prepare("SELECT field, kind FROM conflicts").all()).toEqual([
       { field: "title", kind: "lfcp_rejected" },
     ]);
+  });
+});
+
+describe("Try again on a partly-synced binding (A§7.2)", () => {
+  async function rejectedTitle() {
+    const task = await linked("A");
+    person().edit(reminderRef(), { title: "B" });
+    const i1 = (await sync()).prepared[0] as Intent;
+    const receipt = await receiptOf(storage, R, i1.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    const rejected = {
+      operationId: i1.operationId,
+      status: "rejected",
+      unitIds: receipt.unitIds,
+      acceptedUnitIds: [],
+      affectedNodeIds: [task.id],
+      rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+    } as BatchStatus;
+    expect(deliver(db, rejected, { current: currentLfcp(() => host.replica(R)) })).toBe("refused");
+    return { task, i1 };
+  }
+
+  it("rejection, reminder edited again, retry: one new to_lfcp intent; without retry the field stays held", async () => {
+    const { task, i1 } = await rejectedTitle();
+    person().edit(reminderRef(), { title: "C" });
+    expect((await sync()).prepared).toEqual([]);
+    expect(retryRejected(db, "b")).toBe(1);
+    expect(db.prepare("SELECT kind, resolution FROM conflicts").all()).toEqual([
+      { kind: "lfcp_rejected", resolution: "try_again" },
+    ]);
+    const again = await sync();
+    expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
+    expect((again.prepared[0] as Intent).id).not.toBe(i1.id);
+    expect(again.outcomes).toEqual([{ kind: "finalized" }]);
+    expect(lfcpNow(task.id).title).toBe("C");
+  });
+
+  it("keeps unrelated conflicts and fields of a later generation held", async () => {
+    const { task } = await rejectedTitle();
+    const ins = db.prepare(
+      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
+       VALUES (?, 'b', ?, ?, ?, ?, '2026-11-10T00:00:00.000Z')`,
+    );
+    ins.run("other", task.id, "due", "unknown_outcome", "X");
+    // A rejection whose field a newer intent finalized since: not this generation.
+    ins.run("later", task.id, "notes", "lfcp_partial", "OLD");
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       VALUES ('b', ?, 'notes', 'null', 'null', 'NEWER', '2026-11-10T00:00:00.000Z')
+       ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = 'NEWER'`,
+    ).run(task.id);
+    expect(retryRejected(db, "b")).toBe(1);
+    expect(
+      db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL ORDER BY id").all(),
+    ).toEqual([{ id: "later" }, { id: "other" }]);
   });
 });
 
