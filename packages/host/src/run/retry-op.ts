@@ -5,6 +5,8 @@ import { retryRejected } from "../lfcp/delivery.js";
 /**
  * The `retry-helper` op: Try again on a partly-synced binding is a new pass by generation rules
  * (A§7.2). Resolves the binding's current-generation delivery conflicts, then runs its pass.
+ * The release is the op's first effect: `effect()` is asked before it (A§3.3), and a pass that
+ * did not run (`skipped`) takes the release back, so the refusal stays visible and the op repeats.
  */
 export function retryHelperOp(
   db: BridgeDatabase,
@@ -16,14 +18,35 @@ export function retryHelperOp(
       : (db.prepare("SELECT id FROM bindings WHERE id = ? AND state <> 'removed'").get(id) as
           | { id: string }
           | undefined);
+  const undo = (bindingId: string, at: string) =>
+    db.transaction(() => {
+      db.prepare(
+        `DELETE FROM intent_resolutions WHERE resolution = 'try_again' AND resolved_at = ?
+           AND intent_id IN (SELECT id FROM intents WHERE binding_id = ?)`,
+      ).run(at, bindingId);
+      db.prepare(
+        `UPDATE conflicts SET resolved_at = NULL, resolution = NULL
+           WHERE binding_id = ? AND resolution = 'try_again' AND resolved_at = ?`,
+      ).run(bindingId, at);
+    })();
   return {
     check: (_entry, binding) =>
       live(binding) === undefined ? { state: "rejected", code: "unknown_binding" } : undefined,
-    run: async ({ row }) => {
+    run: async ({ row, effect }) => {
       const b = live(row.binding);
       if (b === undefined) return { state: "rejected", code: "unknown_binding" };
-      retryRejected(db, b.id);
-      await pass(b.id);
+      if (!effect()) return { state: "applied" };
+      const at = Date.now();
+      retryRejected(db, b.id, () => at);
+      const out = await pass(b.id);
+      if (
+        typeof out === "object" &&
+        out !== null &&
+        (out as { kind?: unknown }).kind === "skipped"
+      ) {
+        undo(b.id, new Date(at).toISOString());
+        return { repeat: "helper_unavailable" };
+      }
       return { state: "applied" };
     },
   };
