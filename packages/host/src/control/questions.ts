@@ -327,7 +327,15 @@ export class Questions {
         .prepare("SELECT 1 FROM decisions WHERE answer_id = ? AND state = 'pending' LIMIT 1")
         .get(answerId) !== undefined;
     if (deciding || rows.some((r) => r.state === "pending")) return "pending";
-    if (rows.some((r) => r.outcome === "changed")) return "changed";
+    // A Restore whose write a later change of the person's superseded is incomplete (A§7.2).
+    const unrestored =
+      this.db
+        .prepare(
+          `SELECT 1 FROM decisions d JOIN decision_items i ON i.decision_id = d.id
+            WHERE d.answer_id = ? AND i.state = 'changed' LIMIT 1`,
+        )
+        .get(answerId) !== undefined;
+    if (unrestored || rows.some((r) => r.outcome === "changed")) return "changed";
     return rows.every((r) => r.outcome === "vanished") ? "vanished" : "consumed";
   }
 

@@ -427,6 +427,24 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.questions[qid]?.resolved).toMatchObject({ choice: "recreate" });
   });
 
+  it("a Restore answer: a decision item changed before its write is not a resolved question", async () => {
+    const { c, cc, qid } = await setup();
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    db.prepare(
+      "UPDATE authorizations SET state = 'consumed', outcome = 'consumed', ended_at = 'x'",
+    ).run();
+    // A later change of the person's left one item unrestored; the decision ended anyway.
+    db.prepare(
+      "UPDATE decision_items SET state = 'changed', ended_at = 'x' WHERE task_id = (SELECT MIN(task_id) FROM decision_items)",
+    ).run();
+    db.prepare(
+      "UPDATE decision_items SET state = 'done', ended_at = 'x' WHERE state = 'active'",
+    ).run();
+    db.prepare("UPDATE decisions SET state = 'done', ended_at = 'x'").run();
+    await settle(cc);
+    expect(c.s.questions[qid]?.resolved).toBeUndefined();
+  });
+
   it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
     const events: Record<string, unknown>[] = [];
     let tell: ((e: unknown) => void) | undefined;
