@@ -53,7 +53,7 @@ repeats a field's value.
 | `needsAttention` | `bindingId`, `code` (architecture §7.3) or `null` | a binding starts or stops needing attention (E-043) |
 | `reply` | `id` (or `null` for an unreadable line), `ok`, `result?` / `error: {code, detail?}` | one per command line |
 | `pairing` | `state`: `code` (+ `code`) · `waiting` (+ `reason: network`) · `connected` · `failed` (+ `reason`: `rejected`, `expired`, `invalid_link`, `refused`, `already_connected`, `other_account`) | the base connection: the code window «Your code: … Confirm it in Obsidian.» → «Connected.»; `code` is sent again after a host restart while the request waits |
-| `callback` | `url` (`obsidian://openlfcp-bridge?…`) | the shell opens it: `request-ready`, `already-connected`, `other-account` (with `vault`, `attempt`), and `app-ready` (none) once, the first time the transport works (TCC granted). No secrets |
+| `callback` | `url` (`obsidian://openlfcp-bridge?…`) | the shell opens it: `request-ready`, `already-connected`, `other-account` (with `vault`, `attempt`; `already-connected` also `c`, the base's C), and `app-ready` (none) once, the first time the transport works (TCC granted). No secrets |
 | `codeCheck` | `id`, `paths` (bundle-relative Mach-O files of the host's slice) | the write gate (A§9.1 (3)–(5)): before the first start of the helper and before every restart. The shell answers with `codeIdentity`: `SecStaticCodeCheckValidity` (strict, nested code) of its bundle, its running cdhash, and the cdhash of each path for its arch (`app/Sources/BridgeShellCore/CodeCheck.swift`). No answer in 60 s → preview |
 
 `status.state`: `starting` (before the run process), `running`, `paused` (STOP is set),

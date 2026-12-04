@@ -46,5 +46,9 @@ describe("callbackUrl", () => {
       "obsidian://openlfcp-bridge?vault=My%20Vault%26x&attempt=a-1&event=request-ready",
     );
     expect(callbackUrl("app-ready")).toBe("obsidian://openlfcp-bridge?event=app-ready");
+    // already_connected{c} (A§4.1): the C of the active base.
+    expect(callbackUrl("already-connected", { vault: "V", attempt: "a-2" }, C)).toBe(
+      `obsidian://openlfcp-bridge?vault=V&attempt=a-2&c=${C}&event=already-connected`,
+    );
   });
 });

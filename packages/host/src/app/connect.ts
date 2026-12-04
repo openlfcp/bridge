@@ -2,15 +2,19 @@
 // `lfcp-bridge://connect?attempt&vault&c&root&j#link=<pairing link>` (or the person pastes it in
 // the menu); the bridge:
 //
-// 1. already has an active base: the same root → `already-connected`, another root →
-//    `other-account` (a callback, an unauthenticated hint; nothing is requested);
+// 1. already has an active base: the same root → `already-connected` with the base's C, another
+//    root → `other-account` (a callback, an unauthenticated hint; nothing is requested);
 // 2. otherwise journals the handshake (meta `connect.handshake`), makes a new installation and
 //    asks with `requestPairing`, kind 1, scope exactly [C];
 // 3. after `requested`: the code window (`pairing{state: code}`) and the callback `request-ready`;
 // 4. polls `completePairing` until C is `ready` for it: the installation is recorded as the base
 //    (meta `connect.base`) and the run process restarts, so that it opens C and writes `service`
 //    there (what the plugin reads as `ready`). The plugin's [No], cancel or deadline revoke J:
-//    `rejected`, the installation is discarded.
+//    `rejected`, the installation is discarded. From the consume on (A§4.4) the attempt is never
+//    discarded: a newer link is answered as for a base while it goes on to `ready`.
+//
+// A restart between the request's ACK and the journaled operation: the operation is read back from
+// the SDK's journal in the installation (the same Principal) and the attempt goes on.
 //
 // The first time the run process has its transport (TCC granted), `app-ready` (no secrets, no
 // vault): a plugin with an attempt waiting for the app opens its link again (A§4.1 deferred handoff).
@@ -19,11 +23,17 @@
 // SDK keeps it from the request on (its own journal, in the installation's state directory).
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { completePairing, PairingLinkText, requestPairing } from "@openlfcp/client";
+import {
+  completePairing,
+  OperationJournal,
+  PairingLinkText,
+  requestPairing,
+} from "@openlfcp/client";
 import { fromHex, type ResourceId, toHex } from "@openlfcp/core";
 import { type NodeInstallation, openNodeInstallation } from "@openlfcp/storage-node";
+import { deviceFingerprint } from "@openlfcp/wire";
 import type { BridgeDatabase } from "../db/database.js";
 import type { Event } from "./ipc.js";
 
@@ -74,16 +84,20 @@ export function parseConnectLink(url: string): ConnectLink | undefined {
 
 export type CallbackEvent = "request-ready" | "app-ready" | "already-connected" | "other-account";
 
-/** `obsidian://openlfcp-bridge?vault&attempt&event` (A§4.1): no secrets, no code. */
+/**
+ * `obsidian://openlfcp-bridge?vault&attempt[&c]&event` (A§4.1): no secrets, no code. `c` (hex):
+ * `already-connected{c}`, the C of the active base.
+ */
 export function callbackUrl(
   event: CallbackEvent,
   a?: { readonly vault: string; readonly attempt: string },
+  c?: string,
 ): string {
   const q =
     a === undefined
       ? ""
       : `vault=${encodeURIComponent(a.vault)}&attempt=${encodeURIComponent(a.attempt)}&`;
-  return `obsidian://openlfcp-bridge?${q}event=${event}`;
+  return `obsidian://openlfcp-bridge?${q}${c === undefined ? "" : `c=${c}&`}event=${event}`;
 }
 
 /** The journaled handshake (meta `connect.handshake`): identifiers only, never the link. */
@@ -156,16 +170,21 @@ export class BaseConnect {
       }
       const base = this.#base();
       if (base !== undefined) {
-        const event = base.root === l.root ? "already-connected" : "other-account";
-        this.#o.log(`connect: ${event}`);
-        this.#o.emit({ type: "callback", url: callbackUrl(event, l) });
+        const event = this.#answerBase(l, base);
         this.#failed(event === "already-connected" ? "already_connected" : "other_account");
         return event;
       }
-      let h = this.#handshake();
+      let h = await this.#current();
       if (h !== undefined && h.attempt !== l.attempt) {
-        // A newer attempt: the older one ends here, unless it was approved meanwhile.
-        if ((await this.#poll(h)) === "connected") return this.#answerBase(l);
+        // A newer attempt: the older one ends here while it is not consumed (A§4.4). Consumed, it
+        // goes on to ready (connected meanwhile, or between A1 and A4): the newer link is answered
+        // as for that base. Not known (the server not reachable): nothing ends, ask again later.
+        const was = await this.#poll(h);
+        if (was === "connected" || was === "consumed") return this.#answerBase(l, h);
+        if (was === "unsettled") {
+          this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
+          return "waiting";
+        }
         this.#discard(this.#handshake());
         h = undefined;
       }
@@ -186,11 +205,17 @@ export class BaseConnect {
     });
   }
 
-  /** The base appeared while a newer link was handled: that link is answered as for a base. */
-  #answerBase(l: ConnectLink): ConnectResult {
-    const base = this.#base();
-    const event = base?.root === l.root ? "already-connected" : "other-account";
-    this.#o.emit({ type: "callback", url: callbackUrl(event, l) });
+  /** A link answered as for the base (or the consumed attempt) `base`: already-connected{c}. */
+  #answerBase(
+    l: ConnectLink,
+    base: { readonly root: string; readonly c: string | undefined },
+  ): "already-connected" | "other-account" {
+    const event = base.root === l.root ? "already-connected" : "other-account";
+    this.#o.log(`connect: ${event}`);
+    this.#o.emit({
+      type: "callback",
+      url: callbackUrl(event, l, event === "already-connected" ? base.c : undefined),
+    });
     return event;
   }
 
@@ -205,7 +230,7 @@ export class BaseConnect {
         this.#o.log("connect: app-ready");
         this.#o.emit({ type: "callback", url: callbackUrl("app-ready") });
       }
-      const h = this.#handshake();
+      const h = await this.#current();
       if (h === undefined) return;
       if (h.operation === undefined) {
         if (this.#now() - h.createdAt > CONNECT_DEADLINE_MS || this.#link?.attempt !== h.attempt) {
@@ -270,11 +295,46 @@ export class BaseConnect {
     this.#o.emit({ type: "callback", url: callbackUrl("request-ready", h) });
   }
 
-  /** completePairing once: connected (C ready), rejected, or still waiting. */
-  async #poll(h: Handshake): Promise<"connected" | "rejected" | "waiting"> {
+  /**
+   * The journaled handshake. Without its operation and without its link (a restart after the
+   * request was sent): the request the SDK journaled in the installation, if any, is taken up.
+   */
+  async #current(): Promise<Handshake | undefined> {
+    const h = this.#handshake();
+    if (h === undefined || h.operation !== undefined || this.#link?.attempt === h.attempt) return h;
+    if (!existsSync(join(this.#o.installations, h.installation))) return h;
+    const node = await this.#node(h);
+    let found: Handshake | undefined;
+    try {
+      const ops = await new OperationJournal(node.storage).list({ kind: "pairing-request" });
+      const op = ops.filter((x) => x.status !== "abandoned").at(-1);
+      if (op !== undefined)
+        found = {
+          ...h,
+          operation: op.id,
+          code: deviceFingerprint(node.installation.signer.descriptor.principalId),
+        };
+    } finally {
+      node.close();
+    }
+    if (found === undefined) return h;
+    this.#o.log("connect: the journaled request is taken up");
+    this.#save(found);
+    this.#requested(found);
+    return found;
+  }
+
+  /**
+   * completePairing once: connected (C ready), rejected, consumed (approved, C not ready yet:
+   * A§4.4 goes on), waiting (J active), or unsettled (not known now).
+   */
+  async #poll(
+    h: Handshake,
+  ): Promise<"connected" | "rejected" | "consumed" | "waiting" | "unsettled"> {
     if (h.operation === undefined) return "waiting";
     const node = await this.#node(h);
-    let outcome: "connected" | "rejected" | "expired" | "waiting" = "waiting";
+    let outcome: "connected" | "rejected" | "expired" | "consumed" | "waiting" | "unsettled" =
+      "waiting";
     try {
       const r = await completePairing({
         ...node.flow,
@@ -303,10 +363,13 @@ export class BaseConnect {
               new Date(this.#now()).toISOString(),
             );
           this.#setMeta("connect.base", h.installation);
+          this.#setMeta("connect.base.c", h.c);
           this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
         })();
         outcome = "connected";
-      } else if (r.kind === "waiting" && this.#now() - h.createdAt > CONNECT_DEADLINE_MS) {
+      } else if (r.kind === "approved") outcome = "consumed";
+      else if (r.kind === "unknown" || r.kind === "unavailable") outcome = "unsettled";
+      else if (r.kind === "waiting" && this.#now() - h.createdAt > CONNECT_DEADLINE_MS) {
         // Not consumed by the plugin's deadline: it revokes J; nothing is left here either.
         outcome = "expired";
       }
@@ -348,12 +411,15 @@ export class BaseConnect {
     rmSync(join(this.#o.installations, h.installation), { recursive: true, force: true });
   }
 
-  #base(): { readonly id: string; readonly root: string } | undefined {
+  #base():
+    | { readonly id: string; readonly root: string; readonly c: string | undefined }
+    | undefined {
     const id = this.#meta("connect.base");
     if (id === undefined) return undefined;
-    return this.#o.db
+    const row = this.#o.db
       .prepare("SELECT id, root FROM installations WHERE id = ? AND status = 'active'")
       .get(id) as { id: string; root: string } | undefined;
+    return row === undefined ? undefined : { ...row, c: this.#meta("connect.base.c") };
   }
 
   #handshake(): Handshake | undefined {
