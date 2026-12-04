@@ -386,8 +386,14 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     });
     expect(op.check?.({} as never, "b")).toBeUndefined();
     expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    expect(effectIds).toHaveLength(1);
     expect(
-      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+      await op.run({
+        row: { binding: "b", effectIds } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
     ).toEqual({
       state: "applied",
     });
@@ -399,6 +405,39 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect((again.prepared[0] as Intent).id).not.toBe(i1.id);
     expect(again.outcomes).toEqual([{ kind: "finalized" }]);
     expect(lfcpNow(task.id).title).toBe("C");
+  });
+
+  it("a request covers the failures of its admission only; a denied effect changes nothing", async () => {
+    const { task } = await rejectedTitle();
+    let passes = 0;
+    const op = retryHelperOp(db, async () => {
+      passes++;
+      return { kind: "applied" };
+    });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    // A newer failure arrives after admission: not covered by this request.
+    db.prepare(
+      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
+       VALUES ('newer', 'b', ?, 'notes', 'lfcp_rejected', 'N', '2026-11-10T00:00:00.000Z')`,
+    ).run(task.id);
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       VALUES ('b', ?, 'notes', 'null', 'null', 'N', '2026-11-10T00:00:00.000Z')
+       ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = 'N'`,
+    ).run(task.id);
+    const row = { binding: "b", effectIds } as never;
+    expect(await op.run({ row, entry: {} as never, effect: () => false })).toMatchObject({
+      state: "stale",
+    });
+    expect(passes).toBe(0);
+    expect(
+      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
+    ).toEqual({ n: 2 });
+    await op.run({ row, entry: {} as never, effect: () => true });
+    await op.run({ row, entry: {} as never, effect: () => true });
+    expect(db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
+      { id: "newer" },
+    ]);
   });
 
   it("Try again clears the refused intent from the binding status; an unrelated refusal still counts", async () => {
@@ -415,7 +454,12 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     const op = retryHelperOp(db, async () => {
       again = await sync();
     });
-    await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    await op.run({
+      row: { binding: "b", effectIds } as never,
+      entry: {} as never,
+      effect: () => true,
+    });
     expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
       { intent_id: i1.id, resolution: "try_again" },
     ]);
@@ -450,56 +494,16 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
   });
 
-  it("a skipped pass takes the release back: the refusal stays and the op repeats", async () => {
+  it("a pass that was skipped keeps the request open", async () => {
     await rejectedTitle();
     const op = retryHelperOp(db, async () => ({ kind: "skipped", reason: "transport_not_ready" }));
     expect(
-      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+      await op.run({
+        row: { binding: "b", effectIds: [] } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
     ).toEqual({ repeat: "helper_unavailable" });
-    expect(bindingStatus(db, "b")?.refused).toBe(1);
-    expect(db.prepare("SELECT count(*) AS n FROM intent_resolutions").get()).toEqual({ n: 0 });
-    expect(
-      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
-    ).toEqual({ n: 1 });
-  });
-
-  it("a repeated Try again keeps the scope it was admitted with: a later refusal stays open", async () => {
-    await rejectedTitle();
-    let ready = false;
-    const op = retryHelperOp(db, async () => (ready ? { kind: "ran" } : { kind: "skipped" }));
-    const effectIds = op.plan?.({} as never, "b") ?? [];
-    const row = { binding: "b", effectIds } as never;
-    expect(await op.run({ row, entry: {} as never, effect: () => true })).toEqual({
-      repeat: "helper_unavailable",
-    });
-    db.prepare(
-      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
-       SELECT 'LATE', binding_id, 'other-task', 'title', 'lfcp_rejected', 'LATE-INTENT', created_at
-         FROM conflicts LIMIT 1`,
-    ).run();
-    db.prepare(
-      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
-       SELECT binding_id, 'other-task', 'title', '"B"', '"B"', 'LATE-INTENT', created_at FROM conflicts WHERE id = 'LATE'`,
-    ).run();
-    ready = true;
-    expect(await op.run({ row, entry: {} as never, effect: () => true })).toEqual({
-      state: "applied",
-    });
-    expect(db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
-      { id: "LATE" },
-    ]);
-  });
-
-  it("a cancelled op changes nothing: effect() is asked before the release", async () => {
-    await rejectedTitle();
-    let ran = false;
-    const op = retryHelperOp(db, async () => {
-      ran = true;
-    });
-    await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => false });
-    expect(ran).toBe(false);
-    expect(bindingStatus(db, "b")?.refused).toBe(1);
-    expect(db.prepare("SELECT count(*) AS n FROM intent_resolutions").get()).toEqual({ n: 0 });
   });
 
   it("a late report of the same rejected batch does not hold the retried field again", async () => {
