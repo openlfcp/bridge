@@ -567,8 +567,10 @@ export class ControlClient {
     for (const b of this.#bindings() as BindingRow[]) {
       const ref = resourceRef(b.r);
       if (ref === undefined) continue;
+      // An anomaly still held stays asked, even while its question waits for a recheck (a count
+      // drop after a wake, A§7.2): only its hold lifted ends it.
+      for (const d of board.held(b.id)) live.add(`${ref}\u0000${d.anomalyId}`);
       for (const d of board.of(b.id)) {
-        live.add(`${ref}\u0000${d.anomalyId}`);
         if (asked.some(([, q]) => q.binding === ref && q.anomalyId === d.anomalyId)) continue;
         const qid = generateObjectId({ now: this.#now() });
         fresh.set(`${ref}\u0000${d.reason}`, qid);

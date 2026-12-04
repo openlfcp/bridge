@@ -241,6 +241,14 @@ export class Questions {
 
   /** The questions the holds of `binding` ask now. */
   of(binding: string): QuestionDraft[] {
+    return this.held(binding, (h) => this.#confirmed(h));
+  }
+
+  /**
+   * The questions of every hold of `binding` standing, confirmed or not: a count drop waiting for
+   * its recheck (after a wake) is still held — a question already asked of it stays open.
+   */
+  held(binding: string, only: (h: Hold) => boolean = () => true): QuestionDraft[] {
     const title = this.db.prepare(
       "SELECT rem_title_snapshot AS t FROM links WHERE binding_id = ? AND task_id = ?",
     );
@@ -248,7 +256,7 @@ export class Questions {
       (title.get(binding, taskId) as { t: string | null } | undefined)?.t ?? undefined;
     return new Holds(this.db, this.now)
       .of(binding)
-      .filter((h) => this.#confirmed(h))
+      .filter(only)
       .map((h) => questionOf(h, titleOf))
       .filter((q) => q !== undefined);
   }

@@ -25,6 +25,7 @@ import {
   QUESTION_KINDS,
   Questions,
 } from "../src/index.js";
+import { markWake } from "../src/run/process.js";
 
 const R1 = "11".repeat(32);
 const REF1 = Buffer.from(R1, "hex").toString("base64url");
@@ -233,6 +234,43 @@ describe("E-042: questions in C, answers through control_exec", () => {
     c.s.answers.a3 = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
     await settle(cc);
     expect(c.s.events.a3).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+  });
+
+  it("a count drop asked, then a wake: its question stays open until the count comes back", async () => {
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    holds.set("b1", "guard_count_drop", {
+      lfcp: 2,
+      lfcpBefore: 10,
+      anomaly: snapshot("b1", "guard_count_drop", "opaque"),
+    });
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    const { qid } = asked(c);
+    // The wake hides the question until a recheck after it (A§7.2); the hold stands.
+    await new Promise((r) => setTimeout(r, 5));
+    markWake(db, Date.now());
+    expect(new Questions(db).of("b1")).toEqual([]);
+    await cc.tick();
+    expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    expect(c.s.questions[qid]?.resolved).toBeUndefined();
+    // The recheck after the wake confirms the same drop: the same question, not a new one.
+    await new Promise((r) => setTimeout(r, 5));
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    expect(Object.keys(c.s.questions)).toEqual([qid]);
+    expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    // The count came back: the hold is lifted, "Resolved by itself".
+    holds.lift("b1", "guard_count_drop");
+    await cc.tick();
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: "vanished" });
   });
 
   it("the anomaly changed: the question is superseded by the new one", async () => {
