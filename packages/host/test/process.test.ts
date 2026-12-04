@@ -39,6 +39,7 @@ function processOf(
     shuttingDown?: () => boolean;
     onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
     controlEveryMs?: number;
+    timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
   } = {},
 ) {
   b.db
@@ -79,6 +80,7 @@ function processOf(
     maxDelayMs: 20,
     controlEveryMs: o.controlEveryMs ?? 60_000,
     ...(o.onHoldsLifted === undefined ? {} : { onHoldsLifted: o.onHoldsLifted }),
+    ...(o.timers === undefined ? {} : { timers: o.timers }),
   });
   return p;
 }
@@ -927,4 +929,61 @@ describe("shutdown{update} under the app during the start (A§6.3): the signal r
       p = undefined; // stopped by the host
       rmSync(home, { recursive: true, force: true });
     });
+});
+
+describe("background passes that reject (svc-16)", () => {
+  /** Runs `trigger` with every pass rejecting; no unhandled rejection, pass.failed journaled. */
+  async function rejects(
+    trigger: (proc: BridgeProcess) => void | Promise<void>,
+    intervals?: (() => void)[],
+  ) {
+    b = await bridge();
+    await b.task("Buy milk");
+    const timers = intervals
+      ? {
+          setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+          clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout),
+          setInterval: (fn: () => void) => {
+            intervals.push(fn);
+            return intervals.length;
+          },
+          clearInterval: () => {},
+        }
+      : undefined;
+    const proc = processOf(timers === undefined ? {} : { timers });
+    await proc.start();
+    await quiet(proc);
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      proc.pass = () =>
+        Promise.reject(Object.assign(new Error("stalled"), { code: "eventkit_timeout" }));
+      await trigger(proc);
+      await new Promise((x) => setTimeout(x, 60));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(seen).toEqual([]);
+    const n = (
+      b.db.prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'").get() as {
+        n: number;
+      }
+    ).n;
+    expect(n).toBeGreaterThan(0);
+  }
+
+  it("the debounced trigger", () => rejects((proc) => proc.schedule("b")));
+  it("wake", () => rejects(() => b.t.emitSystem("wake")));
+  it("the full-pass interval", async () => {
+    const intervals: (() => void)[] = [];
+    await rejects(() => intervals[0]?.(), intervals);
+  });
+  it("a control change", async () => {
+    const intervals: (() => void)[] = [];
+    await rejects(() => {
+      bumpControl(b.db);
+      intervals[1]?.();
+    }, intervals);
+  });
 });
