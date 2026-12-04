@@ -188,6 +188,14 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(new Attention(db).raised("b")).toEqual(["helper_unavailable"]);
   });
 
+  it("the helper's failure shows on the binding before needs-attention", () => {
+    holds().set("b", "helper_stall");
+    holds().set("c", "helper_unavailable");
+    expect(shownState(db, "b", "active")).toBe("helper-stall");
+    expect(shownState(db, "c", "active")).toBe("helper-unavailable");
+    expect(needsAttention(db, "b")).toBeUndefined();
+  });
+
   it("the op retry-helper: applied when tried or nothing held, rejected too soon", async () => {
     const op = retryHelperOp({ db, now });
     const run = (effect: boolean) =>

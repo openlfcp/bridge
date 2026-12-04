@@ -451,13 +451,16 @@ export async function machineProcess(o: {
           capacity: { sections: sections(), max: 8, devicesFree: Math.max(0, 8 - sections()) },
         }),
         // The global status (A§3.5, UX П4): Safe Mode stops every binding; the helper restarting
-        // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons.
+        // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons; its budget
+        // spent, "Reminders isn't responding" with [Try again] (the bindings' retry-helper).
         status: () =>
           new Runs(db).safeMode() !== undefined
             ? { state: "stopped", message: "safe_mode" }
             : supervisor.state === "restarting"
               ? { state: "reconnecting" }
-              : { state: "running" },
+              : supervisor.state === "unavailable"
+                ? { state: "unavailable", message: "helper_unavailable" }
+                : { state: "running" },
         ops: { "retry-helper": retryHelperOp({ db }) },
         onError: (e) =>
           journal.append("error", "control.failed", { params: { code: errorCode(e) } }),

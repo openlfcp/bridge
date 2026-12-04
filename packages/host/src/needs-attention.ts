@@ -76,9 +76,16 @@ export function partlySynced(db: BridgeDatabase, binding: string): number {
   ).n;
 }
 
-/** The state `bindings[X].state` shows (A§6.1): needs-attention and partly-synced over the stored one. */
+/**
+ * The state `bindings[X].state` shows (A§6.1): needs-attention, then the helper's failure that
+ * [Try again] is for (A§7.2: `helper-unavailable` — Reminders isn't responding — and
+ * `helper-stall` — stuck on this binding's list), then partly-synced, over the stored one.
+ */
 export function shownState(db: BridgeDatabase, binding: string, stored: string): string {
   if (needsAttention(db, binding) !== undefined) return "needs-attention";
+  const holds = new Holds(db);
+  if (holds.has(binding, "helper_unavailable")) return "helper-unavailable";
+  if (holds.has(binding, "helper_stall")) return "helper-stall";
   if (partlySynced(db, binding) > 0) return "partly-synced";
   return stored;
 }
