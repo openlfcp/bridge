@@ -19,9 +19,9 @@ const MiB = 1024 * 1024;
  * Units and the latest Snapshot of each publisher (E27/Q-30), not the server's database file: 32 MiB for 0.6 (20 MiB and a compact
  * Snapshot of C come after 0.6). The cold client — a new personal device: C's units, the latest
  * Snapshot loaded with admission (§2.5), the tail — connects within `coldMs` by the median of
- * COLD_RUNS clients on the same year, each of them admits the whole history (the Snapshot's
- * changes and the tail) within `admissionMs` and peaks at `maxRssBytes` with the heap limits of
- * COLD_NODE_FLAGS (Q-16/Q-17). `coldMs`: 15 s by the median of 3 runs in one job, the owner's 0.6
+ * COLD_RUNS clients on the same year, admits the whole history (the Snapshot's changes and the
+ * tail) within `admissionMs` by the median of those runs (the owner's decision, 2026-12-04), and
+ * each of them peaks at `maxRssBytes` with the heap limits of COLD_NODE_FLAGS (Q-16/Q-17). `coldMs`: 15 s by the median of 3 runs in one job, the owner's 0.6
  * gate (owner-queue Q-32, 2026-12-04; E27); runners vary about 1.6x between runs; 10 s is the
  * post-0.6 target.
  */
@@ -86,7 +86,7 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       const coldMsRuns = colds.map((c) => c.coldMs);
       const coldMs = median(coldMsRuns);
       const maxRssBytes = Math.max(...colds.map((c) => c.maxRssBytes));
-      const admissionMs = Math.max(...colds.map((c) => c.admissionMs));
+      const admissionMs = median(colds.map((c) => c.admissionMs));
       // For reference: a restart of the bridge with no profile state replays every unit it holds.
       const replay = await y.admitHistory();
       // What the server keeps, its write-ahead log checkpointed: stopped, not disposed.
@@ -152,7 +152,8 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       expect(history.snapshots).toBeGreaterThan(0);
       // Over budget fails the run: a release blocker (A§3.5, T§3). There is no report-only mode.
       expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
-      // Cold connect by the median of the runs (Q-32); peak memory and admission in every run.
+      // Cold connect (Q-32) and admission (the owner's decision, 2026-12-04) by the median of the
+      // runs; peak memory in every run.
       expect(coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
       expect(maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
       expect(admissionMs).toBeLessThanOrEqual(BUDGET.admissionMs);

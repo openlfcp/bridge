@@ -24,7 +24,7 @@ questions a week per binding.
 | History of `C` on the server | the stored bytes of `C`'s Data Units and of the latest Snapshot of each publisher (E27/Q-30; the highest `epoch`, then `seq`): `SUM(length(bytes))` over `data_units` and those `snapshots` rows of `C` in the server's `server.sqlite3`, the server stopped; the figures also give the bytes with every Snapshot the server keeps, for reference | ≤ 32 MiB (0.6) |
 | Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status; run 3 times on the one year | median ≤ 15 s (0.6) |
 | Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4`, in each of the 3 runs | ≤ 350 MiB (0.6) |
-| Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge, in each of the 3 runs | ≤ 5 s |
+| Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge; median of the 3 runs | ≤ 5 s |
 | Dedup evidence | every answer the cleanup removed from `C` keeps its `applied` `control_exec` row (A§3.4 step 5) | all |
 
 The history of `C` counts the objects the server keeps for `C`, not the size of its database
@@ -40,7 +40,8 @@ not load.
 
 The cold connection for 0.6 is held at 15 s by the median of 3 cold clients in one job, on the same
 year (owner-queue Q-32, 2026-12-04): a runner's speed varies about 1.6x between runs. 10 s is the
-post-0.6 target. Peak memory and admission are held in every run.
+post-0.6 target. Admission is held by the median of the same 3 runs too (the owner's decision,
+2026-12-04); peak memory in every run.
 
 The peak memory budget for 0.6 is 350 MiB with the cold client's heap limited as above (the owner's
 Q-16/Q-17). The 200 MiB whole-process figure of A§3.5 is the goal for later phases. The bridge's own
