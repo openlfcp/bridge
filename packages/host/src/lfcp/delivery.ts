@@ -267,6 +267,7 @@ export function retryCandidates(db: BridgeDatabase, bindingId: string): string[]
  * Their LFCP base is already the replica's (set by `deliver`), so nothing is replanned unless
  * Reminders changed the field after the rejected value. Other conflict kinds and conflicts of
  * a field a newer intent has finalized since are left as they are.
+ * Also records the intents it released in intent_resolutions (resolution `try_again`).
  * Returns the number of conflicts resolved.
  */
 export function retryRejected(
@@ -277,14 +278,33 @@ export function retryRejected(
 ): number {
   const resolve = db.prepare(
     `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
-       WHERE binding_id = ? AND id = ? AND ${RETRY_ELIGIBLE}`,
+       WHERE binding_id = ? AND id = ? AND ${RETRY_ELIGIBLE}
+         RETURNING intent_id`,
   );
   return db
     .transaction(() => {
       const at = new Date(now()).toISOString();
+      const released = new Set<string>();
       let n = 0;
-      for (const id of only ?? retryCandidates(db, bindingId))
-        n += resolve.run(at, bindingId, id).changes;
+      for (const id of only ?? retryCandidates(db, bindingId)) {
+        const rows = resolve.all(at, bindingId, id) as { intent_id: string }[];
+        n += rows.length;
+        for (const r of rows) released.add(r.intent_id);
+      }
+      // The refused intent whose held fields Try again released is answered (A§7.2: the
+      // partly-synced item completes when the generation changes): record it, so the binding's
+      // `refused` and N8's quiescence stop counting it. The intent keeps its state and evidence;
+      // one with another unresolved delivery conflict left, or a refusal of another kind, stays.
+      db.prepare(
+        `INSERT OR IGNORE INTO intent_resolutions (intent_id, resolution, resolved_at)
+           SELECT i.id, 'try_again', ? FROM intents i
+            WHERE i.binding_id = ? AND i.state = 'refused'
+              AND i.state_reason IN ('lfcp_rejected', 'lfcp_partial')
+              AND i.id IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
+                                AND c.resolved_at IS NULL
+                                AND c.kind IN ('lfcp_rejected', 'lfcp_partial'))`,
+      ).run(at, bindingId, JSON.stringify([...released]));
       return n;
     })
     .immediate();

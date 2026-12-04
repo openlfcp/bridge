@@ -18,6 +18,7 @@ import { createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type BridgeDatabase,
+  bindingStatus,
   bridgeHandler,
   currentLfcp,
   deliver,
@@ -437,6 +438,60 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
       { id: "newer" },
     ]);
+  });
+
+  it("Try again clears the refused intent from the binding status; an unrelated refusal still counts", async () => {
+    const { task, i1 } = await rejectedTitle();
+    db.prepare(
+      `INSERT INTO intents (id, binding_id, task_id, installation_id, direction, kind, fields_json,
+         basis_json, payload_json, operation_id, state, state_reason, created_at)
+       SELECT 'OTHER', binding_id, 'other-task', installation_id, direction, kind, '[]', '{}', '{}',
+              'brg1:OTHER', 'refused', 'lfcp_rejected', created_at FROM intents WHERE id = ?`,
+    ).run(i1.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(2);
+    person().edit(reminderRef(), { title: "C" });
+    let again: Awaited<ReturnType<typeof sync>> | undefined;
+    const op = retryHelperOp(db, async () => {
+      again = await sync();
+    });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    await op.run({
+      row: { binding: "b", effectIds } as never,
+      entry: {} as never,
+      effect: () => true,
+    });
+    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
+      { intent_id: i1.id, resolution: "try_again" },
+    ]);
+    // The replacement's accepted receipt reaches delivery; only the unrelated refusal counts.
+    const replacement = (
+      again ??
+      (() => {
+        throw new Error("no pass");
+      })()
+    ).prepared[0] as Intent;
+    const receipt = await receiptOf(storage, R, replacement.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      db,
+      {
+        operationId: replacement.operationId,
+        status: "accepted",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: receipt.unitIds,
+        affectedNodeIds: [task.id],
+      } as BatchStatus,
+      { current: currentLfcp(() => host.replica(R)) },
+    );
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    db.prepare("DELETE FROM intents WHERE id = 'OTHER'").run();
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
+    // The evidence stays; the replacement is delivered.
+    expect(
+      db.prepare("SELECT state, state_reason, batch_status FROM intents WHERE id = ?").get(i1.id),
+    ).toEqual({ state: "refused", state_reason: "lfcp_rejected", batch_status: "rejected" });
+    expect(lfcpNow(task.id).title).toBe("C");
+    expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
   });
 
   it("a pass that was skipped keeps the request open", async () => {
