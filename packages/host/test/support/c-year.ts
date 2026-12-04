@@ -253,16 +253,23 @@ export function historyBytes(
   });
   try {
     const id = Buffer.from(toHex(C), "hex");
-    const sum = (table: "data_units" | "snapshots") =>
-      (
-        db
-          .prepare(
-            `SELECT COALESCE(SUM(length(bytes)), 0) AS n FROM ${table} WHERE resource_id = ?`,
-          )
-          .get(id) as { n: number }
-      ).n;
-    const units = sum("data_units");
-    const snapshots = sum("snapshots");
+    const units = (
+      db
+        .prepare("SELECT COALESCE(SUM(length(bytes)), 0) AS n FROM data_units WHERE resource_id = ?")
+        .get(id) as { n: number }
+    ).n;
+    // The server keeps only the latest Snapshot per (resource, publisher): count the same.
+    const snapshots = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(length(s.bytes)), 0) AS n FROM snapshots s
+           WHERE s.resource_id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM snapshots t WHERE t.resource_id = s.resource_id
+               AND t.publisher = s.publisher
+               AND (t.epoch > s.epoch OR (t.epoch = s.epoch AND t.seq > s.seq)))`,
+        )
+        .get(id) as { n: number }
+    ).n;
     return { units, snapshots, total: units + snapshots };
   } finally {
     db.close();
