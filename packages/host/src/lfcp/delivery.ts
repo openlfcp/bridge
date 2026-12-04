@@ -241,6 +241,24 @@ function rejected(
   return partial ? "partial" : "refused";
 }
 
+const RETRY_ELIGIBLE = `resolved_at IS NULL
+                 AND kind IN ('lfcp_rejected', 'lfcp_partial')
+                 AND intent_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM bases b
+                               WHERE b.binding_id = conflicts.binding_id
+                                 AND b.task_id = conflicts.task_id
+                                 AND b.field = conflicts.field
+                                 AND b.intent_id = conflicts.intent_id)`;
+
+/** Ids of the conflicts a Try again asked now covers (see `retryRejected`). */
+export function retryCandidates(db: BridgeDatabase, bindingId: string): string[] {
+  return (
+    db
+      .prepare(`SELECT id FROM conflicts WHERE binding_id = ? AND ${RETRY_ELIGIBLE} ORDER BY id`)
+      .all(bindingId) as { id: string }[]
+  ).map((r) => r.id);
+}
+
 /**
  * An explicit Try again on a partly-synced binding (A§7.2: a new pass by generation rules).
  * Resolves the open `lfcp_rejected` / `lfcp_partial` conflicts of the binding whose field is
@@ -255,23 +273,19 @@ export function retryRejected(
   db: BridgeDatabase,
   bindingId: string,
   now: () => number = Date.now,
+  only?: readonly string[],
 ): number {
+  const resolve = db.prepare(
+    `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
+       WHERE binding_id = ? AND id = ? AND ${RETRY_ELIGIBLE}`,
+  );
   return db
-    .transaction(
-      () =>
-        db
-          .prepare(
-            `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
-               WHERE binding_id = ? AND resolved_at IS NULL
-                 AND kind IN ('lfcp_rejected', 'lfcp_partial')
-                 AND intent_id IS NOT NULL
-                 AND EXISTS (SELECT 1 FROM bases b
-                               WHERE b.binding_id = conflicts.binding_id
-                                 AND b.task_id = conflicts.task_id
-                                 AND b.field = conflicts.field
-                                 AND b.intent_id = conflicts.intent_id)`,
-          )
-          .run(new Date(now()).toISOString(), bindingId).changes,
-    )
+    .transaction(() => {
+      const at = new Date(now()).toISOString();
+      let n = 0;
+      for (const id of only ?? retryCandidates(db, bindingId))
+        n += resolve.run(at, bindingId, id).changes;
+      return n;
+    })
     .immediate();
 }
