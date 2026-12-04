@@ -18,6 +18,7 @@ import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
 import { faultFromEnv } from "./fault.js";
 import { type Launchctl, launchctl } from "./launchd.js";
+import { bridgeBudget } from "./lfcp/budget.js";
 import type { MigrationPorts } from "./migration.js";
 import { installationPorts, machineProcess } from "./run/machine.js";
 import type { InstallationPorts } from "./run/process.js";
@@ -171,7 +172,7 @@ export async function machineRuntime(env: NodeJS.ProcessEnv = process.env): Prom
       }
       return undefined;
     },
-    openInstallations: () => installationPorts(db),
+    openInstallations: () => installationPorts(db, { budget: bridgeBudget }),
     startProcess: async (shuttingDown, app) => {
       const fault = faultFromEnv(env);
       // LFCP_BRIDGE_APP: set by the shell of LFCP Bridge.app to its bundle (A§2.1).

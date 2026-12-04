@@ -50,25 +50,40 @@ import { stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
 import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } from "../fault.js";
 import { AccessTracker, metaAccessStore } from "../lfcp/access.js";
+import { bridgeBudget, type ConnectionBudget } from "../lfcp/budget.js";
 import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
 import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
 
-/** The ports of every active installation; close() closes their storage. */
+/**
+ * The ports of every active installation; close() closes their storage. Their sessions and
+ * identity flows share `budget`, the bridge's connection budget (A§5.2) in the run process.
+ */
 export async function installationPorts(
   db: BridgeDatabase,
-  o: { readonly sectionHost?: Partial<SectionHostOptions>; readonly now?: () => number } = {},
+  o: {
+    readonly sectionHost?: Partial<SectionHostOptions>;
+    readonly now?: () => number;
+    readonly budget?: ConnectionBudget;
+  } = {},
 ): Promise<{ readonly ports: readonly InstallationPorts[]; close(): void }> {
   const now = o.now ?? Date.now;
+  const budget = o.budget;
   const rows = db
     .prepare("SELECT id, dir FROM installations WHERE status = 'active' ORDER BY created_at")
     .all() as { id: string; dir: string }[];
   const ports: InstallationPorts[] = [];
   const closers: (() => void)[] = [];
   for (const r of rows) {
-    const node = await openNodeInstallation(r.dir);
-    closers.push(() => node.close());
+    const network = budget?.identityNetwork();
+    const node = await (network === undefined
+      ? openNodeInstallation(r.dir)
+      : openNodeInstallation(r.dir, { network }));
+    closers.push(() => {
+      node.close();
+      network?.close?.();
+    });
     // Idempotent: the rows of the ready paired sections an older pairing did not store.
     await storePairedResources(node);
     // The coordinator of the paired sections, whether or not each is ready (as before 0.6.0).
@@ -80,6 +95,7 @@ export async function installationPorts(
       installation: node.installation,
       storage: node.storage,
       secrets: node.secrets,
+      ...(budget === undefined ? {} : { budget }),
       ...o.sectionHost,
     });
     const access = new AccessTracker({
@@ -390,7 +406,7 @@ export async function machineProcess(o: {
       },
     });
     await transport.open(openCtx);
-    opened = await installationPorts(db);
+    opened = await installationPorts(db, { budget: bridgeBudget });
     const started = new BridgeProcess({
       db,
       transport,
