@@ -107,6 +107,11 @@ export interface BridgeProcessOptions {
    * by `stop` / `resume` / `resume --accept` from another process wakes a full pass.
    */
   readonly controlEveryMs?: number;
+  /**
+   * How many times the helper stalled on `binding`'s list so far (run/machine.ts ListStalls): a
+   * pass during which it grew did not recover a [Try again] of helper_stall (A§7.2).
+   */
+  readonly stallsOf?: (binding: string) => number;
   /** Holds lifted by a person since the last look (helper_unavailable: the supervisor resumes). */
   readonly onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
   readonly timers?: {
@@ -431,6 +436,7 @@ export class BridgeProcess {
     // link transitions, which may supersede it (review PR 9b #31).
     if (this.#o.transport.status().state === "ok") await this.#executor.settle(b.id);
     const apply = b.state === "active" && this.#writable(b.id);
+    const stalls = this.#o.stallsOf?.(b.id) ?? 0;
     const pass = new Pass({
       db: this.#o.db,
       transport: this.#o.transport,
@@ -442,26 +448,40 @@ export class BridgeProcess {
     });
     const r = await pass.plan(b.id, apply ? "apply" : "dry");
     if (r.kind !== "planned") return { kind: "refused", runId: r.runId, reason: r.reason };
-    // The list was read without a stall: a [Try again] of helper_stall before it did not fail.
-    new TryAgain(this.#o.db, this.#now).recovered(b.id, "helper_stall");
-    if (!apply)
+    if (!apply) {
+      this.#stallFree(b.id, stalls);
       return {
         kind: "dry",
         runId: r.runId,
         why: b.state === "pending_dry_run" ? "pending_dry_run" : "gate",
       };
+    }
     const applied = await this.#links.apply(b.id, r.plan, {
       executor: this.#executor,
       guards: r.guards,
       runId: r.runId,
     });
-    if (applied.kind === "held") return { kind: "held", runId: r.runId, holds: applied.holds };
+    if (applied.kind === "held") {
+      this.#stallFree(b.id, stalls);
+      return { kind: "held", runId: r.runId, holds: applied.holds };
+    }
     const recorded = recordDecisions(this.#o.db, r.plan, this.#now);
     const outcomes: Outcome[] = [];
     for (const i of applied.prepared) outcomes.push(await this.#executor.run(i.id));
     // This binding's queue only: another binding's waits for its own plan and transitions.
     for (const o of await this.#executor.runDue(b.id)) outcomes.push(o);
+    this.#stallFree(b.id, stalls);
     return { kind: "applied", runId: r.runId, outcomes, recorded };
+  }
+
+  /**
+   * The pass ended without a stall on the list (its read and its effects, `before` the helper's
+   * stall count at its start): a [Try again] of helper_stall before it did not fail (A§7.2).
+   */
+  #stallFree(bindingId: string, before: number): void {
+    if ((this.#o.stallsOf?.(bindingId) ?? 0) !== before) return;
+    if (this.#holds.has(bindingId, "helper_stall")) return;
+    new TryAgain(this.#o.db, this.#now).recovered(bindingId, "helper_stall");
   }
 
   // ------------------------------------------------------------------ gates and lookups

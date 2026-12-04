@@ -39,6 +39,7 @@ function processOf(
     stopped?: () => boolean;
     shuttingDown?: () => boolean;
     onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
+    stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
   } = {},
 ) {
@@ -80,6 +81,7 @@ function processOf(
     maxDelayMs: 20,
     controlEveryMs: o.controlEveryMs ?? 60_000,
     ...(o.onHoldsLifted === undefined ? {} : { onHoldsLifted: o.onHoldsLifted }),
+    ...(o.stallsOf === undefined ? {} : { stallsOf: o.stallsOf }),
   });
   return p;
 }
@@ -586,6 +588,33 @@ describe("review PR 9b", () => {
     await proc.idle();
     expect(lifted).toEqual(["helper_unavailable"]);
     expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
+  });
+
+  it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
+    b = await bridge();
+    let stalls = 0;
+    const proc = processOf({ stallsOf: () => stalls });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    const recovered = () =>
+      (
+        b.db.prepare("SELECT recovered_at FROM try_again WHERE reason = 'helper_stall'").get() as {
+          recovered_at: string | null;
+        }
+      ).recovered_at;
+    // The plan reads the list; items.create then stalls on it.
+    await b.task("Buy milk");
+    const apply = b.t.apply.bind(b.t);
+    b.t.apply = async (...a: Parameters<typeof apply>) => {
+      stalls++;
+      return apply(...a);
+    };
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).toBeNull();
+    b.t.apply = apply;
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).not.toBeNull();
   });
 });
 

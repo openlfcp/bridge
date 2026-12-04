@@ -244,6 +244,8 @@ export function helperStallHandler(o: {
 /** Stalls per list within a window (default 5 min, the restart window); clear() on a resume. */
 export class ListStalls {
   readonly #at = new Map<string, number[]>();
+  /** Every stall on a list since the start, clear() or not: a pass sees one during itself. */
+  readonly #total = new Map<string, number>();
   constructor(
     private readonly windowMs = 5 * 60_000,
     private readonly now: () => number = Date.now,
@@ -254,7 +256,13 @@ export class ListStalls {
     const t = this.now();
     const recent = [...(this.#at.get(list) ?? []).filter((x) => t - x < this.windowMs), t];
     this.#at.set(list, recent);
+    this.#total.set(list, (this.#total.get(list) ?? 0) + 1);
     return recent.length;
+  }
+
+  /** How many stalls `list` had since the start. */
+  total(list: string): number {
+    return this.#total.get(list) ?? 0;
   }
 
   clear(): void {
@@ -418,6 +426,12 @@ export async function machineProcess(o: {
       stopped: () => stopState(paths.home) !== undefined,
       ...(o.shuttingDown === undefined ? {} : { shuttingDown: o.shuttingDown }),
       // resume --accept helper_unavailable: the supervisor gets a fresh budget (review PR 9b #28).
+      stallsOf: (binding) => {
+        const r = db.prepare("SELECT target_ref FROM bindings WHERE id = ?").get(binding) as
+          | { target_ref: string | null }
+          | undefined;
+        return r?.target_ref == null ? 0 : stalls.total(r.target_ref);
+      },
       onHoldsLifted: (reasons) => {
         if (reasons.has("helper_unavailable")) void reconnector.resume();
         // A person looked at the list: its stalls start counting again from zero.
