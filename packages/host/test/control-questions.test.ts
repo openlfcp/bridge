@@ -366,6 +366,52 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
   });
 
+  it("a count drop asked on the LFCP side, rechecked on the Apple side: the old question is refused, then superseded", async () => {
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    holds.set("b1", "guard_count_drop", {
+      lfcp: 4,
+      lfcpBefore: 10,
+      apple: 4,
+      appleBefore: 10,
+      anomaly: snapshot("b1", "guard_count_drop", "opaque"),
+    });
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    const { qid, q } = asked(c);
+    expect(q.kind).toBe("count-drop-lfcp");
+    // The recheck sees the Tasks back, the reminders still gone: the same anomaly, the Apple side.
+    holds.recheck("b1", "guard_count_drop", { apple: 4, appleBefore: 10 });
+    expect(await cc.answer(qid, "accept")).toEqual({
+      state: "rejected",
+      code: "snapshot_changed",
+    });
+    c.s.answers.a1 = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
+    await settle(cc);
+    expect(c.s.events.a1).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+    expect(holds.has("b1", "guard_count_drop")).toBe(true);
+    // Not confirmed on the Apple side yet (3 rechecks): the old question stays open meanwhile.
+    expect(Object.keys(c.s.questions)).toEqual([qid]);
+    expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    holds.recheck("b1", "guard_count_drop", { apple: 4, appleBefore: 10 });
+    await cc.tick();
+    const next = Object.keys(c.s.questions).find((k) => k !== qid);
+    expect(next).toBeDefined();
+    expect(c.s.questions[next ?? ""]).toMatchObject({
+      kind: "count-drop-apple",
+      counts: { apple: 4, appleBefore: 10 },
+    });
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
+    expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "applied" });
+  });
+
   it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
     const events: Record<string, unknown>[] = [];
     let tell: ((e: unknown) => void) | undefined;
@@ -449,7 +495,9 @@ describe("E-042: questions in C, answers through control_exec", () => {
     // Admitted (its acceptance written), the host gone before it ran.
     const exec = new ControlExec(db);
     const entry = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
-    const h = new Questions(db).handler((id) => c.s.questions[id] as { anomalyId: string });
+    const h = new Questions(db).handler(
+      (id) => c.s.questions[id] as { anomalyId: string; kind: string },
+    );
     const { row } = exec.admit(
       {
         kind: "answer",

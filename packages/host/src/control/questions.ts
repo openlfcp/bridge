@@ -289,11 +289,12 @@ export class Questions {
   }
 
   /**
-   * The question of `binding` that asks about `anomalyId`, while its hold stands — confirmed or
-   * not: a question already asked stays answerable while a count drop waits for its recheck.
+   * The question of `binding` that asks about `anomalyId` as `kind`, while its hold stands —
+   * confirmed or not: a question already asked stays answerable while a count drop waits for its
+   * recheck, but not once its rechecks moved the drop to the other side (another kind).
    */
-  asking(binding: string, anomalyId: string): QuestionDraft | undefined {
-    return this.held(binding).find((q) => q.anomalyId === anomalyId);
+  asking(binding: string, anomalyId: string, kind: string): QuestionDraft | undefined {
+    return this.held(binding).find((q) => q.anomalyId === anomalyId && q.kind === kind);
   }
 
   /**
@@ -326,16 +327,18 @@ export class Questions {
   }
 
   /**
-   * The handler of answers; `asked` gives the question an answer names (its anomaly). The answer
-   * from the menu takes the same handler through the same control_exec admission.
+   * The handler of answers; `asked` gives the question an answer names (its anomaly and kind).
+   * The answer from the menu takes the same handler through the same control_exec admission.
    */
-  handler(asked: (qid: string) => { readonly anomalyId: string } | undefined): OpHandler {
+  handler(
+    asked: (qid: string) => { readonly anomalyId: string; readonly kind: string } | undefined,
+  ): OpHandler {
     const target = (entry: object, binding: string | undefined) => {
       const qid = (entry as { readonly qid?: unknown }).qid;
       const q = typeof qid === "string" ? asked(qid) : undefined;
       return q === undefined || binding === undefined
         ? undefined
-        : this.asking(binding, q.anomalyId);
+        : this.asking(binding, q.anomalyId, q.kind);
     };
     return {
       check: (entry, binding) => {

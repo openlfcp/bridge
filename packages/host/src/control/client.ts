@@ -565,17 +565,33 @@ export class ControlClient {
     const live = new Set<string>();
     const fresh = new Map<string, string>();
     const held = new Set<string>();
+    const anomalies = new Set<string>();
+    // A question asks about its anomaly as its kind: a count drop whose rechecks moved it to the
+    // other side (A§7.2) is another question — the old one is superseded by it once it is asked.
+    const key = (binding: string, anomalyId: string, kind: string) =>
+      `${binding}\u0000${anomalyId}\u0000${kind}`;
+    const replaced = (q: { readonly superseded?: { readonly by: string } }) =>
+      q.superseded !== undefined &&
+      q.superseded.by !== "vanished" &&
+      q.superseded.by !== "answered";
     for (const b of this.#bindings() as BindingRow[]) {
       const ref = resourceRef(b.r);
       if (ref === undefined) continue;
       // An anomaly still held stays asked, even while its question waits for a recheck (a count
       // drop after a wake, A§7.2): only its hold lifted ends it.
       for (const d of board.held(b.id)) {
-        live.add(`${ref}\u0000${d.anomalyId}`);
+        live.add(key(ref, d.anomalyId, d.kind));
+        anomalies.add(`${ref}\u0000${d.anomalyId}`);
         held.add(`${ref}\u0000${d.reason}`);
       }
       for (const d of board.of(b.id)) {
-        if (asked.some(([, q]) => q.binding === ref && q.anomalyId === d.anomalyId)) continue;
+        if (
+          asked.some(
+            ([, q]) =>
+              q.binding === ref && q.anomalyId === d.anomalyId && q.kind === d.kind && !replaced(q),
+          )
+        )
+          continue;
         const qid = generateObjectId({ now: this.#now() });
         fresh.set(`${ref}\u0000${d.reason}`, qid);
         out.push({
@@ -597,7 +613,7 @@ export class ControlClient {
     }
     for (const [qid, q] of asked) {
       if (q.resolved !== undefined || q.superseded !== undefined) continue;
-      if (live.has(`${q.binding}\u0000${q.anomalyId}`)) continue;
+      if (live.has(key(q.binding, q.anomalyId, q.kind))) continue;
       // An answer accepted here ends it by its acceptance's outcome: consumed resolves it
       // (#events); vanished is "Resolved by itself"; changed is asked again.
       const row = this.#exec.answerTo(qid);
@@ -610,16 +626,17 @@ export class ControlClient {
           o.binding === q.binding &&
           o.resolved === undefined &&
           o.superseded === undefined &&
-          live.has(`${o.binding}\u0000${o.anomalyId}`) &&
+          live.has(key(o.binding, o.anomalyId, o.kind)) &&
           reasonOfKind(o.kind) === reason,
       )?.[0];
       const replacement = fresh.get(`${q.binding}\u0000${reason}`) ?? again;
       // A changed anomaly held again (A§7.1) is superseded by its new question: while that one
       // waits for its rechecks (a count drop), the old one stays open — rejected{snapshot_changed}.
+      // So does one whose count drop moved to the other side, until that side's question is asked.
       if (
-        ended === "changed" &&
         replacement === undefined &&
-        held.has(`${q.binding}\u0000${reason}`)
+        ((ended === "changed" && held.has(`${q.binding}\u0000${reason}`)) ||
+          (row === undefined && anomalies.has(`${q.binding}\u0000${q.anomalyId}`)))
       )
         continue;
       const by =
