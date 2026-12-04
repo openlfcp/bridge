@@ -18,7 +18,8 @@
 // of the replica **now**; a field finalized by a newer intent since keeps its
 // base, and the refusal is only recorded (journal, the intent's evidence).
 // The refused intent keeps its evidence: the SDK's status, the accepted unit
-// IDs and the rejection.
+// IDs and the rejection. A field whose refusal a [Try again] reopened
+// (retryRefused) stays reopened when the batch reports more evidence later.
 
 import { randomUUID } from "node:crypto";
 import type { BatchStatus } from "@openlfcp/client";
@@ -169,8 +170,13 @@ function rejected(
     `SELECT id FROM conflicts WHERE intent_id = ? AND field = ? AND resolved_at IS NULL
        AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
   );
+  const retriedConflict = db.prepare(
+    `SELECT 1 FROM conflicts WHERE intent_id = ? AND field = ? AND resolution = 'retried'
+       AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
+  );
   const conflicted: string[] = [];
   const recordedOnly: string[] = [];
+  const retried: string[] = [];
   for (const field of fields) {
     const b = base.get(intent.binding_id, intent.task_id, field) as
       | { intent_id: string | null; apple_proj_json: string | null }
@@ -178,6 +184,12 @@ function rejected(
     if (b?.intent_id !== intent.id) {
       // Finalized by a newer intent since (or never by this one): its base stands.
       recordedOnly.push(field);
+      continue;
+    }
+    if (retriedConflict.get(intent.id, field) !== undefined) {
+      // A person's [Try again] already reopened it (retryRefused): the next pass sends the
+      // change again, and more evidence of this batch neither holds the field nor moves its base.
+      retried.push(field);
       continue;
     }
     conflicted.push(field);
@@ -225,6 +237,7 @@ function rejected(
       again,
       conflicts: conflicted,
       recordedOnly,
+      retried,
     },
   });
   return partial ? "partial" : "refused";
