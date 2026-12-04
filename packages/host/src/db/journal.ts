@@ -95,6 +95,8 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
     `Fault injection: the answer of ${String(p.op ?? "")} (opKey ${String(p.opKey ?? "")}) was dropped after the helper ${p.answered ? "saved it" : "refused it"}, and the helper was killed`,
   "helper.stall_hold": (p) =>
     `The Reminders helper stalled ${String(p.stalls ?? 2)} times on this list (${String(p.op ?? "")}): this binding is paused, the others go on. Look at the list (a repeating reminder?), then \`lfcp-bridge resume --accept helper_stall --binding <id>\``,
+  "pass.failed": (p) =>
+    `A synchronization pass failed (${String(p.code ?? "")}); the next one tries again`,
   "helper.reconnect_failed": (p) =>
     `The Reminders helper came back but could not be reconnected (${String(p.code ?? p.error ?? "")})`,
   "cert.state": (p) =>

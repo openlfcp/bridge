@@ -606,6 +606,29 @@ describe("review PR 9b", () => {
     expect(lifted.sort()).toEqual(["helper_stall", "helper_unavailable"]);
   });
 
+  it("a Try again whose pass fails in the background is journaled, not left unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    // The helper stalls again: the ownership lookup of the try's pass times out.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("timed out");
+    };
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as {
+      n: number;
+    };
+    expect(failed.n).toBe(1);
+  });
+
   it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
     b = await bridge();
     let stalls = 0;

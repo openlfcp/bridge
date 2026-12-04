@@ -23,6 +23,7 @@ import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
+import { errorCode } from "../diag/errors.js";
 import { Executor, type Gates, type Outcome } from "../executor/executor.js";
 import { Runs } from "../executor/safe-mode.js";
 import { type AccessChange, applyAccessHolds } from "../lfcp/access.js";
@@ -625,7 +626,7 @@ export class BridgeProcess {
   #lookAtControl(): void {
     if (this.#stopping) return;
     // Q12 (E-047): the one automatic try out of Safe Mode, an hour after it came on.
-    if (this.#runs.autoExit()) void this.passAll();
+    if (this.#runs.autoExit()) this.#passAllInBackground();
     const now = this.#controlState();
     if (now === this.#controlSeen) return;
     this.#controlSeen = now;
@@ -649,7 +650,18 @@ export class BridgeProcess {
     for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
     this.#holdsSeen = holds;
     this.#o.onHoldsLifted?.(lifted);
-    void this.passAll();
+    this.#passAllInBackground();
+  }
+
+  /**
+   * A full pass nobody awaits (a [Try again], Safe Mode's auto exit): its failure — the ownership
+   * lookup timing out on a stalled helper — is journaled, not left to end the host. The stall
+   * handler sets the hold back, which counts the try as failed (A§7.2).
+   */
+  #passAllInBackground(): void {
+    this.passAll().catch((e: unknown) =>
+      this.#journal.append("error", "pass.failed", { params: { code: errorCode(e) } }),
+    );
   }
 
   /** wake (§2.2, §5.3, §6.5): ownership unchecked until checked again; the network back; a full pass. */
