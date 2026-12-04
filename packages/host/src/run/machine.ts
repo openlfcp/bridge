@@ -225,6 +225,8 @@ export function helperStallHandler(o: {
       },
     });
     const bindings = list === undefined || o.lists === undefined ? [] : o.lists.bindingsOf(list);
+    // An item ref without a list (items.update, items.remove) may be any binding's.
+    if (list === undefined) o.lists?.stalls.recordUnlisted();
     if (list !== undefined && o.lists !== undefined && bindings.length > 0) {
       const stalls = o.lists.stalls.record(list);
       if (stalls >= 2)
@@ -246,6 +248,7 @@ export class ListStalls {
   readonly #at = new Map<string, number[]>();
   /** Every stall on a list since the start, clear() or not: a pass sees one during itself. */
   readonly #total = new Map<string, number>();
+  #unlisted = 0;
   constructor(
     private readonly windowMs = 5 * 60_000,
     private readonly now: () => number = Date.now,
@@ -260,9 +263,14 @@ export class ListStalls {
     return recent.length;
   }
 
-  /** How many stalls `list` had since the start. */
+  /** Records a stall that names no list (an item-ref operation): it may be any list's. */
+  recordUnlisted(): void {
+    this.#unlisted++;
+  }
+
+  /** How many stalls `list` had since the start, with every stall that named no list. */
   total(list: string): number {
-    return this.#total.get(list) ?? 0;
+    return (this.#total.get(list) ?? 0) + this.#unlisted;
   }
 
   clear(): void {
