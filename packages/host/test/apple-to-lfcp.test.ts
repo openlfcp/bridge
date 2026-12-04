@@ -411,20 +411,68 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     ).run(i1.id);
     expect(bindingStatus(db, "b")?.refused).toBe(2);
     person().edit(reminderRef(), { title: "C" });
+    let again: Awaited<ReturnType<typeof sync>> | undefined;
     const op = retryHelperOp(db, async () => {
-      await sync();
+      again = await sync();
     });
     await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
-    expect(bindingStatus(db, "b")?.refused).toBe(1);
     expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
       { intent_id: i1.id, resolution: "try_again" },
     ]);
+    // The replacement's accepted receipt reaches delivery; only the unrelated refusal counts.
+    const replacement = (
+      again ??
+      (() => {
+        throw new Error("no pass");
+      })()
+    ).prepared[0] as Intent;
+    const receipt = await receiptOf(storage, R, replacement.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      db,
+      {
+        operationId: replacement.operationId,
+        status: "accepted",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: receipt.unitIds,
+        affectedNodeIds: [task.id],
+      } as BatchStatus,
+      { current: currentLfcp(() => host.replica(R)) },
+    );
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    db.prepare("DELETE FROM intents WHERE id = 'OTHER'").run();
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
     // The evidence stays; the replacement is delivered.
     expect(
       db.prepare("SELECT state, state_reason, batch_status FROM intents WHERE id = ?").get(i1.id),
     ).toEqual({ state: "refused", state_reason: "lfcp_rejected", batch_status: "rejected" });
     expect(lfcpNow(task.id).title).toBe("C");
     expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
+  });
+
+  it("a skipped pass takes the release back: the refusal stays and the op repeats", async () => {
+    await rejectedTitle();
+    const op = retryHelperOp(db, async () => ({ kind: "skipped", reason: "transport_not_ready" }));
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ repeat: "helper_unavailable" });
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    expect(db.prepare("SELECT count(*) AS n FROM intent_resolutions").get()).toEqual({ n: 0 });
+    expect(
+      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
+    ).toEqual({ n: 1 });
+  });
+
+  it("a cancelled op changes nothing: effect() is asked before the release", async () => {
+    await rejectedTitle();
+    let ran = false;
+    const op = retryHelperOp(db, async () => {
+      ran = true;
+    });
+    await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => false });
+    expect(ran).toBe(false);
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    expect(db.prepare("SELECT count(*) AS n FROM intent_resolutions").get()).toEqual({ n: 0 });
   });
 
   it("a late report of the same rejected batch does not hold the retried field again", async () => {
