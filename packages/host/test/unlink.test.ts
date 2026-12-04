@@ -476,4 +476,21 @@ describe("review PR 12 r2", () => {
     expect((await b.sync()).applied.kind).toBe("applied");
     expect(b.link((tasks[3] as { id: string }).id)?.state).toBe("out_of_filter");
   });
+
+  it("E-042 a hold whose anomaly went away is lifted: resolved by itself", async () => {
+    b = await bridge({ filter: "mine" });
+    const tasks = [];
+    for (let k = 0; k < 4; k++) tasks.push(await b.task(`T${k}`));
+    await b.sync();
+    for (const task of tasks) await b.edit(unassign(b.now(task.id), b.root));
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    // All four come back: nothing of the anomaly is left, the guard does not fire.
+    for (const task of tasks) await b.edit(assign(b.now(task.id), b.root));
+    expect((await b.sync()).applied.kind).toBe("applied");
+    expect(b.db.prepare("SELECT reason FROM binding_holds").all()).toEqual([]);
+    expect(
+      b.db.prepare("SELECT params_json FROM journal WHERE key = 'hold.vanished'").all(),
+    ).toHaveLength(1);
+    for (const task of tasks) expect(b.link(task.id)?.state).toBe("linked");
+  });
 });

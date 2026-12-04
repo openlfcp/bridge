@@ -37,7 +37,7 @@ import {
 } from "../db/acceptances.js";
 import { Authorizations, compareInverse } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
-import { type HoldReason, Holds } from "../db/holds.js";
+import { anomalyOf, type HoldReason, Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import type { NewIntent } from "./intents.js";
 
@@ -229,6 +229,36 @@ export class Limits {
       });
     }
     return covered.size === 0 ? { ok: true } : { ok: true, accepted: [...covered] };
+  }
+
+  /**
+   * "Resolved by itself" (A§7.2): a guard's hold, not answered, whose anomaly is gone — its
+   * reason's current set in `planned` is empty and its guard no longer fires — is lifted
+   * (journaled `hold.vanished`); its question is then superseded `vanished`. Only a `set`
+   * snapshot can be seen gone: an opaque one waits for its answer. The lifted reasons.
+   */
+  vanished(
+    bindingId: string,
+    planned: PlannedWork,
+    extra: readonly HoldReason[] = [],
+  ): HoldReason[] {
+    const fired = new Set([...this.#measure(bindingId, planned).holds, ...extra]);
+    const h = new Holds(this.db, this.now);
+    const journal = new Journal(this.db, this.now);
+    const out: HoldReason[] = [];
+    for (const hold of h.of(bindingId)) {
+      const snap = anomalyOf(hold.detail);
+      if (!hold.reason.startsWith("guard_") || fired.has(hold.reason) || snap?.kind !== "set")
+        continue;
+      const cur = this.#snapshot(bindingId, hold.reason, planned);
+      if (cur.kind !== "set" || cur.items.length > 0 || !h.lift(bindingId, hold.reason)) continue;
+      out.push(hold.reason);
+      journal.append("info", "hold.vanished", {
+        bindingId,
+        params: { reason: hold.reason, anomalyId: snap.anomalyId },
+      });
+    }
+    return out;
   }
 
   /** What admit would answer, setting nothing: a dry-run shows the guards that would stop it. */

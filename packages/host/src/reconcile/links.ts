@@ -32,7 +32,7 @@ import type { AppleItem, ListRef, RemindersTransport } from "@openlfcp/bridge-re
 import { type Plan, type Transition, taskLink } from "@openlfcp/bridge-reminders/adapter";
 import { Authorizations } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
-import { type HoldReason, Holds } from "../db/holds.js";
+import { anomalyOf, type HoldReason, Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import type { Executor } from "../executor/executor.js";
 import type { Intent } from "../executor/intents.js";
@@ -119,11 +119,11 @@ export class LinkApplier {
     // A hold already set and not accepted (`resume --accept`) stops the whole pass, even when this
     // plan alone would pass (review PR 12 #19): the anomaly is the person's to accept, not the
     // next pass's to outgrow. import_ambiguous only stops imports — matching left them out already.
-    const standing = holds
-      .of(bindingId)
-      .map((h) => h.reason)
-      .filter((r) => r !== "import_ambiguous");
-    if (standing.length > 0) return { kind: "held", holds: standing };
+    // Only guards' holds with a `set` snapshot can see their anomaly gone (A§7.2 "Resolved by
+    // itself", below); any other stops the pass here, before the global finds.
+    const standing = holds.of(bindingId).filter((h) => h.reason !== "import_ambiguous");
+    if (standing.some((h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set"))
+      return { kind: "held", holds: standing.map((h) => h.reason) };
 
     // 1. Global finds, nothing changed yet.
     const located = new Map<string, Located>();
@@ -170,6 +170,17 @@ export class LinkApplier {
       apple: [...appleGone].filter((id) => linkedNow.has(id)),
       lfcp: [...lfcpGone].filter((id) => linkedNow.has(id)),
     };
+    // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
+    const extra: HoldReason[] = o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [];
+    if (standing.length > 0) {
+      const gone = new Limits(db, undefined, this.#now).vanished(
+        bindingId,
+        { intents: plan.intents, unlinks, uncounted },
+        extra,
+      );
+      const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
+      if (left.length > 0) return { kind: "held", holds: left };
+    }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an
     // acceptance this pass consumes (A§7.1) is consumed with its work, or stays pending.
     // "Create new reminders from these tasks" (A§7.2): its Tasks whose authorization still waits.
@@ -180,7 +191,7 @@ export class LinkApplier {
         const admitted = new Limits(db, undefined, this.#now).admit(
           bindingId,
           { intents: plan.intents, unlinks, uncounted },
-          o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [],
+          extra,
         );
         const stopped: HoldReason[] = admitted.ok ? [] : [...admitted.holds];
         // An accepted anomaly: this pass's unlinks are journaled as accepted, its imports become
