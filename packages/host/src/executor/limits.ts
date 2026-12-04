@@ -102,6 +102,12 @@ export interface PlannedWork {
    * count drop is `opaque`.
    */
   readonly uncounted?: { readonly apple: readonly string[]; readonly lfcp: readonly string[] };
+  /**
+   * The sides whose `linked` count fell past the threshold this pass, with their counts
+   * (`apple`/`appleBefore`, `lfcp`/`lfcpBefore`): guard_count_drop's hold keeps them, its question
+   * names the side that crossed (A§7.2).
+   */
+  readonly countDrop?: Readonly<Record<string, number>>;
 }
 
 export type Admission =
@@ -213,7 +219,7 @@ export class Limits {
     const covered = new Set(consumed.map((c) => c.reason));
     const holds = [...new Set([...fired.filter((r) => !covered.has(r)), ...changed])];
     if (holds.length > 0) {
-      this.#hold(bindingId, holds, m.counts, now);
+      this.#hold(bindingId, holds, m.counts, now, planned.countDrop);
       return { ok: false, holds, counts: m.counts };
     }
     // Consumed: in the caller's transaction, with the preparation of the pass (a crash before its
@@ -454,9 +460,15 @@ export class Limits {
     holds: readonly HoldReason[],
     counts: Readonly<Record<string, number>>,
     anomaly: (reason: HoldReason) => AnomalySnapshot,
+    countDrop: Readonly<Record<string, number>> = {},
   ) {
     const h = new Holds(this.db, this.now);
-    for (const reason of holds) h.set(bindingId, reason, { ...counts, anomaly: anomaly(reason) });
+    for (const reason of holds)
+      h.set(bindingId, reason, {
+        ...counts,
+        ...(reason === "guard_count_drop" ? countDrop : {}),
+        anomaly: anomaly(reason),
+      });
     new Journal(this.db, this.now).append("error", "guard.limit", {
       bindingId,
       params: { holds: holds.join(", "), ...counts },

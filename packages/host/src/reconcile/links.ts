@@ -101,6 +101,8 @@ export class LinkApplier {
     o: {
       readonly executor?: Executor;
       readonly guards?: readonly string[];
+      /** The sides of guard_count_drop and their counts (Pass.plan's countDrop). */
+      readonly countDrop?: Readonly<Record<string, number>>;
       /** The run of this pass's plan: an accepted count drop makes it the new baseline (#32). */
       readonly runId?: string;
     } = {},
@@ -122,6 +124,15 @@ export class LinkApplier {
     // Only guards' holds with a `set` snapshot can see their anomaly gone (A§7.2 "Resolved by
     // itself", below); any other stops the pass here, before the global finds.
     const standing = holds.of(bindingId).filter((h) => h.reason !== "import_ambiguous");
+    // A held count drop this pass measured again on full reads (no reminder or Task waiting: the
+    // list complete, LFCP live and rebuilt) is confirmed once more; its question waits for the
+    // rechecks of A§7.2 (Questions.of).
+    if (
+      standing.some((h) => h.reason === "guard_count_drop") &&
+      o.guards?.includes("guard_count_drop") === true &&
+      plan.waiting.length === 0
+    )
+      holds.recheck(bindingId, "guard_count_drop");
     if (standing.some((h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set"))
       return { kind: "held", holds: standing.map((h) => h.reason) };
 
@@ -171,6 +182,12 @@ export class LinkApplier {
       lfcp: [...lfcpGone].filter((id) => linkedNow.has(id)),
     };
     const extra: HoldReason[] = o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [];
+    const planned = {
+      intents: plan.intents,
+      unlinks,
+      uncounted,
+      ...(o.countDrop === undefined ? {} : { countDrop: o.countDrop }),
+    };
     if (standing.length > 0) {
       // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
       // Only a complete read can show it gone (A§7.2): a reminder or a Task this pass could not
@@ -179,11 +196,7 @@ export class LinkApplier {
       const complete =
         plan.waiting.length === 0 && ![...located.values()].some((l) => l.kind === "unknown");
       const gone = complete
-        ? new Limits(db, undefined, this.#now).vanished(
-            bindingId,
-            { intents: plan.intents, unlinks, uncounted },
-            extra,
-          )
+        ? new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra)
         : [];
       const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
       if (left.length > 0) return { kind: "held", holds: left };
@@ -195,11 +208,7 @@ export class LinkApplier {
     const recreating = answers.recreating(bindingId);
     return db
       .transaction((): LinkApplyResult => {
-        const admitted = new Limits(db, undefined, this.#now).admit(
-          bindingId,
-          { intents: plan.intents, unlinks, uncounted },
-          extra,
-        );
+        const admitted = new Limits(db, undefined, this.#now).admit(bindingId, planned, extra);
         const stopped: HoldReason[] = admitted.ok ? [] : [...admitted.holds];
         // An accepted anomaly: this pass's unlinks are journaled as accepted, its imports become
         // the new baseline — the next pass is not stopped by the very work a person accepted.

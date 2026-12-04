@@ -181,6 +181,24 @@ export class Holds {
       .run(`hold_accepted_at:${binding}:${reason}`, at);
   }
 
+  /**
+   * A pass with a complete read saw the anomaly of `reason` still there (A§7.2: the rechecks of a
+   * count drop before it is asked): its detail counts them (`rechecks`) and keeps the last
+   * (`checkedAt`). False when the hold is not set.
+   */
+  recheck(binding: string, reason: HoldReason): boolean {
+    check(reason);
+    return (
+      this.db
+        .prepare(
+          `UPDATE binding_holds SET detail_json = json_set(coalesce(detail_json, '{}'),
+             '$.rechecks', coalesce(json_extract(detail_json, '$.rechecks'), 0) + 1,
+             '$.checkedAt', ?) WHERE binding_id = ? AND reason = ?`,
+        )
+        .run(iso(this.now()), binding, reason).changes === 1
+    );
+  }
+
   /** The holds of `binding`, by reason. */
   of(binding: string): readonly Hold[] {
     const rows = this.db
