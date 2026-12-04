@@ -1,9 +1,14 @@
 // L0, E-042: the table of A§7.2 — one row, one test (control/questions.ts).
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { questionOf, reasonOfKind } from "../src/control/questions.js";
+import { Questions, questionOf, reasonOfKind } from "../src/control/questions.js";
 import { type AnomalyItem, itemKey, snapshot } from "../src/db/acceptances.js";
-import type { Hold, HoldReason } from "../src/db/holds.js";
+import { openBridgeDatabase } from "../src/db/database.js";
+import { type Hold, type HoldReason, Holds } from "../src/db/holds.js";
+import { markWake } from "../src/run/process.js";
 
 const since = "2026-12-01T10:00:00.000Z";
 const hold = (
@@ -162,6 +167,55 @@ describe("A§7.2: the question of each hold", () => {
     expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
   });
 
+  it("status, the date only changed (closed on both sides): status-mixed", () => {
+    const q = ask(
+      hold("guard_mass_status", [status("t1", "to_lfcp")], () => ({
+        pL: { status: { closed: true, date: "2026-11-30" } },
+        pA: { status: { closed: true, date: "2026-12-01" } },
+      })),
+    );
+    expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
+  });
+
+  it("status, cancelled in LFCP from todo: status-mixed", () => {
+    const q = ask(
+      hold("guard_mass_status", [status("t1", "to_apple", { status: "todo" })], () => ({
+        pL: { status: { closed: true } },
+        pA: { status: { closed: false } },
+        shadow: { status: "cancelled" },
+      })),
+    );
+    expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
+  });
+
+  it("status, completed and reopened in Reminders together: status-mixed", () => {
+    const bases: Record<string, unknown> = {
+      t1: { pL: { status: { closed: false } }, pA: { status: { closed: true } } },
+      t2: { pL: { status: { closed: true } }, pA: { status: { closed: false } } },
+    };
+    const q = ask(
+      hold(
+        "guard_mass_status",
+        [status("t1", "to_lfcp"), status("t2", "to_lfcp")],
+        (i) => bases[i.taskId ?? ""],
+      ),
+    );
+    expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
+  });
+
+  it("count drop: the side that crossed, with its measured counts and its own examples", () => {
+    const items = [
+      { taskId: "t1", field: "linked", direction: "apple", cause: "count_drop" },
+      { taskId: "t2", field: "linked", direction: "lfcp", cause: "count_drop" },
+    ];
+    const q = ask(hold("guard_count_drop", items, () => ({}), { apple: 3, appleBefore: 10 }));
+    expect(q).toMatchObject({
+      kind: "count-drop-apple",
+      counts: { apple: 3, appleBefore: 10 },
+      items: ["Task t1"],
+    });
+  });
+
   it("count drop of the reminders: accept", () => {
     const item = { taskId: "t1", field: "linked", direction: "apple", cause: "count_drop" };
     const q = ask(hold("guard_count_drop", [item]));
@@ -220,5 +274,72 @@ describe("A§7.2: the question of each hold", () => {
     expect(q?.items).toHaveLength(5);
     expect(q?.items[0]).toBe("é".repeat(80));
     expect(q?.counts).toEqual({ task_gone: 6 });
+  });
+});
+
+describe("A§7.2: a count drop is asked after its confirmation reads", () => {
+  const setup = () => {
+    const dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-q-"));
+    const db = openBridgeDatabase(join(dir, "bridge.sqlite"));
+    db.prepare(
+      "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i1', 'i', 'p', 'r', 'l', 'x')",
+    ).run();
+    db.prepare(
+      "INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, state, created_at) VALUES ('b1', 'i1', 'r1', 'apple-reminders', 'eventkit', 'active', 'x')",
+    ).run();
+    let now = Date.parse(since);
+    const clock = { at: (ms: number) => (now = ms), now: () => now };
+    const holds = new Holds(db, clock.now);
+    const questions = new Questions(db, clock.now);
+    const drop = (counts: Record<string, number>) =>
+      holds.set("b1", "guard_count_drop", {
+        ...counts,
+        anomaly: snapshot("b1", "guard_count_drop", "opaque"),
+      });
+    const asked = () => questions.of("b1").length > 0;
+    const done = () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    return { db, clock, holds, drop, asked, done };
+  };
+  const t0 = Date.parse(since);
+  const min = 60_000;
+
+  it("Apple: three rechecks, or 30 minutes after one", () => {
+    const { clock, holds, drop, asked, done } = setup();
+    drop({ apple: 3, appleBefore: 10 });
+    expect(asked()).toBe(false);
+    clock.at(t0 + 10 * min);
+    holds.recheck("b1", "guard_count_drop");
+    clock.at(t0 + 20 * min);
+    holds.recheck("b1", "guard_count_drop");
+    expect(asked()).toBe(false);
+    clock.at(t0 + 30 * min);
+    expect(asked()).toBe(true);
+    done();
+  });
+
+  it("LFCP: one recheck on a live, rebuilt view", () => {
+    const { clock, holds, drop, asked, done } = setup();
+    drop({ lfcp: 2, lfcpBefore: 10 });
+    expect(asked()).toBe(false);
+    clock.at(t0 + 10 * min);
+    holds.recheck("b1", "guard_count_drop");
+    expect(asked()).toBe(true);
+    done();
+  });
+
+  it("a wake after the drop wants a recheck after the wake", () => {
+    const { db, clock, holds, drop, asked, done } = setup();
+    drop({ lfcp: 2, lfcpBefore: 10 });
+    clock.at(t0 + 5 * min);
+    holds.recheck("b1", "guard_count_drop");
+    markWake(db, t0 + 6 * min);
+    clock.at(t0 + 7 * min);
+    expect(asked()).toBe(false);
+    holds.recheck("b1", "guard_count_drop");
+    expect(asked()).toBe(true);
+    done();
   });
 });

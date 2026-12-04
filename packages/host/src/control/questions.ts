@@ -102,16 +102,45 @@ const one = (counts: Readonly<Record<string, number>>) => {
   const keys = Object.keys(counts);
   return keys.length === 1 ? keys[0] : undefined;
 };
-/** Apple's status of a status item: closed or reopened in Reminders (its basis, A§7.1). */
-const appleClosed = (i: AnomalyItem, snap: AnomalySnapshot): boolean | undefined =>
-  (snap.bases[itemKey(i)] as { pA?: { status?: { closed?: boolean } } } | undefined)?.pA?.status
-    ?.closed;
+/**
+ * The subtype of one status item by its whole transition (A§7.2, its basis and `before`),
+ * undefined for any other change (a date only, a cancellation, …): Apple completed, or reopened,
+ * a reminder whose Task was the other way; LFCP took a Task from todo to done.
+ */
+const statusKind = (i: AnomalyItem, snap: AnomalySnapshot): string | undefined => {
+  const b = snap.bases[itemKey(i)] as
+    | {
+        pL?: { status?: { closed?: boolean } };
+        pA?: { status?: { closed?: boolean } };
+        shadow?: { status?: unknown };
+      }
+    | undefined;
+  const lfcp = b?.pL?.status?.closed;
+  const apple = b?.pA?.status?.closed;
+  const now = b?.shadow?.status;
+  if (i.direction === "to_lfcp") {
+    if (apple === true && lfcp === false) return "status-apple-completed";
+    if (apple === false && lfcp === true && (now === undefined || now === "done"))
+      return "status-apple-reopened";
+  }
+  const was = (i.before as { status?: unknown } | undefined)?.status;
+  if (i.direction === "to_apple" && was === "todo" && now === "done")
+    return "status-lfcp-completed";
+  return undefined;
+};
+/** The sides of a count drop, the LFCP side first: a Task gone also stops counting its reminder. */
+const COUNT_SIDES = ["lfcp", "apple"] as const;
 
 /** The kind of a guard's anomaly by the table above; its counts by cause or side. */
 function guardKind(
   hold: Hold,
   snap: AnomalySnapshot,
-): { readonly kind: string; readonly counts: Record<string, number> } {
+): {
+  readonly kind: string;
+  readonly counts: Record<string, number>;
+  /** The items the question is about (its examples); all when absent. */
+  readonly about?: (i: AnomalyItem) => boolean;
+} {
   const items = snap.items;
   const numbers = Object.fromEntries(
     Object.entries((hold.detail ?? {}) as Record<string, unknown>).filter(
@@ -128,32 +157,23 @@ function guardKind(
     case "guard_mass_import":
       return { kind: "import", counts: { imports: items.length || (numbers.imports ?? 0) } };
     case "guard_mass_status": {
-      const side = one(tally(items, (i) => i.direction));
       const n = { statusChanges: items.length || (numbers.statusChanges ?? 0) };
-      if (side === "to_lfcp") {
-        const closed = new Set(items.map((i) => appleClosed(i, snap)));
-        if (closed.size === 1 && closed.has(true))
-          return { kind: "status-apple-completed", counts: n };
-        if (closed.size === 1 && closed.has(false))
-          return { kind: "status-apple-reopened", counts: n };
-      }
-      if (
-        side === "to_apple" &&
-        items.every((i) => (i.before as { status?: unknown })?.status === "todo")
-      )
-        return { kind: "status-lfcp-completed", counts: n };
-      return { kind: "status-mixed", counts: n };
+      // One subtype for every item, else the generic question (dates, cancellations, mixtures).
+      const kinds = new Set(items.map((i) => statusKind(i, snap)));
+      const [kind] = kinds;
+      return { kind: kinds.size === 1 && kind !== undefined ? kind : "status-mixed", counts: n };
     }
     case "guard_count_drop": {
-      // The side that stopped counting: its items, else the counts of 0.5's hold (`apple`, `lfcp`).
+      // The side that crossed the threshold, with the counts the pass measured (`<side>`,
+      // `<side>Before`, Limits.admit's countDrop); without them, the side of the items.
+      const crossed = COUNT_SIDES.find((s) => s in numbers && `${s}Before` in numbers);
       const bySide = tally(items, (i) => i.direction);
-      const side =
-        items.length > 0
-          ? (one(bySide) ?? (bySide.lfcp ? "lfcp" : "apple"))
-          : "lfcpBefore" in numbers
-            ? "lfcp"
-            : "apple";
-      return { kind: `count-drop-${side}`, counts: items.length > 0 ? bySide : numbers };
+      const side = crossed ?? one(bySide) ?? (bySide.lfcp ? "lfcp" : "apple");
+      const counts =
+        crossed === undefined
+          ? { [side]: bySide[side] ?? 0 }
+          : { [side]: numbers[side] ?? 0, [`${side}Before`]: numbers[`${side}Before`] ?? 0 };
+      return { kind: `count-drop-${side}`, counts, about: (i) => i.direction === side };
     }
     default:
       return { kind: "backlog", counts: { backlog: items.length || (numbers.backlog ?? 0) } };
@@ -184,11 +204,12 @@ export function questionOf(
   if (!hold.reason.startsWith("guard_")) return undefined;
   const snap = anomalyOf(hold.detail);
   if (snap === undefined) return undefined;
-  const { kind, counts } = guardKind(hold, snap);
+  const { kind, counts, about } = guardKind(hold, snap);
   const restore = (RESTORE[hold.reason] ?? []).filter((c) => !("refused" in inverseOf(snap, c)));
   const items: string[] = [];
   for (const i of snap.items) {
     if (items.length === 5) break;
+    if (about !== undefined && !about(i)) continue;
     const t = (i.taskId === undefined ? undefined : title(i.taskId)) ?? titleOf(i.after);
     if (t !== undefined && example(t) !== "") items.push(example(t));
   }
@@ -208,6 +229,9 @@ const titleOf = (after: unknown): string | undefined => {
   return typeof t === "string" ? t : undefined;
 };
 
+/** A§7.2: the Apple side of a count drop is confirmed by 3 rechecks or after 30 minutes. */
+const CONFIRM_APPLE_MS = 30 * 60_000;
+
 /** The holds of the bridge database as questions, and the one way their answers are carried out. */
 export class Questions {
   constructor(
@@ -224,8 +248,32 @@ export class Questions {
       (title.get(binding, taskId) as { t: string | null } | undefined)?.t ?? undefined;
     return new Holds(this.db, this.now)
       .of(binding)
+      .filter((h) => this.#confirmed(h))
       .map((h) => questionOf(h, titleOf))
       .filter((q) => q !== undefined);
+  }
+
+  /**
+   * A§7.2: a count drop is asked only after its confirmation reads — at least one recheck (the
+   * LFCP side's on a live, rebuilt view, see ReconcileLinks), and on the Apple side 3 rechecks or
+   * 30 minutes; a wake after the drop wants a recheck after the wake.
+   */
+  #confirmed(h: Hold): boolean {
+    if (h.reason !== "guard_count_drop") return true;
+    const d = (h.detail ?? {}) as Record<string, unknown>;
+    const rechecks = typeof d.rechecks === "number" ? d.rechecks : 0;
+    if (rechecks < 1) return false;
+    const checkedAt = typeof d.checkedAt === "string" ? Date.parse(d.checkedAt) : Number.NaN;
+    const wake = (
+      this.db.prepare("SELECT value FROM meta WHERE key = 'last_wake_at'").get() as
+        | { value: string }
+        | undefined
+    )?.value;
+    const since = Date.parse(h.since);
+    if (wake !== undefined && Date.parse(wake) > since && !(checkedAt > Date.parse(wake)))
+      return false;
+    const lfcp = "lfcp" in d && "lfcpBefore" in d;
+    return lfcp || rechecks >= 3 || this.now() - since >= CONFIRM_APPLE_MS;
   }
 
   /** The question of `binding` that asks about `anomalyId`, while its hold stands. */
