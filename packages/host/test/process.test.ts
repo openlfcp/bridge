@@ -11,6 +11,7 @@ import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { tryAgain } from "../src/control/retry-helper.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
@@ -571,6 +572,20 @@ describe("review PR 9b", () => {
     await sleep(60);
     await proc.idle();
     expect(lifted).toContain("helper_unavailable");
+  });
+
+  it("a Try again between two looks at the control state still reaches the supervisor hook", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    // No look at the control state comes within the test: only the try's own delivery counts.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_unavailable");
+    await proc.idle();
+    expect(lifted).toEqual(["helper_unavailable"]);
+    expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
   });
 });
 

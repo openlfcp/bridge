@@ -198,7 +198,13 @@ describe("L0: [Try again] (A§7.2)", () => {
 
   it("the op retry-helper: binding and generation required; applied when tried or nothing held, rejected too soon", async () => {
     const passes: string[] = [];
-    const op = retryHelperOp({ db, now, pass: (x) => passes.push(x) });
+    const lifted: string[] = [];
+    const op = retryHelperOp({
+      db,
+      now,
+      pass: (x) => passes.push(x),
+      lifted: (r) => lifted.push(r),
+    });
     const run = (effect: boolean) =>
       op.run({
         row: { binding: "b" } as never,
@@ -218,6 +224,8 @@ describe("L0: [Try again] (A§7.2)", () => {
     holds().set("b", "helper_stall");
     expect(await run(true)).toEqual({ state: "rejected", code: "not_permitted" });
     expect(passes).toEqual([]);
+    // Only the try that lifted the hold is delivered to the run process.
+    expect(lifted).toEqual(["helper_stall"]);
   });
 
   it("partly-synced: a change to LFCP refused, blocked or without evidence while it owns a field; [Try again] passes", async () => {

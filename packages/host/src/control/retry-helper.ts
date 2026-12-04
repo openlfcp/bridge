@@ -1,9 +1,9 @@
 // The op `retry-helper` of `C` (A§3.2, §7.2): a person's [Try again] on a binding held by
 // helper_unavailable (Reminders does not answer) or helper_stall (it got stuck on the list). The
 // limits are TryAgain's (db/attention.ts): once per 15 minutes; after three failures within 24
-// hours, needs-attention and support. A try lifts the hold; the run process sees the lift at its
-// next look at the control state and resumes the supervisor or forgets the list's stalls
-// (run/machine.ts onHoldsLifted), then passes again. On a partly-synced binding without such a hold,
+// hours, needs-attention and support. A try lifts the hold and tells the run process at once,
+// which resumes the supervisor or forgets the list's stalls (run/machine.ts onHoldsLifted), then
+// passes again. On a partly-synced binding without such a hold,
 // [Try again] is a new pass of that binding (A§7.2: by delivery's generation rules).
 
 import { TryAgain, type TryAgainReason, type TryAgainResult } from "../db/attention.js";
@@ -36,6 +36,8 @@ export function retryHelperOp(o: {
   readonly now?: () => number;
   /** A new pass of the binding (partly-synced's [Try again]). */
   readonly pass?: (binding: string) => void;
+  /** A try lifted `reason`: the supervisor resumes or the list's stalls are forgotten. */
+  readonly lifted?: (reason: TryAgainReason) => void;
 }): OpHandler {
   return {
     // SERVICE-CONTROL-PROFILE-01 §6.1: a binding-scoped op names its binding and generation.
@@ -46,7 +48,9 @@ export function retryHelperOp(o: {
     run: async ({ row, effect }) => {
       if (!effect()) return { state: "failed", code: "not_permitted" };
       const binding = row.binding ?? "";
+      const reason = tryAgainReason(o.db, binding);
       const r = tryAgain(o.db, binding, o.now);
+      if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason);
       if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) o.pass?.(binding);
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };

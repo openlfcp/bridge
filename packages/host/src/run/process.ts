@@ -617,6 +617,17 @@ export class BridgeProcess {
     void this.passAll();
   }
 
+  /**
+   * A [Try again] in this process lifted `reason` (control/retry-helper.ts): delivered now, not by
+   * the next look at the control state, which misses a hold set and lifted between two looks.
+   */
+  holdLifted(reason: string): void {
+    if (this.#stopping) return;
+    this.#holdsSeen = this.#holdKeys();
+    this.#o.onHoldsLifted?.(new Set([reason]));
+    void this.passAll();
+  }
+
   /** wake (§2.2, §5.3, §6.5): ownership unchecked until checked again; the network back; a full pass. */
   async #wake(): Promise<void> {
     this.#ownership.reset();
