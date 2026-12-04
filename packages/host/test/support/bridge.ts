@@ -233,6 +233,7 @@ export async function bridge(o: BridgeOptions = {}) {
       const applied = await links.apply("b", r.plan, {
         executor: e,
         guards: r.guards,
+        countDrop: r.countDrop,
         complete: r.complete,
       });
       const prepared = applied.kind === "held" ? [] : applied.prepared;

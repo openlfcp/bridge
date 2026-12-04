@@ -134,7 +134,7 @@ export class LinkApplier {
       o.guards?.includes("guard_count_drop") === true &&
       plan.waiting.length === 0
     )
-      holds.recheck(bindingId, "guard_count_drop");
+      holds.recheck(bindingId, "guard_count_drop", o.countDrop);
     if (standing.some((h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set"))
       return { kind: "held", holds: standing.map((h) => h.reason) };
 

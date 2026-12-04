@@ -12,7 +12,8 @@ import {
   unassign,
 } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
-import { Holds, type Intent } from "../src/index.js";
+import { snapshot as anomalySnapshot } from "../src/db/acceptances.js";
+import { Holds, type Intent, Questions } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -381,6 +382,50 @@ describe("review PR 12", () => {
       holds: expect.arrayContaining(["guard_count_drop"]),
     });
     expect(b.db.prepare("SELECT state FROM links WHERE state <> 'linked'").all()).toEqual([]);
+  });
+
+  it("A§7.2: a count drop rechecked on the Apple side only is asked on that side, by its rules", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    // Held on both sides (10 → 4); the recheck sees all 10 Tasks and still 4 reminders.
+    const gone = (
+      b.db.prepare("SELECT task_id FROM links ORDER BY task_id LIMIT 6").all() as {
+        task_id: string;
+      }[]
+    ).map((r) => r.task_id);
+    const items = gone.flatMap((taskId) =>
+      (["apple", "lfcp"] as const).map((direction) => ({
+        taskId,
+        field: "linked",
+        direction,
+        cause: "count_drop",
+        before: "linked",
+      })),
+    );
+    const holds = new Holds(b.db);
+    holds.set("b", "guard_count_drop", {
+      apple: 4,
+      appleBefore: 10,
+      lfcp: 4,
+      lfcpBefore: 10,
+      anomaly: anomalySnapshot("b", "guard_count_drop", "set", items),
+    });
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held" });
+    expect(holds.of("b")[0]?.detail).toMatchObject({ apple: 4, appleBefore: 10, rechecks: 1 });
+    expect(holds.of("b")[0]?.detail).not.toHaveProperty("lfcp");
+    const questions = new Questions(b.db);
+    // Not the LFCP side's one recheck: the Apple side waits for 3.
+    expect(questions.of("b")).toEqual([]);
+    await b.sync();
+    await b.sync();
+    expect(questions.of("b")).toMatchObject([
+      { kind: "count-drop-apple", counts: { apple: 4, appleBefore: 10 } },
+    ]);
   });
 
   it("#16 return_find's moved_out counts toward the unlink limit (strict: more than one)", async () => {

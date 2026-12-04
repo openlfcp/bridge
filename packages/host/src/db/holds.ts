@@ -184,19 +184,33 @@ export class Holds {
   /**
    * A pass with a complete read saw the anomaly of `reason` still there (A§7.2: the rechecks of a
    * count drop before it is asked): its detail counts them (`rechecks`) and keeps the last
-   * (`checkedAt`). False when the hold is not set.
+   * (`checkedAt`). `sides`, the count drop this pass measured (`<side>`, `<side>Before`), replaces
+   * the sides held: the question is about the side still affected. False when the hold is not set.
    */
-  recheck(binding: string, reason: HoldReason): boolean {
+  recheck(binding: string, reason: HoldReason, sides?: Readonly<Record<string, number>>): boolean {
     check(reason);
-    return (
-      this.db
-        .prepare(
-          `UPDATE binding_holds SET detail_json = json_set(coalesce(detail_json, '{}'),
-             '$.rechecks', coalesce(json_extract(detail_json, '$.rechecks'), 0) + 1,
-             '$.checkedAt', ?) WHERE binding_id = ? AND reason = ?`,
-        )
-        .run(iso(this.now()), binding, reason).changes === 1
-    );
+    return this.db
+      .transaction(() => {
+        const r = this.db
+          .prepare("SELECT detail_json FROM binding_holds WHERE binding_id = ? AND reason = ?")
+          .get(binding, reason) as { detail_json: string | null } | undefined;
+        if (r === undefined) return false;
+        const d = (r.detail_json === null ? {} : JSON.parse(r.detail_json)) as Record<
+          string,
+          unknown
+        >;
+        if (sides !== undefined && Object.keys(sides).length > 0) {
+          for (const k of ["apple", "appleBefore", "lfcp", "lfcpBefore"]) delete d[k];
+          Object.assign(d, sides);
+        }
+        d.rechecks = (typeof d.rechecks === "number" ? d.rechecks : 0) + 1;
+        d.checkedAt = iso(this.now());
+        this.db
+          .prepare("UPDATE binding_holds SET detail_json = ? WHERE binding_id = ? AND reason = ?")
+          .run(JSON.stringify(d), binding, reason);
+        return true;
+      })
+      .immediate();
   }
 
   /** The holds of `binding`, by reason. */

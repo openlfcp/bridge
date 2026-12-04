@@ -283,7 +283,8 @@ export class Questions {
     const since = Date.parse(h.since);
     if (wake !== undefined && Date.parse(wake) > since && !(checkedAt > Date.parse(wake)))
       return false;
-    const lfcp = "lfcp" in d && "lfcpBefore" in d;
+    // The rules of the side the question is about (A§7.2): the side still affected.
+    const lfcp = questionOf(h)?.kind === "count-drop-lfcp";
     return lfcp || rechecks >= 3 || this.now() - since >= CONFIRM_APPLE_MS;
   }
 
