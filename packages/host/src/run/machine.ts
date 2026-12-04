@@ -376,6 +376,11 @@ export async function machineProcess(o: {
       );
       return supervised;
     },
+    // "Reconnecting to Reminders…" goes to `C` now, not at its next poll: a first restart may be
+    // over between two (A§3.5, §7.2).
+    onRestarting: () => {
+      for (const c of controls) void c.tick();
+    },
     onRestart: () => {
       void reconnector.restarted();
     },

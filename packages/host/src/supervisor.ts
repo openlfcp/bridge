@@ -38,6 +38,8 @@ export interface SupervisorOptions {
   readonly orphanGraceMs?: number;
   readonly onUnavailable?: (reason: string) => void;
   readonly onRestart?: (reason: string, helper: SupervisedHelper) => void;
+  /** The helper is being restarted within its budget: the state is `restarting` now (A§7.2). */
+  readonly onRestarting?: (reason: string) => void;
   /**
    * The wait before a relaunch (the hang analysis G2): backoffBaseMs (default 1 s) doubling per
    * restart up to backoffMaxMs (default 60 s); back to the base once a helper ran healthyAfterMs
@@ -273,6 +275,7 @@ export class HelperSupervisor {
       return;
     }
     this.#state = "restarting";
+    this.#o.onRestarting?.(reason);
     const delay = this.#backoff(now);
     if (delay > 0) {
       await (this.#o.sleep ?? sleep)(delay);
