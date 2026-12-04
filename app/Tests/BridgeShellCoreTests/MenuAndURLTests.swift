@@ -29,7 +29,8 @@ final class MenuModelTests: XCTestCase {
     var s = ShellState()
     s.apply(.status(state: .running, reason: nil, sections: []))
     let enabled = MenuModel.items(s).filter { $0.enabled }.map { $0.title }
-    XCTAssertEqual(enabled, ["Pause syncing", "Settings", "Quit LFCP Bridge"])
+    XCTAssertEqual(
+      enabled, ["Pause syncing", "Paste connection link…", "Settings", "Quit LFCP Bridge"])
   }
 
   func testPausedShowsResumeAndTheStoppedIcon() {
@@ -122,6 +123,16 @@ final class URLHandoffTests: XCTestCase {
     XCTAssertTrue(log.lines.contains("url: handed to the host"))
     XCTAssertFalse(logText.contains("SECRET"))
     XCTAssertFalse(logText.contains("lfcp-bridge://"))
+  }
+
+  /// Paste connection link…: the clipboard's link goes the way an opened URL goes, as it was.
+  func testAPastedLinkIsHandedOverAsItWas() {
+    let link = "lfcp-bridge://connect?attempt=a&vault=V&c=00&root=11&j=22#link=lfcp%3A%2F%2Fpair%23SECRET"
+    supervisor.start()
+    hello(launcher.last)
+    handoff.open([Connect.pasted("\(link)\n")!])
+    XCTAssertEqual(urls(launcher.last), [link])
+    XCTAssertFalse(logText.contains("SECRET"))
   }
 
   func testWaitsForHelloNotForTheSpawn() {

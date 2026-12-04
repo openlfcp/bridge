@@ -74,3 +74,7 @@ repeats a field's value.
   wait (at most 8). A host that exits before its `hello`, or whose stdin refuses the line, does not
   take them: the next host gets them after its `hello`.
 - The shell drops any host line longer than 65 536 bytes, however the pipe split it.
+- `pairing` events show the code window (`app/Sources/BridgeShellCore/Connect.swift`); the shell
+  opens a `callback` only when it starts with `obsidian://openlfcp-bridge?`. The menu's
+  "Paste connection link…" takes the clipboard's `lfcp-bridge://connect?…#link=…` and hands it over
+  as an opened URL.

@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// Set when the host has ended at termination (the L5 smoke reads it).
   var hostExit: Int32??
   let loginItem = SMAppService.agent(plistName: agentPlist)
+  let codeWindow = CodeWindow()
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     let launcher = ProcessHostLauncher(
@@ -134,6 +135,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.codeChecks += 1
           }
         }
+      }
+    case .pairing(let st, let code, let reason):
+      log.info("connect: \(st) \(reason ?? "")")
+      if let text = Connect.message(state: st, code: code, reason: reason) { codeWindow.show(text) }
+    case .callback(let raw):
+      // request-ready, app-ready, already-connected, other-account: hints for the plugin.
+      if let url = Connect.callback(raw) {
+        NSWorkspace.shared.open(url)
+        log.info("connect: callback opened")
+      } else {
+        log.info("connect: callback ignored (not the plugin's)")
       }
     case .reply(let id, let ok, let code):
       if ok {
@@ -249,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     switch action {
     case .pause: supervisor.send(.pause)
     case .resume: supervisor.send(.resume)
+    case .pasteLink: pasteLink()
     case .toggleStartAtLogin: toggleStartAtLogin()
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
     case .quit:
@@ -257,6 +270,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     default:
       log.info("menu: \(action.rawValue) is not available in this build")
     }
+  }
+
+  /// Paste connection link… (A§4.1): the plugin's Copy link, handed over as if it were opened.
+  func pasteLink() {
+    guard let url = Connect.pasted(NSPasteboard.general.string(forType: .string)) else {
+      log.info("menu: paste connection link: not a connection link")
+      codeWindow.show(Connect.notALink)
+      return
+    }
+    handoff.open([url])
   }
 
   /// Another copy of this app that was launched before us, if any.
