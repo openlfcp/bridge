@@ -30,6 +30,7 @@ import {
   SectionHost,
   transportStateKV,
 } from "../src/index.js";
+import { retryHelperOp } from "../src/run/retry-op.js";
 import { installation, memory, offline, ownedSection } from "./support/lfcp.js";
 
 const me = installation();
@@ -377,15 +378,47 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     const { task, i1 } = await rejectedTitle();
     person().edit(reminderRef(), { title: "C" });
     expect((await sync()).prepared).toEqual([]);
-    expect(retryRejected(db, "b")).toBe(1);
+    // The request path: the op handler resolves the conflict and runs the binding's pass.
+    let again: Awaited<ReturnType<typeof sync>> | undefined;
+    const op = retryHelperOp(db, async () => {
+      again = await sync();
+    });
+    expect(op.check?.({} as never, "b")).toBeUndefined();
+    expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({
+      state: "applied",
+    });
     expect(db.prepare("SELECT kind, resolution FROM conflicts").all()).toEqual([
       { kind: "lfcp_rejected", resolution: "try_again" },
     ]);
-    const again = await sync();
+    if (again === undefined) throw new Error("no pass");
     expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
     expect((again.prepared[0] as Intent).id).not.toBe(i1.id);
     expect(again.outcomes).toEqual([{ kind: "finalized" }]);
     expect(lfcpNow(task.id).title).toBe("C");
+  });
+
+  it("a late report of the same rejected batch does not hold the retried field again", async () => {
+    const { task, i1 } = await rejectedTitle();
+    expect(retryRejected(db, "b")).toBe(1);
+    const receipt = await receiptOf(storage, R, i1.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    const late = {
+      operationId: i1.operationId,
+      status: "rejected",
+      unitIds: receipt.unitIds,
+      acceptedUnitIds: [receipt.unitIds[0]],
+      affectedNodeIds: [task.id],
+      rejection: { code: "AUTHORIZATION_FAILED", unitIds: [] },
+    } as BatchStatus;
+    deliver(db, late, { current: currentLfcp(() => host.replica(R)) });
+    expect(
+      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
+    ).toEqual({
+      n: 0,
+    });
   });
 
   it("keeps unrelated conflicts and fields of a later generation held", async () => {
