@@ -5,6 +5,7 @@ export {
   type ControlClientOptions,
   type ControlPort,
   HEARTBEAT_MS,
+  MENU_AUTHOR,
   type OpHandler,
   type OpOutcome,
 } from "./client.js";
@@ -28,4 +29,11 @@ export {
   type Incoming,
   LATE_CANCEL_DETAIL,
 } from "./exec.js";
+export {
+  QUESTION_KINDS,
+  type QuestionDraft,
+  Questions,
+  questionOf,
+  reasonOfKind,
+} from "./questions.js";
 export { type BindingStatus, bindingStatus, markCompleteCheck, nextGeneration } from "./status.js";

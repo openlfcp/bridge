@@ -1,0 +1,285 @@
+// The questions of the holds (A§7.2) and the execution of their answers (A§3.4, A§7.1).
+// A hold a person can answer is asked once per anomaly in `C.questions`: its `kind` and `counts`
+// (the plugin words the question from them, U П3), up to 5 examples and the buttons it offers:
+//
+// | hold, its anomaly                         | kind                     | options                     |
+// |-------------------------------------------|--------------------------|-----------------------------|
+// | guard_mass_unlink, all deleted_in_apple   | unlink-deleted           | accept, recreate            |
+// | guard_mass_unlink, all moved_out          | unlink-moved             | accept                      |
+// | guard_mass_unlink, all task_gone          | unlink-task-gone         | accept                      |
+// | guard_mass_unlink, all out_of_filter      | unlink-out-of-filter     | accept                      |
+// | guard_mass_unlink, mixed causes           | unlink-mixed             | accept (counts per cause)   |
+// | guard_mass_import                         | import                   | accept, suppress            |
+// | guard_mass_status, Apple completed        | status-apple-completed   | accept, prefer_lfcp_status  |
+// | guard_mass_status, Apple reopened         | status-apple-reopened    | accept, prefer_lfcp_status  |
+// | guard_mass_status, LFCP todo → done       | status-lfcp-completed    | accept, reopen              |
+// | guard_mass_status, other or mixed         | status-mixed             | accept                      |
+// | guard_count_drop, the reminders side      | count-drop-apple         | accept                      |
+// | guard_count_drop, the Tasks side          | count-drop-lfcp          | accept                      |
+// | guard_backlog                             | backlog                  | accept                      |
+// | helper_unavailable / helper_stall         | helper-unavailable/-stall| retry                       |
+//
+// A Restore button is offered only when its inverse set exists (inverseOf does not refuse). The
+// other holds (ownership, foreign bridge, migration, access refused, ambiguous import) are not
+// questions: they are the menu's "Needs attention" (E-043). "Decide later" is the client's own.
+//
+// An answer — from `C` or from the menu (IPC) — is admitted through control_exec by one handler:
+// its question must still be the anomaly held (else rejected{snapshot_changed}), its choice one
+// of the options (else rejected{not_permitted}); the acceptance, or the authorization and the
+// decision, are written in the admission transaction (Holds.accept / Holds.restore).
+
+import { createHash } from "node:crypto";
+import type { ServiceControlAnswer } from "@openlfcp/shared-objects/service-control";
+import { type AnomalyItem, type AnomalySnapshot, itemKey } from "../db/acceptances.js";
+import { inverseOf, type RestoreChoice } from "../db/authorizations.js";
+import type { BridgeDatabase } from "../db/database.js";
+import { anomalyOf, type Hold, type HoldReason, Holds } from "../db/holds.js";
+import type { OpHandler } from "./client.js";
+
+export const QUESTION_KINDS = Object.freeze([
+  "unlink-deleted",
+  "unlink-moved",
+  "unlink-task-gone",
+  "unlink-out-of-filter",
+  "unlink-mixed",
+  "import",
+  "status-apple-completed",
+  "status-apple-reopened",
+  "status-lfcp-completed",
+  "status-mixed",
+  "count-drop-apple",
+  "count-drop-lfcp",
+  "backlog",
+  "helper-unavailable",
+  "helper-stall",
+]);
+
+/** The hold reason a question's kind asks about (the table above). */
+export function reasonOfKind(kind: string): HoldReason | undefined {
+  if (kind.startsWith("unlink-")) return "guard_mass_unlink";
+  if (kind.startsWith("status-")) return "guard_mass_status";
+  if (kind.startsWith("count-drop-")) return "guard_count_drop";
+  if (kind === "import") return "guard_mass_import";
+  if (kind === "backlog") return "guard_backlog";
+  if (kind === "helper-unavailable") return "helper_unavailable";
+  if (kind === "helper-stall") return "helper_stall";
+  return undefined;
+}
+
+/** What a hold asks: `C.questions` but binding, generation and time. */
+export interface QuestionDraft {
+  readonly reason: HoldReason;
+  readonly kind: string;
+  readonly anomalyId: string;
+  readonly snapshotHash: string;
+  readonly items: readonly string[];
+  readonly counts: Readonly<Record<string, number>>;
+  readonly options: readonly string[];
+}
+
+/** SERVICE-CONTROL-PROFILE-01: an Example is at most 80 Unicode scalars. */
+const example = (s: string) => Array.from(s.trim()).slice(0, 80).join("");
+const UNLINK_KIND: Readonly<Record<string, string>> = {
+  deleted_in_apple: "unlink-deleted",
+  moved_out: "unlink-moved",
+  task_gone: "unlink-task-gone",
+  out_of_filter: "unlink-out-of-filter",
+};
+const RESTORE: Readonly<Partial<Record<HoldReason, readonly RestoreChoice[]>>> = {
+  guard_mass_unlink: ["recreate"],
+  guard_mass_import: ["suppress"],
+  guard_mass_status: ["prefer_lfcp_status", "reopen"],
+};
+const isRestore = (c: string): c is RestoreChoice =>
+  c === "prefer_lfcp_status" || c === "reopen" || c === "recreate" || c === "suppress";
+
+const tally = (items: readonly AnomalyItem[], by: (i: AnomalyItem) => string) => {
+  const out: Record<string, number> = {};
+  for (const i of items) out[by(i)] = (out[by(i)] ?? 0) + 1;
+  return out;
+};
+const one = (counts: Readonly<Record<string, number>>) => {
+  const keys = Object.keys(counts);
+  return keys.length === 1 ? keys[0] : undefined;
+};
+/** Apple's status of a status item: closed or reopened in Reminders (its basis, A§7.1). */
+const appleClosed = (i: AnomalyItem, snap: AnomalySnapshot): boolean | undefined =>
+  (snap.bases[itemKey(i)] as { pA?: { status?: { closed?: boolean } } } | undefined)?.pA?.status
+    ?.closed;
+
+/** The kind of a guard's anomaly by the table above; its counts by cause or side. */
+function guardKind(
+  hold: Hold,
+  snap: AnomalySnapshot,
+): { readonly kind: string; readonly counts: Record<string, number> } {
+  const items = snap.items;
+  const numbers = Object.fromEntries(
+    Object.entries((hold.detail ?? {}) as Record<string, unknown>).filter(
+      ([k, v]) => k !== "anomaly" && typeof v === "number" && Number.isInteger(v) && v >= 0,
+    ),
+  ) as Record<string, number>;
+  switch (hold.reason) {
+    case "guard_mass_unlink": {
+      const byCause = tally(items, (i) => i.cause);
+      const cause = one(byCause);
+      const kind = (cause === undefined ? undefined : UNLINK_KIND[cause]) ?? "unlink-mixed";
+      return { kind, counts: items.length > 0 ? byCause : { unlinks: numbers.unlinks ?? 0 } };
+    }
+    case "guard_mass_import":
+      return { kind: "import", counts: { imports: items.length || (numbers.imports ?? 0) } };
+    case "guard_mass_status": {
+      const side = one(tally(items, (i) => i.direction));
+      const n = { statusChanges: items.length || (numbers.statusChanges ?? 0) };
+      if (side === "to_lfcp") {
+        const closed = new Set(items.map((i) => appleClosed(i, snap)));
+        if (closed.size === 1 && closed.has(true))
+          return { kind: "status-apple-completed", counts: n };
+        if (closed.size === 1 && closed.has(false))
+          return { kind: "status-apple-reopened", counts: n };
+      }
+      if (
+        side === "to_apple" &&
+        items.every((i) => (i.before as { status?: unknown })?.status === "todo")
+      )
+        return { kind: "status-lfcp-completed", counts: n };
+      return { kind: "status-mixed", counts: n };
+    }
+    case "guard_count_drop": {
+      // The side that stopped counting: its items, else the counts of 0.5's hold (`apple`, `lfcp`).
+      const bySide = tally(items, (i) => i.direction);
+      const side =
+        items.length > 0
+          ? (one(bySide) ?? (bySide.lfcp ? "lfcp" : "apple"))
+          : "lfcpBefore" in numbers
+            ? "lfcp"
+            : "apple";
+      return { kind: `count-drop-${side}`, counts: items.length > 0 ? bySide : numbers };
+    }
+    default:
+      return { kind: "backlog", counts: { backlog: items.length || (numbers.backlog ?? 0) } };
+  }
+}
+
+/**
+ * The question `hold` asks (the table above), undefined when it asks none. `title` names a Task
+ * of the binding for the examples.
+ */
+export function questionOf(
+  hold: Hold,
+  title: (taskId: string) => string | undefined = () => undefined,
+): QuestionDraft | undefined {
+  if (hold.reason === "helper_unavailable" || hold.reason === "helper_stall") {
+    // No snapshot: the hold itself, since it was set, is the anomaly.
+    const anomalyId = `${hold.reason}:${hold.since}`;
+    return {
+      reason: hold.reason,
+      kind: hold.reason.replace("_", "-"),
+      anomalyId,
+      snapshotHash: createHash("sha256").update(anomalyId).digest("hex"),
+      items: [],
+      counts: {},
+      options: ["retry"],
+    };
+  }
+  if (!hold.reason.startsWith("guard_")) return undefined;
+  const snap = anomalyOf(hold.detail);
+  if (snap === undefined) return undefined;
+  const { kind, counts } = guardKind(hold, snap);
+  const restore = (RESTORE[hold.reason] ?? []).filter((c) => !("refused" in inverseOf(snap, c)));
+  const items: string[] = [];
+  for (const i of snap.items) {
+    if (items.length === 5) break;
+    const t = (i.taskId === undefined ? undefined : title(i.taskId)) ?? titleOf(i.after);
+    if (t !== undefined && example(t) !== "") items.push(example(t));
+  }
+  return {
+    reason: hold.reason,
+    kind,
+    anomalyId: snap.anomalyId,
+    snapshotHash: snap.effectSetHash,
+    items,
+    counts,
+    options: ["accept", ...restore],
+  };
+}
+
+const titleOf = (after: unknown): string | undefined => {
+  const t = (after as { title?: unknown } | null | undefined)?.title;
+  return typeof t === "string" ? t : undefined;
+};
+
+/** The holds of the bridge database as questions, and the one way their answers are carried out. */
+export class Questions {
+  constructor(
+    private readonly db: BridgeDatabase,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** The questions the holds of `binding` ask now. */
+  of(binding: string): QuestionDraft[] {
+    const title = this.db.prepare(
+      "SELECT rem_title_snapshot AS t FROM links WHERE binding_id = ? AND task_id = ?",
+    );
+    const titleOf = (taskId: string) =>
+      (title.get(binding, taskId) as { t: string | null } | undefined)?.t ?? undefined;
+    return new Holds(this.db, this.now)
+      .of(binding)
+      .map((h) => questionOf(h, titleOf))
+      .filter((q) => q !== undefined);
+  }
+
+  /** The question of `binding` that asks about `anomalyId`, while its hold stands. */
+  asking(binding: string, anomalyId: string): QuestionDraft | undefined {
+    return this.of(binding).find((q) => q.anomalyId === anomalyId);
+  }
+
+  /**
+   * Whether an answer outside `C` ended the anomaly (`resume --accept`, a support CLI): an
+   * acceptance or an authorization of it.
+   */
+  answeredElsewhere(anomalyId: string): boolean {
+    const q = (t: string) =>
+      this.db.prepare(`SELECT 1 FROM ${t} WHERE anomaly_id = ? LIMIT 1`).get(anomalyId) !==
+      undefined;
+    return q("acceptances") || q("authorizations");
+  }
+
+  /**
+   * The handler of answers; `asked` gives the question an answer names (its anomaly). The answer
+   * from the menu takes the same handler through the same control_exec admission.
+   */
+  handler(asked: (qid: string) => { readonly anomalyId: string } | undefined): OpHandler {
+    const target = (entry: object, binding: string | undefined) => {
+      const qid = (entry as { readonly qid?: unknown }).qid;
+      const q = typeof qid === "string" ? asked(qid) : undefined;
+      return q === undefined || binding === undefined
+        ? undefined
+        : this.asking(binding, q.anomalyId);
+    };
+    return {
+      check: (entry, binding) => {
+        const q = target(entry, binding);
+        if (q === undefined) return { state: "rejected", code: "snapshot_changed" };
+        return q.options.includes((entry as ServiceControlAnswer).choice)
+          ? undefined
+          : { state: "rejected", code: "not_permitted" };
+      },
+      plan: (entry, binding, answerId) => {
+        const q = target(entry, binding);
+        if (q === undefined || binding === undefined) return [];
+        const choice = (entry as ServiceControlAnswer).choice;
+        const holds = new Holds(this.db, this.now);
+        const o = { answerId };
+        if (isRestore(choice)) {
+          const r = holds.restore(binding, q.reason, choice, o);
+          if ("refused" in r) throw new Error(`restore refused: ${r.refused}`);
+          return [r.decision.id, ...(r.authorization === undefined ? [] : [r.authorization.id])];
+        }
+        // accept, retry: the hold lifts; a guard's anomaly becomes a pending acceptance.
+        holds.accept(binding, q.reason, o);
+        return [];
+      },
+      run: async () => ({ state: "applied" }),
+    };
+  }
+}

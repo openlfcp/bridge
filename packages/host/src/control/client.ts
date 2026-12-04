@@ -6,8 +6,11 @@
 // - admits every new `requests/<rid>` and `answers/<aid>` through control_exec (A§3.4 steps 1–2:
 //   author, generation, an answer's question and snapshotHash) before any effect, and runs the
 //   accepted ones by their handler, which asks `effect()` before each effect (A§3.3, B19);
-// - writes, in one unit per tick, `events` from control_exec (forward only), `questions.resolved`
-//   for an applied answer, `service` when it differs, `status` on a change, `bindings/<X>` on a
+// - writes, in one unit per tick, `events` from control_exec (forward only), `questions` — one per
+//   anomaly a hold asks about (questions.ts, A§7.2), `resolved` once its answer is applied, from `C`
+//   or the menu alike, `superseded` once its hold is gone without one ("Resolved by itself":
+//   `by: "vanished"`; another question of the same hold: its qid; answered outside `C`:
+//   `"answered"`) —, `service` when it differs, `status` on a change, `bindings/<X>` on a
 //   change but at most once a minute per binding (A§3.5) — only the fields that changed; a
 //   binding's progress fields ride on the next unit written anyway (E-030d);
 // - writes the heartbeat (`status.heartbeatAt`) only when the host has written no unit to `C` for
@@ -31,6 +34,7 @@ import {
 } from "@openlfcp/shared-objects/service-control";
 import type { BridgeDatabase } from "../db/database.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
+import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
 import { bindingStatus } from "./status.js";
 
 export const HEARTBEAT_MS = 30 * 60_000;
@@ -63,7 +67,7 @@ export interface OpHandler {
   /** Refusals in the admission transaction (A§3.4 step 1). */
   check?(entry: Entry, binding: string | undefined): Refusal;
   /** Plans the effects in the admission transaction; their ids (control_exec.effect_ids). */
-  plan?(entry: Entry, binding: string | undefined): readonly string[];
+  plan?(entry: Entry, binding: string | undefined, id: string): readonly string[];
   /** Carries the row out; `effect()` before each effect: false — do not start it. */
   run(x: { readonly row: ExecRow; readonly entry: Entry; effect(): boolean }): Promise<OpOutcome>;
 }
@@ -80,7 +84,12 @@ export interface ControlClientOptions {
   readonly exec?: ControlExec;
   /** Handlers by op; their names are `service.protocol.ops`. */
   readonly ops?: Readonly<Record<string, OpHandler>>;
-  /** The handler of answers; without it an answer is `rejected{unsupported_op}`. */
+  /**
+   * The questions of the holds (A§7.2), published in `C.questions`; their answers are carried out
+   * by its handler unless `answer` is given.
+   */
+  readonly questions?: Questions;
+  /** The handler of answers; without it (or `questions`) an answer is `rejected{unsupported_op}`. */
   readonly answer?: OpHandler;
   readonly questionKinds?: readonly string[];
   /** `service` (A§3.2) but `protocol`. */
@@ -133,7 +142,16 @@ const changedFields = (
 };
 /** Progress fields of a binding: written with the next unit, not on their own (A§3.5). */
 const LAZY = new Set(["lastCompleteCheckAt", "pending"]);
-type BindingRow = { id: string; r: string; state: string; list: string | null; filter: string };
+type BindingRow = {
+  id: string;
+  r: string;
+  g: number;
+  state: string;
+  list: string | null;
+  filter: string;
+};
+/** The author of an answer given in the menu (IPC), the host's own. */
+export const MENU_AUTHOR = "host:menu";
 const resourceRef = (hex: string) => {
   try {
     return /^[0-9a-f]{64}$/.test(hex) ? toBase64url(fromHex(hex)) : undefined;
@@ -145,6 +163,7 @@ const resourceRef = (hex: string) => {
 export class ControlClient {
   readonly #o: ControlClientOptions;
   readonly #exec: ControlExec;
+  readonly #answer: OpHandler | undefined;
   readonly #now: () => number;
   readonly #running = new Map<string, Promise<void>>();
   readonly #repeat = new Map<string, string>();
@@ -166,6 +185,7 @@ export class ControlClient {
   constructor(o: ControlClientOptions) {
     this.#o = o;
     this.#exec = o.exec ?? new ControlExec(o.db);
+    this.#answer = o.answer ?? o.questions?.handler((qid) => this.#o.port.state()?.questions[qid]);
     this.#now = o.now ?? Date.now;
   }
 
@@ -210,7 +230,7 @@ export class ControlClient {
   #bindings(): unknown[] {
     return this.#o.db
       .prepare(
-        `SELECT b.id, b.resource_id AS r, b.state, b.target_title AS list, b.filter_mode AS filter
+        `SELECT b.id, b.resource_id AS r, b.generation AS g, b.state, b.target_title AS list, b.filter_mode AS filter
            FROM bindings b JOIN installations i ON i.id = b.installation_id
           WHERE b.state <> 'removed'
             AND (b.installation_id = ?
@@ -234,7 +254,7 @@ export class ControlClient {
     this.#noteSuperseded(s, at);
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
-    const events = this.#events(s, at);
+    const events = [...this.#events(s, at), ...this.#ask(s, at)];
     const intents = [...events, ...this.#publish(s, now, at, events.length > 0)];
     if (intents.length > 0) await this.#commit(intents);
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
@@ -290,7 +310,7 @@ export class ControlClient {
         {
           cancelled: cancels.has(rid),
           check: () => (h === undefined ? unsupported : h.check?.(r, binding)),
-          plan: () => h?.plan?.(r, binding) ?? [],
+          plan: () => h?.plan?.(r, binding, rid) ?? [],
           now: at,
         },
       );
@@ -299,39 +319,78 @@ export class ControlClient {
       if (this.#exec.get(aid) !== undefined) continue;
       const author = this.#o.port.authorOf("answers", aid);
       if (author === undefined) continue;
-      const q = s.questions[a.qid];
-      const h = this.#o.answer;
-      const binding = this.#local(q?.binding) ?? "";
-      this.#exec.admit(
-        {
-          kind: "answer",
-          id: aid,
-          questionId: a.qid,
-          binding,
-          generation: Number(q?.generation ?? -1),
-          choice: a.choice,
-          author: principalRef(author),
-        },
-        {
-          // §10 step 1: the question it names, as it was asked (vectors: rejected{snapshot_changed}).
-          check: () =>
-            q === undefined || q.superseded !== undefined || q.snapshotHash !== a.snapshotHash
-              ? { state: "rejected", code: "snapshot_changed" }
-              : h === undefined
-                ? unsupported
-                : h.check?.(a, binding),
-          plan: () => h?.plan?.(a, binding) ?? [],
-          now: at,
-        },
-      );
+      this.#admitAnswer(s, aid, a, principalRef(author), at);
     }
+  }
+
+  /** An answer from `C` or the menu, through the one admission of control_exec (A§3.4). */
+  #admitAnswer(
+    s: ServiceControlValidation,
+    aid: string,
+    a: ServiceControlAnswer,
+    author: string,
+    at: string,
+  ): ExecRow {
+    const q = s.questions[a.qid];
+    const h = this.#answer;
+    const binding = this.#local(q?.binding) ?? "";
+    return this.#exec.admit(
+      {
+        kind: "answer",
+        id: aid,
+        questionId: a.qid,
+        binding,
+        generation: Number(q?.generation ?? -1),
+        choice: a.choice,
+        author,
+      },
+      {
+        // §10 step 1: the question it names, as it was asked (vectors: rejected{snapshot_changed}).
+        check: () =>
+          q === undefined ||
+          q.superseded !== undefined ||
+          q.resolved !== undefined ||
+          q.snapshotHash !== a.snapshotHash
+            ? { state: "rejected", code: "snapshot_changed" }
+            : h === undefined
+              ? { state: "rejected", code: "unsupported_op" }
+              : h.check?.(a, binding),
+        plan: () => h?.plan?.(a, binding, aid) ?? [],
+        now: at,
+      },
+    ).row;
+  }
+
+  /**
+   * The answer given in the menu (IPC `answer`, E-004): the same admission and handler as an
+   * answer in `C`, under a host id; its question is resolved by the next unit. The outcome of
+   * the row (control_exec).
+   */
+  async answer(qid: string, choice: string): Promise<{ state: string; code?: string }> {
+    const s = this.#o.port.state();
+    const q = s?.questions[qid];
+    if (s === undefined || q === undefined) return { state: "rejected", code: "snapshot_changed" };
+    const now = this.#now();
+    const a: ServiceControlAnswer = { qid, snapshotHash: q.snapshotHash, choice, at: iso(now) };
+    let row = this.#admitAnswer(s, randomUUID(), a, MENU_AUTHOR, iso(now));
+    const h = this.#answer;
+    if (row.state === "accepted" && h !== undefined) {
+      const effect = () => this.#exec.beforeEffect(row.id, false) === "go";
+      const out = await h.run({ row, entry: a, effect });
+      row =
+        "repeat" in out
+          ? this.#exec.advance(row.id, "executing", out.repeat)
+          : this.#exec.advance(row.id, out.state, out.code);
+    }
+    void this.tick();
+    return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
   }
 
   #run(row: ExecRow, s: ServiceControlValidation): void {
     if (this.#running.has(row.id) || this.#stopping) return;
     if ((this.#retry.get(row.id)?.at ?? Number.NEGATIVE_INFINITY) > this.#now()) return;
     const entry = row.kind === "request" ? s.requests[row.id] : s.answers[row.id];
-    const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#o.answer;
+    const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#answer;
     if (entry === undefined || h === undefined) return;
     const effect = () =>
       this.#exec.beforeEffect(row.id, this.#o.port.state()?.cancels[row.id] !== undefined) === "go";
@@ -367,7 +426,7 @@ export class ControlClient {
     this.#retry.set(id, { tries, at: this.#now() + wait });
   }
 
-  /** `events` from control_exec, forward only; an applied answer resolves its question. */
+  /** `events` from control_exec, forward only; an applied answer (`C` or menu) resolves its question. */
   #events(s: ServiceControlValidation, at: string): ServiceControlIntent[] {
     const out: ServiceControlIntent[] = [];
     for (const id of [...Object.keys(s.requests), ...Object.keys(s.answers)]) {
@@ -389,13 +448,64 @@ export class ControlClient {
           ...(want.detail === undefined ? {} : { detail: want.detail }),
           at,
         });
-      const q = row.questionId === null ? undefined : s.questions[row.questionId];
-      if (row.state === "applied" && q !== undefined && !q.resolved && !q.superseded)
+    }
+    for (const [qid, q] of Object.entries(s.questions)) {
+      if (q.resolved !== undefined || q.superseded !== undefined) continue;
+      const row = this.#exec.answerTo(qid);
+      if (row?.state === "applied")
         out.push({
           intent: "question.resolve",
-          qid: row.questionId as string,
-          resolved: { answerId: id, choice: row.choice ?? "", at },
+          qid,
+          resolved: { answerId: row.id, choice: row.choice ?? "", at },
         });
+    }
+    return out;
+  }
+
+  /**
+   * `questions` (A§7.2): a question for each anomaly a hold asks about and `C` does not hold yet;
+   * an open one whose hold is gone, with no answer the host accepted, is superseded.
+   */
+  #ask(s: ServiceControlValidation, at: string): ServiceControlIntent[] {
+    const board = this.#o.questions;
+    if (board === undefined) return [];
+    const out: ServiceControlIntent[] = [];
+    const asked = Object.entries(s.questions);
+    const live = new Set<string>();
+    const fresh = new Map<string, string>();
+    for (const b of this.#bindings() as BindingRow[]) {
+      const ref = resourceRef(b.r);
+      if (ref === undefined) continue;
+      for (const d of board.of(b.id)) {
+        live.add(`${ref}\u0000${d.anomalyId}`);
+        if (asked.some(([, q]) => q.binding === ref && q.anomalyId === d.anomalyId)) continue;
+        const qid = randomUUID();
+        fresh.set(`${ref}\u0000${d.reason}`, qid);
+        out.push({
+          intent: "question.create",
+          qid,
+          question: {
+            binding: ref,
+            generation: b.g,
+            kind: d.kind,
+            anomalyId: d.anomalyId,
+            snapshotHash: d.snapshotHash,
+            items: [...d.items],
+            counts: { ...d.counts },
+            options: [...d.options],
+            at,
+          },
+        });
+      }
+    }
+    for (const [qid, q] of asked) {
+      if (q.resolved !== undefined || q.superseded !== undefined) continue;
+      if (live.has(`${q.binding}\u0000${q.anomalyId}`) || this.#exec.answerTo(qid) !== undefined)
+        continue;
+      const by =
+        fresh.get(`${q.binding}\u0000${reasonOfKind(q.kind) ?? ""}`) ??
+        (board.answeredElsewhere(q.anomalyId) ? "answered" : "vanished");
+      out.push({ intent: "question.supersede", qid, by });
     }
     return out;
   }
@@ -419,7 +529,9 @@ export class ControlClient {
       protocol: {
         v: 1,
         ops: Object.keys(this.#o.ops ?? {}).sort(),
-        questionKinds: [...(this.#o.questionKinds ?? [])],
+        questionKinds: [
+          ...(this.#o.questionKinds ?? (this.#o.questions === undefined ? [] : QUESTION_KINDS)),
+        ],
       },
     };
     const service = changedFields(fresh, s.service);

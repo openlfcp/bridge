@@ -1,0 +1,231 @@
+// L2, E-042: the questions of the holds in `C` (A§7.2) and their answers — from `C` and from the
+// menu (IPC) — through one control_exec path (A§3.4); "Resolved by itself" (superseded `vanished`).
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { PrincipalId } from "@openlfcp/core";
+import { principalRef } from "@openlfcp/shared-objects";
+import type {
+  ServiceControlIntent,
+  ServiceControlValidation,
+} from "@openlfcp/shared-objects/service-control";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { snapshot } from "../src/db/acceptances.js";
+import {
+  type BridgeDatabase,
+  ControlClient,
+  ControlExec,
+  type ControlPort,
+  Holds,
+  MENU_AUTHOR,
+  openBridgeDatabase,
+  QUESTION_KINDS,
+  Questions,
+} from "../src/index.js";
+
+const R1 = "11".repeat(32);
+const REF1 = Buffer.from(R1, "hex").toString("base64url");
+const root = new Uint8Array(32).fill(7) as unknown as PrincipalId;
+type Rec = Record<string, Record<string, unknown>>;
+
+/** A `C` that applies the intents the client writes, questions included. */
+function fakeC() {
+  const s = {
+    requests: {} as Rec,
+    answers: {} as Rec,
+    cancels: {} as Rec,
+    events: {} as Rec,
+    questions: {} as Rec,
+    bindings: {} as Rec,
+    approvals: {} as Rec,
+    pairing: {} as Rec,
+    service: {} as Record<string, unknown>,
+    status: {} as Record<string, unknown>,
+  };
+  const port: ControlPort = {
+    state: () => s as unknown as ServiceControlValidation,
+    authorOf: (c, k) => (s[c][k] === undefined ? undefined : root),
+    commit: async (intents: readonly ServiceControlIntent[]) => {
+      for (const i of intents)
+        if (i.intent === "service.put") Object.assign(s.service, i.fields);
+        else if (i.intent === "event.put") {
+          const { intent: _, id, ...e } = i;
+          s.events[id] = e;
+        } else if (i.intent === "question.create") s.questions[i.qid] = { ...i.question };
+        else if (i.intent === "question.resolve")
+          (s.questions[i.qid] as Record<string, unknown>).resolved = i.resolved;
+        else if (i.intent === "question.supersede")
+          (s.questions[i.qid] as Record<string, unknown>).superseded = { by: i.by };
+      return { kind: "acknowledged" };
+    },
+  };
+  return { s, port };
+}
+
+let dir: string;
+let db: BridgeDatabase;
+let holds: Holds;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-cq-"));
+  db = openBridgeDatabase(join(dir, "bridge.sqlite"));
+  holds = new Holds(db);
+  db.prepare(
+    "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i1', 'i', 'p', 'r', 'l', 'x')",
+  ).run();
+  db.prepare(
+    "INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, state, created_at) VALUES ('b1', 'i1', ?, 'apple-reminders', 'eventkit', 'active', 'x')",
+  ).run(R1);
+});
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** guard_mass_unlink of two reminders deleted in Reminders: accept or recreate. */
+const holdUnlink = () => {
+  const items = ["t1", "t2"].map((taskId) => ({
+    taskId,
+    field: "link",
+    direction: "apple",
+    cause: "deleted_in_apple",
+    before: "linked",
+  }));
+  const anomaly = snapshot("b1", "guard_mass_unlink", "set", items);
+  holds.set("b1", "guard_mass_unlink", { unlinks: 2, anomaly });
+  return anomaly;
+};
+const asked = (c: ReturnType<typeof fakeC>) => {
+  const [entry] = Object.entries(c.s.questions).filter(([, q]) => !q.superseded);
+  if (entry === undefined) throw new Error("no question");
+  return { qid: entry[0], q: entry[1] as { snapshotHash: string } & Record<string, unknown> };
+};
+const setup = async () => {
+  const c = fakeC();
+  const cc = new ControlClient({
+    db,
+    installation: "i1",
+    port: c.port,
+    questions: new Questions(db),
+    service: () => ({ instance: "x" }),
+    status: () => ({ state: "running" }),
+  });
+  holdUnlink();
+  await cc.tick();
+  return { c, cc, ...asked(c) };
+};
+/** A tick, the runs it started, and the tick they ask for. */
+const settle = async (cc: ControlClient) => {
+  await cc.tick();
+  await new Promise((r) => setTimeout(r, 0));
+  await cc.tick();
+};
+
+describe("E-042: questions in C, answers through control_exec", () => {
+  it("a hold is asked once in C.questions, its kinds in service.protocol", async () => {
+    const { c, cc, q } = await setup();
+    expect(q).toMatchObject({
+      binding: REF1,
+      generation: 0,
+      kind: "unlink-deleted",
+      counts: { deleted_in_apple: 2 },
+      options: ["accept", "recreate"],
+    });
+    await cc.tick();
+    expect(Object.keys(c.s.questions)).toHaveLength(1);
+    expect((c.s.service.protocol as { questionKinds: string[] }).questionKinds).toEqual([
+      ...QUESTION_KINDS,
+    ]);
+  });
+
+  it("the answer in C and the same answer from the menu take the one control_exec path", async () => {
+    // From C: admitted, the acceptance written with it, the question resolved.
+    const one = await setup();
+    one.c.s.answers.a1 = {
+      qid: one.qid,
+      snapshotHash: one.q.snapshotHash,
+      choice: "accept",
+      at: "2026-12-04T10:00:00Z",
+    };
+    await settle(one.cc);
+    const exec = new ControlExec(db);
+    const fromC = exec.get("a1");
+    expect(fromC).toMatchObject({ kind: "answer", state: "applied", choice: "accept" });
+    expect(fromC?.author).toBe(principalRef(root));
+    expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
+    expect(one.c.s.questions[one.qid]?.resolved).toMatchObject({
+      answerId: "a1",
+      choice: "accept",
+    });
+    expect(holds.has("b1", "guard_mass_unlink")).toBe(false);
+    expect(db.prepare("SELECT answer_id, state FROM acceptances").all() as unknown[]).toEqual([
+      { answer_id: "a1", state: "pending" },
+    ]);
+
+    // The same anomaly asked again, answered from the menu: the same admission and handler.
+    const two = await setup();
+    expect(two.qid).not.toBe(one.qid);
+    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "applied" });
+    await settle(two.cc);
+    const fromMenu = exec.answerTo(two.qid);
+    expect(fromMenu).toMatchObject({ kind: "answer", state: "applied", author: MENU_AUTHOR });
+    expect(two.c.s.questions[two.qid]?.resolved).toMatchObject({
+      answerId: fromMenu?.id,
+      choice: "accept",
+    });
+    expect(db.prepare("SELECT answer_id FROM acceptances ORDER BY id").all() as unknown[]).toEqual([
+      { answer_id: "a1" },
+      { answer_id: fromMenu?.id },
+    ]);
+
+    // A later answer in C to the question the menu answered: the first accepted wins.
+    two.c.s.answers.a2 = {
+      qid: two.qid,
+      snapshotHash: two.q.snapshotHash,
+      choice: "accept",
+      at: "2026-12-04T10:01:00Z",
+    };
+    await settle(two.cc);
+    expect(two.c.s.events.a2).toMatchObject({ state: "rejected" });
+  });
+
+  it("the inverse button from the menu: the authorization and the decision with the answer", async () => {
+    const { cc, qid } = await setup();
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    const row = new ControlExec(db).answerTo(qid);
+    expect(db.prepare("SELECT kind FROM decisions").all()).toEqual([{ kind: "recreate" }]);
+    expect(db.prepare("SELECT answer_id FROM authorizations").all()).toEqual([
+      { answer_id: row?.id },
+    ]);
+    expect(row?.effectIds).toHaveLength(2);
+  });
+
+  it("a choice the question does not offer: rejected{not_permitted}, the hold stays", async () => {
+    const { cc, qid } = await setup();
+    expect(await cc.answer(qid, "suppress")).toEqual({ state: "rejected", code: "not_permitted" });
+    expect(holds.has("b1", "guard_mass_unlink")).toBe(true);
+  });
+
+  it("the anomaly went away: Resolved by itself (superseded vanished); an answer after it is refused", async () => {
+    const { c, cc, qid, q } = await setup();
+    holds.lift("b1", "guard_mass_unlink");
+    await cc.tick();
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: "vanished" });
+    expect(await cc.answer(qid, "accept")).toEqual({
+      state: "rejected",
+      code: "snapshot_changed",
+    });
+    c.s.answers.a3 = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
+    await settle(cc);
+    expect(c.s.events.a3).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+  });
+
+  it("the anomaly changed: the question is superseded by the new one", async () => {
+    const { c, cc, qid } = await setup();
+    holdUnlink();
+    await cc.tick();
+    const next = asked(c).qid;
+    expect(next).not.toBe(qid);
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
+  });
+});
