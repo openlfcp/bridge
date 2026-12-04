@@ -936,6 +936,7 @@ describe("background passes that reject (svc-16)", () => {
   async function rejects(
     trigger: (proc: BridgeProcess) => void | Promise<void>,
     intervals?: (() => void)[],
+    opts: { host?: NonNullable<Parameters<typeof processOf>[0]>["host"]; real?: boolean } = {},
   ) {
     b = await bridge();
     await b.task("Buy milk");
@@ -950,15 +951,21 @@ describe("background passes that reject (svc-16)", () => {
           clearInterval: () => {},
         }
       : undefined;
-    const proc = processOf(timers === undefined ? {} : { timers });
+    const proc = processOf({
+      ...(timers === undefined ? {} : { timers }),
+      ...(opts.host === undefined ? {} : { host: opts.host }),
+    });
     await proc.start();
     await quiet(proc);
     const seen: unknown[] = [];
     const onUnhandled = (e: unknown) => seen.push(e);
     process.on("unhandledRejection", onUnhandled);
     try {
-      proc.pass = () =>
+      const stalled = () =>
         Promise.reject(Object.assign(new Error("stalled"), { code: "eventkit_timeout" }));
+      // real: the pass itself runs and its ownership lookup (the transport's find) rejects.
+      if (opts.real === true) b.t.find = stalled;
+      else proc.pass = stalled;
       await trigger(proc);
       await new Promise((x) => setTimeout(x, 60));
     } finally {
@@ -978,6 +985,29 @@ describe("background passes that reject (svc-16)", () => {
   it("the full-pass interval", async () => {
     const intervals: (() => void)[] = [];
     await rejects(() => intervals[0]?.(), intervals);
+  });
+  it("a resource rebuild", async () => {
+    let rebuilt: ((e: { resource: typeof b.R }) => void) | undefined;
+    await rejects(() => rebuilt?.({ resource: b.R }), undefined, {
+      host: (key: PropertyKey) =>
+        key === "onRebuilt"
+          ? (l: typeof rebuilt) => {
+              rebuilt = l;
+              return () => {};
+            }
+          : undefined,
+    });
+    expect(rebuilt).toBeDefined();
+  });
+  it("a queued rerun", async () => {
+    await rejects(
+      (proc) => {
+        void proc.pass("b").catch(() => {});
+        void proc.pass("b").catch(() => {});
+      },
+      undefined,
+      { real: true },
+    );
   });
   it("a control change", async () => {
     const intervals: (() => void)[] = [];
