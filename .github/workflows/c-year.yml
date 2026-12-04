@@ -4,11 +4,14 @@ name: C year
 # 30-minute heartbeat, 20 transitions a day per binding, previews, 2 questions a week per binding
 # with answers and events, the 7-day cleanup, a weekly Snapshot — written through the host's
 # ControlClient and sdk-ts against the reference server at server.lock, then held to the budget of
-# A§3.5: the history of C on the server (the stored bytes of C's units and Snapshots), a new
+# A§3.5: the history of C on the server (the stored bytes of C's units and the latest Snapshot of
+# each publisher, E27/Q-30), a new
 # personal client's cold connection (C's units, the latest Snapshot loaded with admission, the
-# tail) and peak memory, the admission of the whole history;
-# control_exec keeps the dedup evidence through the cleanup. Any measure over budget, or broken
-# dedup evidence, fails the job: a release blocker (A§3.5, T§3). The figures are the artifact and
+# tail; 15 s by the median of 3 cold clients on the one year, owner-queue Q-32, 2026-12-04;
+# 10 s is the post-0.6 target) and peak memory, the admission of the whole history;
+# control_exec keeps the dedup evidence through the cleanup. Any measure over budget fails the job
+# on macos-15 and macos-26 (A§3.5, T§3); macos-15-intel reports the figures without failing on the
+# budget (the owner's decision, 2026-12-04; see the matrix). Broken dedup evidence fails every runner. The figures are the artifact and
 # the job summary (`pnpm c-year`, docs/devel/testing/c-year.md).
 on:
   schedule:
@@ -34,14 +37,24 @@ jobs:
   year:
     strategy:
       fail-fast: false
+      # LFCP_C_BUDGET per runner, the owner's decision of 2026-12-04: the budget is enforced on
+      # macos-15 and macos-26 and report-only on macos-15-intel (the figures, no failure on them).
+      # The 0.6 release gate is Q-32 on ubuntu in sdk-ts; 10 s and Intel are post-0.6 targets.
       matrix:
-        runner: [macos-15, macos-15-intel, macos-26]
+        include:
+          - runner: macos-15
+            budget: enforce
+          - runner: macos-15-intel
+            budget: report
+          - runner: macos-26
+            budget: enforce
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     env:
       LFCP_C_DAYS: ${{ github.event_name == 'schedule' && '365' || github.event_name == 'workflow_dispatch' && inputs.days || '30' }}
       LFCP_C_TRANSITIONS: ${{ github.event_name == 'workflow_dispatch' && inputs.transitions || '20' }}
       LFCP_C_REPORT: ${{ github.workspace }}/build/c-year/figures.json
+      LFCP_C_BUDGET: ${{ matrix.budget }}
       LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
       LFCP_COLD_PROF: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_prof && format('{0}/build/c-year/prof', github.workspace) || '' }}
     steps:
@@ -97,14 +110,14 @@ jobs:
           [ -f "$f" ] || { echo "No figures: the run did not finish." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
           jq -r --arg r "${{ matrix.runner }}" '
             def mib: . / 1048576 * 100 | round / 100;
-            def mark($v; $b): if $v <= $b then "ok" else "over" end;
-            "### C year on \($r): \(.days) days, \(.transitionsPerDay) transitions/day",
+            def mark($v; $b): if $v <= $b then "ok" elif .budgetMode == "report" then "over (report-only)" else "over" end;
+            "### C year on \($r): \(.days) days, \(.transitionsPerDay) transitions/day, budget: \(.budgetMode)",
             "",
             "| Measure | Value | Budget | |", "|---|---|---|---|",
-            "| History of C on the server (units \(.historyUnitBytes | mib) + Snapshots \(.historySnapshotBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
-            "| Cold connection (units \(.coldPhases.unitsMs) ms, Snapshot loaded: \(.snapshotLoaded)) | \(.coldMs) ms | \(.budget.coldMs) ms | \(mark(.coldMs; .budget.coldMs)) |",
-            "| Peak memory of the cold client | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(mark(.maxRssBytes; .budget.maxRssBytes)) |",
-            "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail) | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
+            "| History of C on the server (units \(.historyUnitBytes | mib) + latest Snapshot per publisher \(.historySnapshotBytes | mib) MiB; with every Snapshot kept \(.historyWithAllSnapshotsBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
+            "| Cold connection, median of \(.coldMsRuns | map(tostring) | join(" / ")) ms (units \(.coldPhases.unitsMs) ms in the first, Snapshot loaded: \(.snapshotLoaded)) | \(.coldMs) ms | \(.budget.coldMs) ms | \(mark(.coldMs; .budget.coldMs)) |",
+            "| Peak memory of the cold clients, the highest of \(.maxRssBytesRuns | map(mib | tostring) | join(" / ")) MiB | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(mark(.maxRssBytes; .budget.maxRssBytes)) |",
+            "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail), median of \(.admissionMsRuns | map(tostring) | join(" / ")) ms | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
             "| control_exec: answers cleaned / kept | \(.controlExec.cleaned) / \(.controlExec.kept) | equal | \(if .controlExec.cleaned == .controlExec.kept then "ok" else "broken" end) |",
             "",
             "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB. A replay by the bridge of every unit it holds (a restart with no profile state), for reference: \(.replayMs) ms (\(.replayedUnits) units).",
