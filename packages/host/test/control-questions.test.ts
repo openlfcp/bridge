@@ -412,6 +412,21 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "applied" });
   });
 
+  it("a Restore answer: its question is resolved once the decision's writes are done, not at the authorization's consumption", async () => {
+    const { c, cc, qid } = await setup();
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    // The preparation consumed the authorization; the replacement reminders are not written yet.
+    db.prepare(
+      "UPDATE authorizations SET state = 'consumed', outcome = 'consumed', ended_at = 'x'",
+    ).run();
+    await settle(cc);
+    expect(c.s.questions[qid]?.resolved).toBeUndefined();
+    expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    db.prepare("UPDATE decisions SET state = 'done', ended_at = 'x'").run();
+    await settle(cc);
+    expect(c.s.questions[qid]?.resolved).toMatchObject({ choice: "recreate" });
+  });
+
   it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
     const events: Record<string, unknown>[] = [];
     let tell: ((e: unknown) => void) | undefined;

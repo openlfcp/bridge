@@ -321,7 +321,12 @@ export class Questions {
         }[],
     );
     if (rows.length === 0) return undefined;
-    if (rows.some((r) => r.state === "pending")) return "pending";
+    // A Restore waits for its decision too: its replacement reminders or status writes (A§7.2).
+    const deciding =
+      this.db
+        .prepare("SELECT 1 FROM decisions WHERE answer_id = ? AND state = 'pending' LIMIT 1")
+        .get(answerId) !== undefined;
+    if (deciding || rows.some((r) => r.state === "pending")) return "pending";
     if (rows.some((r) => r.outcome === "changed")) return "changed";
     return rows.every((r) => r.outcome === "vanished") ? "vanished" : "consumed";
   }
