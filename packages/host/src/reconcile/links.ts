@@ -202,6 +202,11 @@ export class LinkApplier {
       // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
       const gone = new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra);
       const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
+      // A count drop held again below the threshold (an answer's anomaly changed, A§7.1) or only
+      // partly back is still there on this complete read: it is rechecked too, so its question
+      // can be asked (the recheck above counts the passes the guard still fires).
+      if (complete && extra.length === 0 && left.includes("guard_count_drop"))
+        holds.recheck(bindingId, "guard_count_drop");
       if (left.length > 0) return { kind: "held", holds: left };
     }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an

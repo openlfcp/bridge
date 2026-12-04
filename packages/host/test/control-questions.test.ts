@@ -324,6 +324,48 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
   });
 
+  it("an answered count drop changed below the threshold: superseded by its new question once asked", async () => {
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    const drop = (taskIds: string[]) =>
+      snapshot(
+        "b1",
+        "guard_count_drop",
+        "set",
+        taskIds.map((taskId) => ({
+          taskId,
+          field: "linked",
+          direction: "lfcp",
+          cause: "count_drop",
+          before: "linked",
+        })),
+      );
+    holds.set("b1", "guard_count_drop", { lfcp: 4, lfcpBefore: 10, anomaly: drop(["t1", "t2"]) });
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    const { qid } = asked(c);
+    expect(await cc.answer(qid, "accept")).toEqual({ state: "applied" });
+    // The next pass sees another set, below the threshold (Limits.admit): void{changed}, held
+    // again; the new question waits for its recheck — the old one stays open meanwhile.
+    db.prepare("UPDATE acceptances SET state = 'void', outcome = 'changed', ended_at = 'x'").run();
+    holds.set("b1", "guard_count_drop", { anomaly: drop(["t3"]) });
+    await settle(cc);
+    expect(Object.keys(c.s.questions)).toEqual([qid]);
+    expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    const next = Object.keys(c.s.questions).find((k) => k !== qid);
+    expect(next).toBeDefined();
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
+  });
+
   it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
     const events: Record<string, unknown>[] = [];
     let tell: ((e: unknown) => void) | undefined;

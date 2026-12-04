@@ -384,6 +384,31 @@ describe("review PR 12", () => {
     expect(b.db.prepare("SELECT state FROM links WHERE state <> 'linked'").all()).toEqual([]);
   });
 
+  it("A§7.1: an accepted count drop changed below the threshold is asked again after its rechecks", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 4, then accepted.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    expect(holds.accept("b", "guard_count_drop")).toBe(true);
+    // 9 back, one newly missing: no drop, but not the anomaly accepted — held again.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(1) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    expect(b.db.prepare("SELECT state, outcome FROM acceptances").all()).toEqual([
+      { state: "void", outcome: "changed" },
+    ]);
+    const questions = new Questions(b.db);
+    expect(questions.of("b")).toEqual([]);
+    // Complete passes below the threshold recheck it: the Apple side's 3 rechecks ask it.
+    for (let k = 0; k < 3; k++) await b.sync();
+    expect(questions.of("b")).toMatchObject([{ kind: "count-drop-apple" }]);
+  });
+
   it("A§7.2: a count drop rechecked on the Apple side only is asked on that side, by its rules", async () => {
     b = await bridge();
     for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
