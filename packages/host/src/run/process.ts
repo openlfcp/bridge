@@ -381,7 +381,9 @@ export class BridgeProcess {
       gate === undefined ? this.#passNow(bindingId) : gate.then(() => this.#passNow(bindingId))
     ).finally(() => {
       this.#running.delete(bindingId);
-      if (this.#again.delete(bindingId) && !this.#stopping) void this.pass(bindingId);
+      // The follow-up pass is nobody's to await: its failure is journaled, not left to end the host.
+      if (this.#again.delete(bindingId) && !this.#stopping)
+        this.pass(bindingId).catch((e: unknown) => this.#passFailed(e));
     });
     this.#running.set(bindingId, p);
     return p;
@@ -659,9 +661,11 @@ export class BridgeProcess {
    * handler sets the hold back, which counts the try as failed (A§7.2).
    */
   #passAllInBackground(): void {
-    this.passAll().catch((e: unknown) =>
-      this.#journal.append("error", "pass.failed", { params: { code: errorCode(e) } }),
-    );
+    this.passAll().catch((e: unknown) => this.#passFailed(e));
+  }
+
+  #passFailed(e: unknown): void {
+    this.#journal.append("error", "pass.failed", { params: { code: errorCode(e) } });
   }
 
   /** wake (§2.2, §5.3, §6.5): ownership unchecked until checked again; the network back; a full pass. */

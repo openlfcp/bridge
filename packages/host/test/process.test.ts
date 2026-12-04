@@ -629,6 +629,39 @@ describe("review PR 9b", () => {
     expect(failed.n).toBe(1);
   });
 
+  it("a Try again's follow-up pass queued behind one in flight fails in the journal, not unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    let reads = 0;
+    let finish: () => void = () => {};
+    const blocked = new Promise<void>((r) => {
+      finish = r;
+    });
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (...args: Parameters<typeof find>) => {
+      reads++;
+      if (reads > 1) throw new Error("timed out");
+      await blocked;
+      return find(...args);
+    };
+    // A pass in flight past the helper_stall gate; the hold is set, then a Try again lifts it.
+    const inFlight = proc.pass("b");
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    finish();
+    await inFlight;
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    expect(reads).toBe(2);
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+  });
+
   it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
     b = await bridge();
     let stalls = 0;
