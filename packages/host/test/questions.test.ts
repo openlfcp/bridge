@@ -188,6 +188,18 @@ describe("A§7.2: the question of each hold", () => {
     expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
   });
 
+  it("status, reopened in Reminders with its Task cancelled: status-mixed, no Restore", () => {
+    const q = ask(
+      hold("guard_mass_status", [status("t1", "to_lfcp")], () => ({
+        rev: "r1",
+        pL: { status: { closed: true } },
+        pA: { status: { closed: false } },
+        shadow: { status: "cancelled" },
+      })),
+    );
+    expect(q).toMatchObject({ kind: "status-mixed", options: ["accept"] });
+  });
+
   it("status, completed and reopened in Reminders together: status-mixed", () => {
     const bases: Record<string, unknown> = {
       t1: { pL: { status: { closed: false } }, pA: { status: { closed: true } } },

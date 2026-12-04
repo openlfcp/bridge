@@ -85,10 +85,13 @@ const UNLINK_KIND: Readonly<Record<string, string>> = {
   task_gone: "unlink-task-gone",
   out_of_filter: "unlink-out-of-filter",
 };
-const RESTORE: Readonly<Partial<Record<HoldReason, readonly RestoreChoice[]>>> = {
-  guard_mass_unlink: ["recreate"],
-  guard_mass_import: ["suppress"],
-  guard_mass_status: ["prefer_lfcp_status", "reopen"],
+/** The Restore a question's kind offers (the table above); the other kinds offer none. */
+const RESTORE: Readonly<Record<string, readonly RestoreChoice[]>> = {
+  "unlink-deleted": ["recreate"],
+  import: ["suppress"],
+  "status-apple-completed": ["prefer_lfcp_status"],
+  "status-apple-reopened": ["prefer_lfcp_status"],
+  "status-lfcp-completed": ["reopen"],
 };
 const isRestore = (c: string): c is RestoreChoice =>
   c === "prefer_lfcp_status" || c === "reopen" || c === "recreate" || c === "suppress";
@@ -205,7 +208,7 @@ export function questionOf(
   const snap = anomalyOf(hold.detail);
   if (snap === undefined) return undefined;
   const { kind, counts, about } = guardKind(hold, snap);
-  const restore = (RESTORE[hold.reason] ?? []).filter((c) => !("refused" in inverseOf(snap, c)));
+  const restore = (RESTORE[kind] ?? []).filter((c) => !("refused" in inverseOf(snap, c)));
   const items: string[] = [];
   for (const i of snap.items) {
     if (items.length === 5) break;
