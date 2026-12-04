@@ -601,6 +601,8 @@ export class BridgeProcess {
    */
   #lookAtControl(): void {
     if (this.#stopping) return;
+    // Q12 (E-047): the one automatic try out of Safe Mode, an hour after it came on.
+    if (this.#runs.autoExit()) void this.passAll();
     const now = this.#controlState();
     if (now === this.#controlSeen) return;
     this.#controlSeen = now;

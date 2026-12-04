@@ -119,7 +119,10 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
   "guard.limit": (p) =>
     `Stopped: more changes than a person makes (${String(p.holds ?? "")}). Usually the filter got narrower or the list became unavailable — not that you deleted these tasks`,
   "safe_mode.on": () => "Safe Mode: the bridge crashed twice at start",
-  "safe_mode.off": () => "Safe Mode turned off",
+  "safe_mode.off": (p) =>
+    p.by === "auto"
+      ? "Safe Mode turned off automatically an hour after it came on (once: if the bridge crashes again, it waits for support)"
+      : "Safe Mode turned off",
   "safe_mode.reset_refused": (p) =>
     `safe-mode reset refused: ${Array.isArray(p.causes) ? p.causes.join(", ") : "a cause"}`,
   "support.command": (p) => `support: lfcp-bridge ${String(p.command)} → exit ${String(p.exit)}`,
