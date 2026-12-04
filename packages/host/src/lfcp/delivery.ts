@@ -169,6 +169,10 @@ function rejected(
     `SELECT id FROM conflicts WHERE intent_id = ? AND field = ? AND resolved_at IS NULL
        AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
   );
+  const retriedConflict = db.prepare(
+    `SELECT id FROM conflicts WHERE intent_id = ? AND field = ? AND resolution = 'try_again'
+       AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
+  );
   const conflicted: string[] = [];
   const recordedOnly: string[] = [];
   for (const field of fields) {
@@ -182,6 +186,13 @@ function rejected(
     }
     conflicted.push(field);
     const existing = openConflict.get(intent.id, field) as { id: string } | undefined;
+    const retried = retriedConflict.get(intent.id, field) as { id: string } | undefined;
+    if (existing === undefined && retried !== undefined) {
+      // Try again already resolved this generation's conflict: a later report of the same batch
+      // (another unit's ACK) adds evidence but must not hold the field again.
+      db.prepare("UPDATE conflicts SET kind = ? WHERE id = ?").run(kind, retried.id);
+      continue;
+    }
     if (existing !== undefined) {
       // Already reported: the classification follows the evidence; the base is the replica's.
       db.prepare("UPDATE conflicts SET kind = ? WHERE id = ?").run(kind, existing.id);
