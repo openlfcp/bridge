@@ -456,6 +456,7 @@ export class BridgeProcess {
       guards: r.guards,
       countDrop: r.countDrop,
       runId: r.runId,
+      complete: r.complete,
     });
     if (applied.kind === "held") {
       if (applied.holds.includes("guard_count_drop")) this.#recheck(b.id);

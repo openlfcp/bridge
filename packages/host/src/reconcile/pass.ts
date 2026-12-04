@@ -78,6 +78,8 @@ export type DryRunResult =
       readonly guardCounts: Readonly<Record<string, number>>;
       /** The sides whose `linked` count fell past the threshold, with their counts (A§7.2). */
       readonly countDrop: Readonly<Record<string, number>>;
+      /** The list's snapshot complete and LFCP live: a plan that can show an anomaly gone. */
+      readonly complete: boolean;
     }
   | {
       readonly kind: "refused";
@@ -313,7 +315,8 @@ export class Pass {
     for (const h of p.holds) guards.push(h);
     const guardCounts = admission.ok ? {} : admission.counts;
     this.#record(kind, runId, b.id, started, "planned", { ...p.counts, guards }, p);
-    return { kind: "planned", runId, plan: p, guards, guardCounts, countDrop };
+    const complete = snapshot.complete && lfcp.live;
+    return { kind: "planned", runId, plan: p, guards, guardCounts, countDrop, complete };
   }
 
   /**

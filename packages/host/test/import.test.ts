@@ -7,7 +7,7 @@
 
 import { receiptOf } from "@openlfcp/client";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Intent } from "../src/index.js";
+import { Holds, type Intent } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -174,6 +174,23 @@ describe("guards on imports", () => {
       { reason: "guard_mass_import" },
     ]);
     expect(b.order()).toEqual([]);
+  });
+
+  it("E-042 an incomplete, empty snapshot does not show a mass import gone: the hold stays", async () => {
+    b = await bridge();
+    for (let k = 0; k < 11; k++) b.person.create(b.list.id, `New ${k}`);
+    await b.sync();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: [], complete: false });
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_import"] });
+    expect(b.db.prepare("SELECT 1 FROM journal WHERE key = 'hold.vanished'").all()).toHaveLength(0);
+    // Answered, then read incomplete again: the acceptance waits for a complete read.
+    new Holds(b.db).accept("b", "guard_mass_import");
+    await b.sync();
+    expect(b.db.prepare("SELECT state FROM acceptances").all()).toEqual([{ state: "pending" }]);
+    b.t.snapshot = snapshot;
+    expect((await b.sync()).prepared).toHaveLength(11);
+    expect(b.db.prepare("SELECT state FROM acceptances").all()).toEqual([{ state: "consumed" }]);
   });
 
   it("10 pass; in strict mode (24 h after approve) the same: 10 pass, 11 is a hold (E16)", async () => {

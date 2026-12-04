@@ -105,6 +105,8 @@ export class LinkApplier {
       readonly countDrop?: Readonly<Record<string, number>>;
       /** The run of this pass's plan: an accepted count drop makes it the new baseline (#32). */
       readonly runId?: string;
+      /** Whether the pass read the list's snapshot complete and LFCP live (true when absent). */
+      readonly complete?: boolean;
     } = {},
   ): Promise<LinkApplyResult> {
     const db = this.#o.db;
@@ -182,22 +184,23 @@ export class LinkApplier {
       lfcp: [...lfcpGone].filter((id) => linkedNow.has(id)),
     };
     const extra: HoldReason[] = o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [];
+    // Only a complete read can show an anomaly gone (A§7.2): a reminder or a Task this pass could
+    // not see (an incomplete list or find, LFCP not live or not rebuilt, unreadable) is left out of
+    // the plan's sets, not gone — a hold and its question stay, an answer stays pending.
+    const complete =
+      o.complete !== false &&
+      plan.waiting.length === 0 &&
+      ![...located.values()].some((l) => l.kind === "unknown");
     const planned = {
       intents: plan.intents,
       unlinks,
       uncounted,
+      complete,
       ...(o.countDrop === undefined ? {} : { countDrop: o.countDrop }),
     };
     if (standing.length > 0) {
       // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
-      // Only a complete read can show it gone (A§7.2): a reminder or a Task this pass could not
-      // see (an incomplete list or find, LFCP not live or not rebuilt, unreadable) is left out of
-      // the plan's sets, not gone — the hold and its question stay.
-      const complete =
-        plan.waiting.length === 0 && ![...located.values()].some((l) => l.kind === "unknown");
-      const gone = complete
-        ? new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra)
-        : [];
+      const gone = new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra);
       const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
       if (left.length > 0) return { kind: "held", holds: left };
     }

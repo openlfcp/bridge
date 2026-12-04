@@ -108,6 +108,12 @@ export interface PlannedWork {
    * names the side that crossed (A§7.2).
    */
   readonly countDrop?: Readonly<Record<string, number>>;
+  /**
+   * Whether the reads this plan came from were complete (the list's snapshot and every find
+   * complete, LFCP live and rebuilt, nothing waiting); true when absent. An anomaly missing from an
+   * incomplete plan is not seen, not gone (A§7.2): no answer ends `vanished`, no hold is lifted.
+   */
+  readonly complete?: boolean;
 }
 
 export type Admission =
@@ -203,6 +209,8 @@ export class Limits {
     const journal = new Journal(this.db, this.now);
     for (const p of pending) {
       const outcome = p.compare(now(p.reason), fired.includes(p.reason));
+      // Gone from an incomplete read: the answer waits for a complete one (A§7.2).
+      if (outcome === "vanished" && planned.complete === false) continue;
       if (outcome === "consumed") {
         consumed.push(p);
         continue;
@@ -248,6 +256,7 @@ export class Limits {
     planned: PlannedWork,
     extra: readonly HoldReason[] = [],
   ): HoldReason[] {
+    if (planned.complete === false) return [];
     const fired = new Set([...this.#measure(bindingId, planned).holds, ...extra]);
     const h = new Holds(this.db, this.now);
     const journal = new Journal(this.db, this.now);
