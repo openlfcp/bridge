@@ -6,7 +6,8 @@ name: C year
 # ControlClient and sdk-ts against the reference server at server.lock, then held to the budget of
 # A§3.5: the history of C on the server (the stored bytes of C's units and Snapshots), a new
 # personal client's cold connection (C's units, the latest Snapshot loaded with admission, the
-# tail) and peak memory, the admission of the whole history;
+# tail; 15 s by the median of 3 cold clients on the one year, owner-queue Q-32, 2026-12-04;
+# 10 s is the post-0.6 target) and peak memory, the admission of the whole history;
 # control_exec keeps the dedup evidence through the cleanup. Any measure over budget, or broken
 # dedup evidence, fails the job: a release blocker (A§3.5, T§3). The figures are the artifact and
 # the job summary (`pnpm c-year`, docs/devel/testing/c-year.md).
@@ -102,9 +103,9 @@ jobs:
             "",
             "| Measure | Value | Budget | |", "|---|---|---|---|",
             "| History of C on the server (units \(.historyUnitBytes | mib) + Snapshots \(.historySnapshotBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
-            "| Cold connection (units \(.coldPhases.unitsMs) ms, Snapshot loaded: \(.snapshotLoaded)) | \(.coldMs) ms | \(.budget.coldMs) ms | \(mark(.coldMs; .budget.coldMs)) |",
-            "| Peak memory of the cold client | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(mark(.maxRssBytes; .budget.maxRssBytes)) |",
-            "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail) | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
+            "| Cold connection, median of \(.coldMsRuns | map(tostring) | join(" / ")) ms (units \(.coldPhases.unitsMs) ms in the first, Snapshot loaded: \(.snapshotLoaded)) | \(.coldMs) ms | \(.budget.coldMs) ms | \(mark(.coldMs; .budget.coldMs)) |",
+            "| Peak memory of the cold clients, the highest of \(.maxRssBytesRuns | map(mib | tostring) | join(" / ")) MiB | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(mark(.maxRssBytes; .budget.maxRssBytes)) |",
+            "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail), the longest of \(.admissionMsRuns | map(tostring) | join(" / ")) ms | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
             "| control_exec: answers cleaned / kept | \(.controlExec.cleaned) / \(.controlExec.kept) | equal | \(if .controlExec.cleaned == .controlExec.kept then "ok" else "broken" end) |",
             "",
             "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB. A replay by the bridge of every unit it holds (a restart with no profile state), for reference: \(.replayMs) ms (\(.replayedUnits) units).",

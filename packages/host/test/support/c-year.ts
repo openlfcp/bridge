@@ -141,7 +141,7 @@ export interface ColdResult {
 export const COLD_NODE_FLAGS = ["--max-old-space-size=200", "--max-semi-space-size=4"] as const;
 
 /**
- * How long the cold client may run before it is killed. Far above the 10 s budget, so that an
+ * How long the cold client may run before it is killed. Far above the 15 s budget, so that an
  * over-budget cold connection still yields its figures before the budget check fails the run.
  */
 export const COLD_TIMEOUT_MS = 1_800_000;

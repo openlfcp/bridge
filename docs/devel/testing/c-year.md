@@ -22,9 +22,9 @@ questions a week per binding.
 | Measure | How | Budget (A§3.5) |
 |---|---|---|
 | History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 32 MiB (0.6) |
-| Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status | ≤ 10 s |
-| Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4` | ≤ 350 MiB (0.6) |
-| Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge | ≤ 5 s |
+| Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status; run 3 times on the one year | median ≤ 15 s (0.6) |
+| Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4`, in each of the 3 runs | ≤ 350 MiB (0.6) |
+| Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge, in each of the 3 runs | ≤ 5 s |
 | Dedup evidence | every answer the cleanup removed from `C` keeps its `applied` `control_exec` row (A§3.4 step 5) | all |
 
 The history of `C` counts the objects the server keeps for `C`, not the size of its database
@@ -37,6 +37,10 @@ units that carry them (§2.5, the profile's `coveredUnits`): it fetches `C`'s un
 receives them as the sync client would, in a storage of their own, before it opens `C`; the sync client
 then loads the latest Snapshot and replays only the units beyond it. The run fails if the Snapshot did
 not load.
+
+The cold connection for 0.6 is held at 15 s by the median of 3 cold clients in one job, on the same
+year (owner-queue Q-32, 2026-12-04): a runner's speed varies about 1.6x between runs. 10 s is the
+post-0.6 target. Peak memory and admission are held in every run.
 
 The peak memory budget for 0.6 is 350 MiB with the cold client's heap limited as above (the owner's
 Q-16/Q-17). The 200 MiB whole-process figure of A§3.5 is the goal for later phases. The bridge's own
@@ -53,7 +57,7 @@ binding's progress fields (`lastCompleteCheckAt`, `pending`) ride on the next un
 the heartbeat 30 minutes after the last unit.
 
 The cold client runs in its own process with a 30-minute timeout (`COLD_TIMEOUT_MS`), far above the
-10 s budget: a slow cold connection still gives its figures before the budget check fails the run, and
+15 s budget: a slow cold connection still gives its figures before the budget check fails the run, and
 the error says how the process ended (killed at the timeout, killed by a signal, or its exit code and stderr).
 The client itself stops waiting one minute before the kill and reports how far it got: the time of each
 phase (chain, DEKs, start), the units admitted and the time spent admitting them, the state of `C`, the
