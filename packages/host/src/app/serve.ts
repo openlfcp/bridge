@@ -120,6 +120,8 @@ export class AppHost {
   readonly #splitter: LineSplitter;
   #process: RunProcess | undefined;
   #starting: Promise<void> | undefined;
+  /** A restart's stop of the run process in progress: the shutdown waits for it too. */
+  #stopping: Promise<void> | undefined;
   #state: HostState = "starting";
   #reason: string | undefined;
   #queue: Promise<void> = Promise.resolve();
@@ -200,11 +202,16 @@ export class AppHost {
       if (this.#ending !== undefined) return;
       const p = this.#process;
       this.#process = undefined;
-      try {
-        await p?.stop("restart: connected");
-      } catch (e) {
-        this.#o.log(`app: run process stopped with an error: ${failure(e)}`);
-      }
+      const stopping = (async () => {
+        try {
+          await p?.stop("restart: connected");
+        } catch (e) {
+          this.#o.log(`app: run process stopped with an error: ${failure(e)}`);
+        }
+      })();
+      this.#stopping = stopping;
+      await stopping;
+      if (this.#stopping === stopping) this.#stopping = undefined;
       await this.#startProcess();
     });
   }
@@ -450,7 +457,9 @@ export class AppHost {
     }, this.#o.shutdownWaitMs ?? SHUTDOWN_WAIT_MS);
     void (async () => {
       // A start in progress is waited for (it cannot be cancelled midway); its effects are already
-      // held by the shuttingDown signal given to it. What it brought is stopped after it.
+      // held by the shuttingDown signal given to it. What it brought is stopped after it. A
+      // restart's stop in progress is waited for too (the process it stops is no longer #process).
+      await this.#stopping;
       await this.#starting;
       const p = this.#process;
       this.#process = undefined;

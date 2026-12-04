@@ -269,6 +269,7 @@ function harness(
   const stops: string[] = [];
   const exits: number[] = [];
   let starts = 0;
+  let stopsDone = 0;
   const host = new AppHost({
     home: o.home ?? home,
     version: "0.6.0-test",
@@ -282,6 +283,7 @@ function harness(
         stop: async (reason) => {
           stops.push(reason ?? "");
           if (o.stopMs) await new Promise((r) => setTimeout(r, o.stopMs));
+          stopsDone++;
         },
       };
     },
@@ -299,7 +301,18 @@ function harness(
   };
   const replies = () => events.filter((e) => e.type === "reply");
   const statuses = () => events.filter((e) => e.type === "status").map((e) => e.state);
-  return { host, events, logs, stops, exits, send, replies, statuses, starts: () => starts };
+  return {
+    host,
+    events,
+    logs,
+    stops,
+    exits,
+    send,
+    replies,
+    statuses,
+    starts: () => starts,
+    stopsDone: () => stopsDone,
+  };
 }
 
 describe("AppHost", () => {
@@ -489,6 +502,26 @@ describe("AppHost", () => {
     expect(h.starts()).toBe(2);
     h.host.input(`${line({ id: "3", cmd: "shutdown", reason: "quit" })}\n`);
     expect(await h.host.ended).toBe("quit");
+  });
+
+  it("a shutdown during a restart's stop waits for that stop", async () => {
+    let restart: (() => Promise<void>) | undefined;
+    const h = harness({
+      stopMs: 50,
+      connect: (_emit, r) => {
+        restart = r;
+        return { open: async () => {}, tick: async () => {}, resume: () => {} };
+      },
+    });
+    await h.host.begin();
+    const restarting = restart?.();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    expect(h.stops).toEqual(["restart: connected"]);
+    expect(await h.host.end("quit")).toBe("quit");
+    expect(h.stopsDone()).toBe(1);
+    await restarting;
+    expect(h.starts()).toBe(1);
+    expect(h.exits).toEqual([]);
   });
 
   it("export writes the zip at an absolute .zip path; the path is never logged (A§11)", async () => {
