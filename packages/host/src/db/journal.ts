@@ -81,6 +81,10 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
     `A planned write was dropped: the task's link changed meanwhile (${String(p.reason ?? "")}); it is planned again`,
   "link.user_replaced": () =>
     "You put your own link on the reminder: the bridge keeps it and never puts its own back",
+  "helper.try_again": (p) =>
+    `Try again: ${p.reason === "helper_stall" ? "reading this list again" : "starting the Reminders helper again"}`,
+  "attention.raised": (p) =>
+    `Needs attention (${String(p.code ?? "")}): Try again failed ${String(p.failures ?? 3)} times within 24 hours. Export diagnostics and contact support`,
   "helper.unmatched": () =>
     "The Reminders helper said something that answers no request (logged for diagnosis)",
   "fault.armed": (p) =>

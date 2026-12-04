@@ -519,6 +519,32 @@ const V10: Migration = {
   ],
 };
 
+// Version 11 (A§7.2–7.3, E-043): the needs-attention codes the bridge raises itself (the others
+// follow from holds, quarantine, bootstrap_ops and Safe Mode), with what each stops; and the
+// [Try again] tries of helper_unavailable / helper_stall, a failed one marked when the hold came
+// back. Down drops both: an older bridge shows the holds only.
+const V11: Migration = {
+  version: 11,
+  name: "needs_attention and try_again",
+  up: [
+    `CREATE TABLE needs_attention (
+      binding_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('items','imports','binding','bridge')),
+      since TEXT NOT NULL,
+      PRIMARY KEY (binding_id, code)
+    ) STRICT, WITHOUT ROWID`,
+    `CREATE TABLE try_again (
+      binding_id TEXT NOT NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('helper_unavailable','helper_stall')),
+      at TEXT NOT NULL,
+      failed_at TEXT,
+      PRIMARY KEY (binding_id, reason, at)
+    ) STRICT, WITHOUT ROWID`,
+  ],
+  down: ["DROP TABLE try_again", "DROP TABLE needs_attention"],
+};
+
 /** Every migration, in order. */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V1,
@@ -531,6 +557,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V8,
   V9,
   V10,
+  V11,
 ]);
 
 /** The schema version this build writes. */
