@@ -11,11 +11,12 @@
 // between the request's ACK and the journaled operation takes the SDK's request up.
 // Skipped without LFCP_SERVER_BIN.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   approvePairing,
+  cancelPairing,
   createIdentityResource,
   createPairingSession,
   PairingLinkText,
@@ -88,8 +89,8 @@ async function hostC(root: NodeInstallation, url: string): Promise<ResourceId> {
 }
 
 /** The plugin's side up to the link: C initialized for `attempt`, I with C in the roster, J. */
-async function plugin(name: string, url: string, attempt: string) {
-  const root = await openNodeInstallation(join(dir, name));
+async function plugin(name: string, url: string, attempt: string, shared?: NodeInstallation) {
+  const root = shared ?? (await openNodeInstallation(join(dir, name)));
   const C = await hostC(root, url);
   const host = new SectionHost({
     url,
@@ -147,9 +148,14 @@ async function plugin(name: string, url: string, attempt: string) {
   };
   const close = async () => {
     await host.stop();
-    root.close();
+    if (shared === undefined) root.close();
   };
-  return { root, C, rootC, session, rootHex, connect, review, finish, close };
+  /** The plugin revokes J (its [No], cancel or deadline). */
+  const cancel = async () => {
+    const r = await cancelPairing({ ...root.flow, session: session.session });
+    expect(r.kind).not.toBe("unavailable");
+  };
+  return { root, C, rootC, session, rootHex, connect, review, finish, close, cancel };
 }
 
 const codeOf = (events: readonly Event[]) => {
@@ -446,6 +452,121 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       { id: "base-r", principal },
     ]);
     await p.close();
+    db.close();
+  });
+  /** Two links of the same root: the older J waits when the newer link arrives (A§4.4). */
+  async function superseded(tag: string) {
+    const url = (server as LiveServer).url;
+    const db = openBridgeDatabase(join(dir, `bridge-${tag}.sqlite`));
+    const installations = join(dir, `installations-${tag}`);
+    const events: Event[] = [];
+    const connected: string[] = [];
+    const ids = [`base-${tag}-old`, `base-${tag}-new`];
+    const bridge = new BaseConnect({
+      db,
+      installations,
+      emit: (e) => events.push(e),
+      log: () => {},
+      connected: (id) => void connected.push(id),
+      newId: () => ids.shift() as string,
+    });
+    const older = await plugin(`root-${tag}`, url, "att-old");
+    const newer = await plugin(`root-${tag}`, url, "att-new", older.root);
+    expect(await bridge.open(older.connect("att-old"))).toBe("requested");
+    // The newer link while the older J still waits: the older attempt is kept, keys intact.
+    expect(await bridge.open(newer.connect("att-new"))).toBe("requested");
+    const meta = (k: string) =>
+      (db.prepare("SELECT value FROM meta WHERE key = ?").get(k) as { value: string } | undefined)
+        ?.value;
+    expect(JSON.parse(meta("connect.superseded") ?? "[]")).toEqual([
+      expect.objectContaining({ attempt: "att-old", installation: ids0(tag, "old") }),
+    ]);
+    expect(JSON.parse(meta("connect.handshake") ?? "{}")).toMatchObject({
+      attempt: "att-new",
+      installation: ids0(tag, "new"),
+    });
+    expect(existsSync(join(installations, ids0(tag, "old")))).toBe(true);
+    const tick = async (until: () => boolean) => {
+      for (let i = 0; i < 80 && !until(); i++) {
+        await bridge.tick(false);
+        if (!until()) await new Promise((ok) => setTimeout(ok, 250));
+      }
+      expect(until()).toBe(true);
+    };
+    return { db, installations, events, connected, bridge, older, newer, meta, tick };
+  }
+  const ids0 = (tag: string, w: "old" | "new") => `base-${tag}-${w}`;
+
+  it("the older J is consumed after a newer link: the older attempt becomes the base and reaches ready, the newer reports already_connected", async () => {
+    const t = await superseded("won");
+    const { older, newer, db, events, installations } = t;
+    const review = await older.review(codeOf(events.slice(0, 2)));
+    const approved = await approvePairing({
+      ...older.root.flow,
+      review,
+      preset: "service",
+      scope: [older.C],
+      control: older.rootC.serviceControl,
+      approvalRecord: { role: "base", origin: "att-old" },
+    });
+    if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+      throw new Error(approved.kind);
+    if (approved.kind === "approval-record-pending") await older.finish(approved.operation);
+    await t.tick(() => t.connected.length > 0);
+    expect(t.connected).toEqual([ids0("won", "old")]);
+    expect(t.meta("connect.base")).toBe(ids0("won", "old"));
+    expect(db.prepare("SELECT id, root FROM installations").all()).toEqual([
+      { id: ids0("won", "old"), root: older.rootHex },
+    ]);
+    expect(events).toContainEqual({
+      type: "callback",
+      url: callbackUrl(
+        "already-connected",
+        { vault: "My Vault", attempt: "att-new" },
+        toHex(older.C),
+      ),
+    });
+    expect(events).toContainEqual({
+      type: "pairing",
+      state: "failed",
+      reason: "already_connected",
+    });
+    expect(t.meta("connect.handshake")).toBeUndefined();
+    // The newer attempt's J is not settled: its installation stays until it is.
+    expect(existsSync(join(installations, ids0("won", "new")))).toBe(true);
+
+    // The run process opens C and writes service: the older attempt is `ready`, not stuck.
+    const running = await runC(db, () => true);
+    await waitFor("service in C", () => older.rootC.state()?.service !== undefined, 120_000);
+    await running.stop();
+
+    // The newer J is revoked: now it is settled and its installation goes.
+    await newer.cancel();
+    await t.tick(() => !existsSync(join(installations, ids0("won", "new"))));
+    expect(t.meta("connect.superseded")).toBeUndefined();
+    expect(existsSync(join(installations, ids0("won", "old")))).toBe(true);
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("the older J revoked after a newer link: the older installation is deleted, the newer attempt goes on", async () => {
+    const t = await superseded("rej");
+    const { older, newer, db, events, installations } = t;
+    await older.cancel();
+    await t.tick(() => !existsSync(join(installations, ids0("rej", "old"))));
+    expect(t.meta("connect.superseded")).toBeUndefined();
+    expect(JSON.parse(t.meta("connect.handshake") ?? "{}")).toMatchObject({
+      attempt: "att-new",
+      installation: ids0("rej", "new"),
+    });
+    expect(existsSync(join(installations, ids0("rej", "new")))).toBe(true);
+    expect(events.filter((e) => e.type === "pairing" && e.state === "failed")).toEqual([]);
+    expect(t.connected).toEqual([]);
+    await older.close();
+    await newer.close();
+    older.root.close();
     db.close();
   });
 });
