@@ -3,7 +3,7 @@
 
 import AppKit
 
-@MainActor
+// Not @MainActor: AppDelegate is nonisolated (Swift 5 mode) and only calls this on the main thread.
 final class CodeWindow {
   private var window: NSWindow?
   private var label: NSTextField?
