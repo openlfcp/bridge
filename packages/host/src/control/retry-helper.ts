@@ -38,8 +38,11 @@ export function retryHelperOp(o: {
   readonly pass?: (binding: string) => void;
 }): OpHandler {
   return {
-    check: (_entry, binding) =>
-      binding === undefined ? { state: "rejected", code: "not_permitted" } : undefined,
+    // SERVICE-CONTROL-PROFILE-01 §6.1: a binding-scoped op names its binding and generation.
+    check: (entry, binding) =>
+      binding === undefined || (entry as { generation?: unknown }).generation === undefined
+        ? { state: "rejected", code: "not_permitted" }
+        : undefined,
     run: async ({ row, effect }) => {
       if (!effect()) return { state: "failed", code: "not_permitted" };
       const binding = row.binding ?? "";

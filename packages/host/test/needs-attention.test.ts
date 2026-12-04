@@ -196,26 +196,28 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(needsAttention(db, "b")).toBeUndefined();
   });
 
-  it("the op retry-helper: applied when tried or nothing held, rejected too soon", async () => {
-    const op = retryHelperOp({ db, now });
+  it("the op retry-helper: binding and generation required; applied when tried or nothing held, rejected too soon", async () => {
+    const passes: string[] = [];
+    const op = retryHelperOp({ db, now, pass: (x) => passes.push(x) });
     const run = (effect: boolean) =>
       op.run({
         row: { binding: "b" } as never,
         entry: {} as never,
         effect: () => effect,
       });
-    expect(op.check?.({} as never, undefined)).toEqual({
-      state: "rejected",
-      code: "not_permitted",
-    });
-    expect(op.check?.({} as never, "b")).toBeUndefined();
+    const refused = { state: "rejected", code: "not_permitted" };
+    expect(op.check?.({ generation: 1 } as never, undefined)).toEqual(refused);
+    expect(op.check?.({} as never, "b")).toEqual(refused);
+    expect(op.check?.({ generation: 1 } as never, "b")).toBeUndefined();
     expect(await run(true)).toEqual({ state: "applied" });
+    expect(passes).toEqual([]);
     holds().set("b", "helper_stall");
     expect(await run(false)).toEqual({ state: "failed", code: "not_permitted" });
     expect(holds().has("b", "helper_stall")).toBe(true);
     expect(await run(true)).toEqual({ state: "applied" });
     holds().set("b", "helper_stall");
     expect(await run(true)).toEqual({ state: "rejected", code: "not_permitted" });
+    expect(passes).toEqual([]);
   });
 
   it("partly-synced: a change to LFCP refused, blocked or without evidence while it owns a field; [Try again] passes", async () => {
