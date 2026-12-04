@@ -122,6 +122,7 @@ export interface YearResult {
 /** The measures of a new personal client's cold connection (c-year-cold.mjs, its own process). */
 export interface ColdResult {
   readonly coldMs: number;
+  /** Snapshot admission (bulk verify of the covered units, the load) plus the tail. */
   readonly admissionMs: number;
   readonly maxRssBytes: number;
   /** Where the time went: the chain, units admitted, Snapshot events (diagnostics, not budgets). */
@@ -130,7 +131,14 @@ export interface ColdResult {
   /** The tail: units admitted after the Snapshot (the units it covers are not replayed). */
   readonly admittedUnits?: number;
   readonly coveredUnits?: number;
+  /** Time from the start to every unit of the history in hand, as received (the fetch). */
   readonly fetchedMs?: number;
+  readonly fetchedUnits?: number;
+  readonly fetchedBytes?: number;
+  /** Bulk verification and decryption of every fetched unit (SERVICE-CONTROL-PROFILE-01 §2.5 step 2). */
+  readonly verifyMs?: number;
+  readonly verifiedMs?: number;
+  readonly snapshotSyncMs?: number;
   readonly snapshotLoadMs?: number;
   readonly events?: readonly { type: string; atMs: number }[];
 }
