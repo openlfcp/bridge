@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
 import { type AppIo, serveApp } from "./app/serve.js";
 import {
@@ -378,6 +379,15 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
+    // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
+    connect: (emit, restart) =>
+      new BaseConnect({
+        db: rt.db,
+        installations: rt.paths.installations,
+        emit,
+        log: env.err,
+        connected: restart,
+      }),
     io: env.app ?? {
       input: process.stdin,
       write: (line) => process.stdout.write(`${line}\n`),

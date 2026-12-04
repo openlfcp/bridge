@@ -29,7 +29,8 @@ final class MenuModelTests: XCTestCase {
     var s = ShellState()
     s.apply(.status(state: .running, reason: nil, sections: []))
     let enabled = MenuModel.items(s).filter { $0.enabled }.map { $0.title }
-    XCTAssertEqual(enabled, ["Pause syncing", "Settings", "Quit LFCP Bridge"])
+    XCTAssertEqual(
+      enabled, ["Pause syncing", "Paste connection link…", "Settings", "Quit LFCP Bridge"])
   }
 
   func testPausedShowsResumeAndTheStoppedIcon() {
@@ -122,6 +123,22 @@ final class URLHandoffTests: XCTestCase {
     XCTAssertTrue(log.lines.contains("url: handed to the host"))
     XCTAssertFalse(logText.contains("SECRET"))
     XCTAssertFalse(logText.contains("lfcp-bridge://"))
+  }
+
+  /// Paste connection link…: the clipboard's link goes the way an opened URL goes, as it was (the
+  /// host's side, with a pairing-valid link, is L2: packages/host/test/connect.live.test.ts).
+  func testAPastedLinkIsHandedOverAsItWas() {
+    let c = String(repeating: "ab", count: 32)
+    let root = String(repeating: "cd", count: 32)
+    let j = String(repeating: "ef", count: 32)
+    let link =
+      "lfcp-bridge://connect?attempt=att-1&vault=My%20Vault&c=\(c)&root=\(root)&j=\(j)"
+      + "#link=lfcp%3A%2F%2Fpair%2Fv1%3Fi%3Dx%23SECRET"
+    supervisor.start()
+    hello(launcher.last)
+    handoff.open([Connect.pasted("\(link)\n")!])
+    XCTAssertEqual(urls(launcher.last), [link])
+    XCTAssertFalse(logText.contains("SECRET"))
   }
 
   func testWaitsForHelloNotForTheSpawn() {

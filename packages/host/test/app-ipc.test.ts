@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Event, encodeEvent, LineSplitter, MAX_LINE, parseCommand } from "../src/app/ipc.js";
-import { AppHost, EXIT_DEADLINE, serveApp } from "../src/app/serve.js";
+import { AppHost, type AppHostOptions, EXIT_DEADLINE, serveApp } from "../src/app/serve.js";
 import { bridgePaths } from "../src/config.js";
 import { openBridgeDatabase } from "../src/db/database.js";
 import { STOP_FILE, stopState } from "../src/db/stop.js";
@@ -261,6 +261,7 @@ function harness(
     startGate?: Promise<void>;
     home?: string;
     exportDiagnostics?: (path: string) => void;
+    connect?: AppHostOptions["connect"];
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -268,6 +269,7 @@ function harness(
   const stops: string[] = [];
   const exits: number[] = [];
   let starts = 0;
+  let stopsDone = 0;
   const host = new AppHost({
     home: o.home ?? home,
     version: "0.6.0-test",
@@ -281,6 +283,7 @@ function harness(
         stop: async (reason) => {
           stops.push(reason ?? "");
           if (o.stopMs) await new Promise((r) => setTimeout(r, o.stopMs));
+          stopsDone++;
         },
       };
     },
@@ -289,6 +292,7 @@ function harness(
     log: (l) => logs.push(l),
     ...(o.shutdownWaitMs === undefined ? {} : { shutdownWaitMs: o.shutdownWaitMs }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
+    ...(o.connect === undefined ? {} : { connect: o.connect }),
   });
   const send = async (cmd: Record<string, unknown>) => {
     host.input(`${line(cmd)}\n`);
@@ -297,7 +301,18 @@ function harness(
   };
   const replies = () => events.filter((e) => e.type === "reply");
   const statuses = () => events.filter((e) => e.type === "status").map((e) => e.state);
-  return { host, events, logs, stops, exits, send, replies, statuses, starts: () => starts };
+  return {
+    host,
+    events,
+    logs,
+    stops,
+    exits,
+    send,
+    replies,
+    statuses,
+    starts: () => starts,
+    stopsDone: () => stopsDone,
+  };
 }
 
 describe("AppHost", () => {
@@ -452,6 +467,63 @@ describe("AppHost", () => {
     expect(everything).not.toContain("lfcp-bridge://");
   });
 
+  it("hands lfcp-bridge://connect to the connector, ticks it, restarts the run process", async () => {
+    const opened: string[] = [];
+    const ticks: boolean[] = [];
+    let resumed = 0;
+    let restart: (() => Promise<void>) | undefined;
+    const h = harness({
+      connect: (emit, r) => {
+        restart = r;
+        return {
+          open: async (url) => {
+            opened.push(url);
+            emit({ type: "pairing", state: "code", code: "ABCD-1234" });
+          },
+          tick: async (granted) => void ticks.push(granted),
+          resume: () => void resumed++,
+        };
+      },
+    });
+    await h.host.begin();
+    expect(resumed).toBe(1);
+    expect(ticks).toEqual([false]);
+    await h.send({ id: "1", cmd: "openURL", url: SECRET_URL });
+    await h.send({ id: "2", cmd: "openURL", url: "lfcp-bridge://other" });
+    expect(opened).toEqual([SECRET_URL]);
+    expect(h.replies().map((r) => (r.ok ? r.result : r.error))).toEqual([
+      { handled: true },
+      { handled: false },
+    ]);
+    expect(h.events).toContainEqual({ v: 1, type: "pairing", state: "code", code: "ABCD-1234" });
+    expect(h.logs.join("\n")).not.toContain("very-secret-link-key");
+    await restart?.();
+    expect(h.stops).toEqual(["restart: connected"]);
+    expect(h.starts()).toBe(2);
+    h.host.input(`${line({ id: "3", cmd: "shutdown", reason: "quit" })}\n`);
+    expect(await h.host.ended).toBe("quit");
+  });
+
+  it("a shutdown during a restart's stop waits for that stop", async () => {
+    let restart: (() => Promise<void>) | undefined;
+    const h = harness({
+      stopMs: 50,
+      connect: (_emit, r) => {
+        restart = r;
+        return { open: async () => {}, tick: async () => {}, resume: () => {} };
+      },
+    });
+    await h.host.begin();
+    const restarting = restart?.();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    expect(h.stops).toEqual(["restart: connected"]);
+    expect(await h.host.end("quit")).toBe("quit");
+    expect(h.stopsDone()).toBe(1);
+    await restarting;
+    expect(h.starts()).toBe(1);
+    expect(h.exits).toEqual([]);
+  });
+
   it("export writes the zip at an absolute .zip path; the path is never logged (A§11)", async () => {
     const written: string[] = [];
     const h = harness({
@@ -562,11 +634,15 @@ describe("serveApp and main run --app", () => {
       "status",
       "status",
       "reply",
+      "pairing",
       "reply",
       "status",
     ]);
     expect(events[2]).toMatchObject({ state: "running", sections: [] });
-    expect(events[5]).toMatchObject({ state: "stopping", reason: "update" });
+    // The base connection is wired: a link it cannot read fails at once, without the secret.
+    expect(events[3]).toMatchObject({ ok: true, result: { handled: true } });
+    expect(events[4]).toEqual({ v: 1, type: "pairing", state: "failed", reason: "invalid_link" });
+    expect(events[6]).toMatchObject({ state: "stopping", reason: "update" });
     expect(stops).toEqual(["shutdown: update"]);
     expect(existsSync(join(home, STOP_FILE))).toBe(false);
     expect(existsSync(join(home, "run.lock"))).toBe(false);
