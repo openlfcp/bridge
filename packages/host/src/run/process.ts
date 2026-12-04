@@ -643,8 +643,12 @@ export class BridgeProcess {
    */
   holdLifted(reason: string): void {
     if (this.#stopping) return;
-    this.#holdsSeen = this.#holdKeys();
-    this.#o.onHoldsLifted?.(new Set([reason]));
+    // Holds lifted since the last look otherwise (support's resume --accept) go along with it.
+    const holds = this.#holdKeys();
+    const lifted = new Set<string>([reason]);
+    for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
+    this.#holdsSeen = holds;
+    this.#o.onHoldsLifted?.(lifted);
     void this.passAll();
   }
 

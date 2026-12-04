@@ -590,6 +590,22 @@ describe("review PR 9b", () => {
     expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
   });
 
+  it("a Try again delivers with it a hold support lifted since the last look at the control state", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    const holds = new Holds(b.db);
+    holds.set("b", "helper_unavailable");
+    holds.set("b", "helper_stall");
+    // No look at the control state comes within the test.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    holds.accept("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    expect(lifted.sort()).toEqual(["helper_stall", "helper_unavailable"]);
+  });
+
   it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
     b = await bridge();
     let stalls = 0;
