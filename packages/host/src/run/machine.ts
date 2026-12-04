@@ -43,11 +43,13 @@ import { refreshGate, WriteGate } from "../artifact/write-gate.js";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
 import { ControlClient } from "../control/client.js";
+import { retryHelperOp } from "../control/retry-helper.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import { stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
+import { Runs } from "../executor/safe-mode.js";
 import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } from "../fault.js";
 import { AccessTracker, metaAccessStore } from "../lfcp/access.js";
 import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
@@ -433,7 +435,15 @@ export async function machineProcess(o: {
           cert: { state: gate.decision.state, manifestSeq: 0, certTestMode: false },
           capacity: { sections: sections(), max: 8, devicesFree: Math.max(0, 8 - sections()) },
         }),
-        status: () => ({ state: "running" }),
+        // The global status (A§3.5, UX П4): Safe Mode stops every binding; the helper restarting
+        // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons.
+        status: () =>
+          new Runs(db).safeMode() !== undefined
+            ? { state: "stopped", message: "safe_mode" }
+            : supervisor.state === "restarting"
+              ? { state: "reconnecting" }
+              : { state: "running" },
+        ops: { "retry-helper": retryHelperOp({ db }) },
         onError: (e) =>
           journal.append("error", "control.failed", { params: { code: errorCode(e) } }),
       });

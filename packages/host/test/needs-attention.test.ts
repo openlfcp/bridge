@@ -1,0 +1,336 @@
+// Needs attention, [Try again] and Safe Mode's automatic try (A§7.2–7.3, E19, Q12; E-043/E-047).
+// L0: the Try again limits (once per 15 minutes; the third failure within 24 hours raises
+// needs-attention and stops the tries until support resolves it), the op `retry-helper`, Safe
+// Mode's one automatic try after an hour and needs-attention `safe_mode` once it is spent. L2: each
+// E19 code with its stop scope, on the harness's binding — import_ambiguous stops new imports only.
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTitle } from "@openlfcp/shared-objects";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
+import { ATTENTION_SCOPES, Attention, TRY_AGAIN_EVERY_MS, TryAgain } from "../src/db/attention.js";
+import { type BridgeDatabase, openBridgeDatabase } from "../src/db/database.js";
+import { Holds } from "../src/db/holds.js";
+import { Journal } from "../src/db/journal.js";
+import { Runs, SAFE_MODE_AUTO_MS } from "../src/executor/safe-mode.js";
+import {
+  attentionCodes,
+  needsAttention,
+  partlySynced,
+  shownState,
+} from "../src/needs-attention.js";
+import { type Bridge, bridge } from "./support/bridge.js";
+
+const T0 = Date.parse("2026-12-01T09:00:00.000Z");
+const MIN = 60_000;
+
+describe("L0: [Try again] (A§7.2)", () => {
+  let dir: string;
+  let db: BridgeDatabase;
+  let t: number;
+  const now = () => t;
+  const holds = () => new Holds(db, now);
+  beforeEach(() => {
+    t = T0;
+    dir = mkdtempSync(join(tmpdir(), "lfcp-attention-"));
+    db = openBridgeDatabase(join(dir, "bridge.sqlite"));
+    const iso = new Date(T0).toISOString();
+    db.prepare(
+      "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i', 'd', 'p', 'r', 'l', ?)",
+    ).run(iso);
+    for (const b of ["b", "c"])
+      db.prepare(
+        `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, filter_mode, state,
+           created_at) VALUES (?, 'i', ?, 'apple-reminders', 'fake', ?, 'all', 'active', ?)`,
+      ).run(b, `r${b}`, `list-${b}`, iso);
+  });
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("nothing held: nothing to try", () => {
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "not_held" });
+    expect(db.prepare("SELECT count(*) AS n FROM try_again").get()).toEqual({ n: 0 });
+  });
+
+  it("once per 15 minutes; the try lifts the hold", () => {
+    holds().set("b", "helper_stall");
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    expect(holds().has("b", "helper_stall")).toBe(false);
+    holds().set("b", "helper_stall"); // it got stuck again: the try failed
+    t += 14 * MIN;
+    expect(tryAgain(db, "b", now)).toEqual({
+      kind: "too_soon",
+      at: new Date(T0 + TRY_AGAIN_EVERY_MS).toISOString(),
+    });
+    expect(holds().has("b", "helper_stall")).toBe(true);
+    t += MIN;
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    expect(new Journal(db).list().filter((e) => e.key === "helper.try_again")).toHaveLength(2);
+  });
+
+  it("three failures within 24 hours: needs-attention, no more tries until support resolves it", () => {
+    for (let k = 0; k < 3; k++) {
+      holds().set("b", "helper_stall");
+      expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+      t += 20 * MIN;
+    }
+    expect(needsAttention(db, "b")).toBeUndefined(); // two failed so far, the third is pending
+    holds().set("b", "helper_stall");
+    expect(new Attention(db).raised("b")).toEqual(["helper_stall"]);
+    expect(needsAttention(db, "b")).toEqual({ code: "helper_stall", scope: "binding" });
+    expect(shownState(db, "b", "active")).toBe("needs-attention");
+    const raised = new Journal(db).list().find((e) => e.key === "attention.raised");
+    expect(raised?.level).toBe("error");
+    t += 24 * 60 * MIN;
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "needs_attention" });
+    expect(holds().has("b", "helper_stall")).toBe(true);
+    // Support: resume --accept helper_stall. The tries are the person's again.
+    holds().accept("b", "helper_stall");
+    expect(needsAttention(db, "b")).toBeUndefined();
+    holds().set("b", "helper_stall");
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+  });
+
+  it("failures older than 24 hours do not count", () => {
+    for (let k = 0; k < 3; k++) {
+      holds().set("b", "helper_stall");
+      tryAgain(db, "b", now);
+      t += 13 * 60 * MIN;
+    }
+    holds().set("b", "helper_stall");
+    expect(new Attention(db).raised("b")).toEqual([]);
+  });
+
+  it("helper_unavailable: a try lifts every binding's hold, the count is the binding's", () => {
+    holds().set("b", "helper_unavailable");
+    holds().set("c", "helper_unavailable");
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    expect(holds().has("b", "helper_unavailable")).toBe(false);
+    expect(holds().has("c", "helper_unavailable")).toBe(false);
+    expect(db.prepare("SELECT binding_id FROM try_again").all()).toEqual([{ binding_id: "b" }]);
+    // helper_unavailable goes before helper_stall.
+    holds().set("b", "helper_stall");
+    holds().set("b", "helper_unavailable");
+    t += TRY_AGAIN_EVERY_MS;
+    tryAgain(db, "b", now);
+    expect(
+      holds()
+        .of("b")
+        .map((h) => h.reason),
+    ).toEqual(["helper_stall"]);
+  });
+
+  it("the op retry-helper: applied when tried or nothing held, rejected too soon", async () => {
+    const op = retryHelperOp({ db, now });
+    const run = (effect: boolean) =>
+      op.run({
+        row: { binding: "b" } as never,
+        entry: {} as never,
+        effect: () => effect,
+      });
+    expect(op.check?.({} as never, undefined)).toEqual({
+      state: "rejected",
+      code: "not_permitted",
+    });
+    expect(op.check?.({} as never, "b")).toBeUndefined();
+    expect(await run(true)).toEqual({ state: "applied" });
+    holds().set("b", "helper_stall");
+    expect(await run(false)).toEqual({ state: "failed", code: "not_permitted" });
+    expect(holds().has("b", "helper_stall")).toBe(true);
+    expect(await run(true)).toEqual({ state: "applied" });
+    holds().set("b", "helper_stall");
+    expect(await run(true)).toEqual({ state: "rejected", code: "not_permitted" });
+  });
+
+  it("partly-synced: a refused change to LFCP, or one without evidence, until resolved", () => {
+    const intent = (id: string, state: string, batch: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO intents (id, binding_id, task_id, direction, kind, fields_json, basis_json, state,
+             installation_id, payload_json, operation_id, batch_status, created_at)
+           VALUES (?, 'b', 't', 'to_lfcp', 'update_task', '[]', '{}', ?, 'i', '{}', ?, ?, ?)`,
+        )
+        .run(id, state, `op-${id}`, batch, new Date(t).toISOString());
+    intent("1", "finalized", "accepted");
+    expect(partlySynced(db, "b")).toBe(0);
+    expect(shownState(db, "b", "active")).toBe("active");
+    intent("2", "refused", null);
+    intent("3", "finalized", "evidence-unavailable");
+    expect(partlySynced(db, "b")).toBe(2);
+    expect(shownState(db, "b", "active")).toBe("partly-synced");
+    // needs-attention wins over partly-synced.
+    new Attention(db).raise("b", "list_missing");
+    expect(shownState(db, "b", "active")).toBe("needs-attention");
+  });
+});
+
+describe("L0: Safe Mode's automatic try (Q12)", () => {
+  let dir: string;
+  let db: BridgeDatabase;
+  let t: number;
+  const runs = () => new Runs(db, () => t, 1);
+  /** Two crashed runs a minute apart: Safe Mode. */
+  const crashTwice = () => {
+    runs().start();
+    t += MIN;
+    runs().start();
+    t += MIN;
+    return runs().start().safeMode;
+  };
+  beforeEach(() => {
+    t = T0;
+    dir = mkdtempSync(join(tmpdir(), "lfcp-safe-mode-"));
+    db = openBridgeDatabase(join(dir, "bridge.sqlite"));
+  });
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("exactly one try an hour after; Safe Mode again → needs-attention, no new try", () => {
+    expect(crashTwice()).toBeDefined();
+    expect(attentionCodes(db, "b")).toEqual([]); // before the try: "we'll try once more"
+    t += SAFE_MODE_AUTO_MS - 1;
+    expect(runs().autoExit()).toBe(false);
+    t += 1;
+    expect(runs().autoExit()).toBe(true);
+    expect(runs().safeMode()).toBeUndefined();
+    expect(runs().autoExit()).toBe(false);
+    const off = new Journal(db).list().filter((e) => e.key === "safe_mode.off");
+    expect(off.map((e) => e.params)).toEqual([{ by: "auto" }]);
+    // It crashes again: Safe Mode, the try spent.
+    t += 10 * MIN;
+    const again = crashTwice();
+    expect(again?.autoTried).toBe(new Date(T0 + 2 * MIN + SAFE_MODE_AUTO_MS).toISOString());
+    t += 10 * SAFE_MODE_AUTO_MS;
+    expect(runs().autoExit()).toBe(false);
+    expect(runs().safeMode()).toBeDefined();
+    expect(needsAttention(db, "b")).toEqual({ code: "safe_mode", scope: "bridge" });
+    expect(needsAttention(db, "any")).toEqual({ code: "safe_mode", scope: "bridge" });
+    // A person's reset: Safe Mode off and the try theirs again.
+    expect(runs().safeModeOff()).toBe(true);
+    expect(needsAttention(db, "b")).toBeUndefined();
+    t += 10 * MIN;
+    crashTwice();
+    t += SAFE_MODE_AUTO_MS;
+    expect(runs().autoExit()).toBe(true);
+  });
+});
+
+describe("L2: each E19 code with its stop scope (A§7.3)", () => {
+  let b: Bridge;
+  afterEach(async () => {
+    await b?.close();
+  });
+
+  it("the scope of every code", () => {
+    expect(ATTENTION_SCOPES).toEqual({
+      unknown_outcome: "items",
+      ambiguous_match: "items",
+      shared_item: "items",
+      import_ambiguous: "imports",
+      foreign_bridge: "binding",
+      ownership_lost: "binding",
+      migration: "binding",
+      "bootstrap.list.unknown": "binding",
+      "bootstrap.marker.unknown": "binding",
+      list_missing: "binding",
+      helper_unavailable: "binding",
+      helper_stall: "binding",
+      safe_mode: "bridge",
+    });
+  });
+
+  it("import_ambiguous stops new imports only: a Task's change still reaches its reminder", async () => {
+    b = await bridge();
+    const task = await b.task("Buy milk");
+    await b.sync();
+    await b.sync();
+    // R2-9 (4): a pending import whose reminder vanished.
+    const r = b.person.create(b.list.id, "First");
+    const plan = await b.pass.dryRun("b");
+    if (plan.kind !== "planned") throw new Error(plan.kind);
+    b.e.prepare("b", { intents: plan.plan.intents, unlinks: 0 });
+    b.person.delete(r.ref);
+    b.person.create(b.list.id, "Second");
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    const s = await b.sync();
+    expect(s.plan.holds).toEqual(["import_ambiguous"]);
+    expect(needsAttention(b.db, "b")).toEqual({ code: "import_ambiguous", scope: "imports" });
+    expect(s.prepared.map((i) => i.kind)).toEqual(["update"]);
+    expect(s.outcomes).toEqual([{ kind: "finalized" }]);
+    expect(b.reminders().map((x) => x.title)).toContain("Buy bread");
+    expect(b.order()).toEqual([task.id]); // "Second" waits
+  });
+
+  it("a binding-wide code stops the binding; the widest code is shown", async () => {
+    b = await bridge();
+    const task = await b.task("Buy milk");
+    await b.sync();
+    await b.sync();
+    new Holds(b.db).set("b", "import_ambiguous");
+    new Holds(b.db).set("b", "foreign_bridge");
+    expect(attentionCodes(b.db, "b")).toEqual(["foreign_bridge", "import_ambiguous"]);
+    expect(needsAttention(b.db, "b")).toEqual({ code: "foreign_bridge", scope: "binding" });
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    const s = await b.sync();
+    expect(s.prepared).toEqual([]);
+    expect(b.reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+  });
+
+  it("an unknown outcome stops its item only, as unknown_outcome", async () => {
+    b = await bridge();
+    const milk = await b.task("Buy milk");
+    const tea = await b.task("Buy tea");
+    await b.sync();
+    b.t.faults.loseNextResponse = 1;
+    await b.edit(setTitle(b.now(milk.id), "Buy bread"));
+    expect((await b.sync()).outcomes).toEqual([{ kind: "lost" }]);
+    await b.e.settle("b");
+    expect(needsAttention(b.db, "b")).toEqual({ code: "unknown_outcome", scope: "items" });
+    await b.edit(setTitle(b.now(tea.id), "Buy coffee"));
+    const s = await b.sync();
+    expect(s.outcomes).toEqual([{ kind: "finalized" }]);
+    expect(b.reminders().map((r) => r.title)).toContain("Buy coffee");
+  });
+
+  it("a bootstrap step with an unknown outcome stops the binding", async () => {
+    b = await bridge();
+    for (const step of ["list", "marker"] as const) {
+      b.db
+        .prepare(
+          "INSERT INTO bootstrap_ops (binding_id, step, client_id, state) VALUES ('b', ?, ?, 'unknown_outcome')",
+        )
+        .run(step, `k-${step}`);
+      expect(attentionCodes(b.db, "b")).toContain(`bootstrap.${step}.unknown`);
+    }
+    expect(needsAttention(b.db, "b")?.scope).toBe("binding");
+  });
+
+  it("ownership_lost and migration are binding-wide holds", async () => {
+    b = await bridge();
+    for (const reason of ["ownership_lost", "migration"] as const) {
+      new Holds(b.db).set("b", reason);
+      expect(attentionCodes(b.db, "b")).toContain(reason);
+    }
+    expect(needsAttention(b.db, "b")?.scope).toBe("binding");
+  });
+
+  it("raised codes (list_missing) clear by support", async () => {
+    b = await bridge();
+    new Attention(b.db).raise("b", "list_missing");
+    expect(needsAttention(b.db, "b")).toEqual({ code: "list_missing", scope: "binding" });
+    expect(new Attention(b.db).clear("b", "list_missing")).toBe(true);
+    expect(needsAttention(b.db, "b")).toBeUndefined();
+  });
+
+  it("TryAgain on the harness's binding", async () => {
+    b = await bridge();
+    new Holds(b.db).set("b", "helper_unavailable");
+    expect(new TryAgain(b.db).attempt("b", "helper_unavailable")).toEqual({ kind: "tried" });
+  });
+});
