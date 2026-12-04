@@ -293,6 +293,24 @@ export class Questions {
   }
 
   /**
+   * How the acceptance or authorization an answer made ended (A§7.1): `pending` while a pass has
+   * not looked, else its outcome; `undefined` when the answer made none.
+   */
+  settled(answerId: string): "pending" | "consumed" | "vanished" | "changed" | undefined {
+    const rows = ["acceptances", "authorizations"].flatMap(
+      (t) =>
+        this.db.prepare(`SELECT state, outcome FROM ${t} WHERE answer_id = ?`).all(answerId) as {
+          state: string;
+          outcome: string | null;
+        }[],
+    );
+    if (rows.length === 0) return undefined;
+    if (rows.some((r) => r.state === "pending")) return "pending";
+    if (rows.some((r) => r.outcome === "changed")) return "changed";
+    return rows.every((r) => r.outcome === "vanished") ? "vanished" : "consumed";
+  }
+
+  /**
    * The handler of answers; `asked` gives the question an answer names (its anomaly). The answer
    * from the menu takes the same handler through the same control_exec admission.
    */

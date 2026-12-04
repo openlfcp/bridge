@@ -117,6 +117,13 @@ const setup = async (onQuestion?: ControlClientOptions["onQuestion"]) => {
   await cc.tick();
   return { c, cc, ...asked(c) };
 };
+/** The next pass takes the accepted anomaly as it stood (A§7.1): its acceptances consumed. */
+const consume = (outcome: "consumed" | "vanished" = "consumed") =>
+  db
+    .prepare(
+      "UPDATE acceptances SET state = ?, outcome = ?, ended_at = 'x' WHERE state = 'pending'",
+    )
+    .run(outcome === "consumed" ? "consumed" : "void", outcome);
 /** A tick, the runs it started, and the tick they ask for. */
 const settle = async (cc: ControlClient) => {
   await cc.tick();
@@ -156,19 +163,24 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(fromC).toMatchObject({ kind: "answer", state: "applied", choice: "accept" });
     expect(fromC?.author).toBe(principalRef(root));
     expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
-    expect(one.c.s.questions[one.qid]?.resolved).toMatchObject({
-      answerId: "a1",
-      choice: "accept",
-    });
     expect(holds.has("b1", "guard_mass_unlink")).toBe(false);
     expect(db.prepare("SELECT answer_id, state FROM acceptances").all() as unknown[]).toEqual([
       { answer_id: "a1", state: "pending" },
     ]);
+    // Resolved once the pass consumed the acceptance (its outcome, A§7.1).
+    expect(one.c.s.questions[one.qid]?.resolved).toBeUndefined();
+    consume();
+    await settle(one.cc);
+    expect(one.c.s.questions[one.qid]?.resolved).toMatchObject({
+      answerId: "a1",
+      choice: "accept",
+    });
 
     // The same anomaly asked again, answered from the menu: the same admission and handler.
     const two = await setup();
     expect(two.qid).not.toBe(one.qid);
     expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "applied" });
+    consume();
     await settle(two.cc);
     const fromMenu = exec.answerTo(two.qid);
     expect(fromMenu).toMatchObject({ kind: "answer", state: "applied", author: MENU_AUTHOR });
@@ -189,7 +201,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
       at: "2026-12-04T10:01:00Z",
     };
     await settle(two.cc);
-    expect(two.c.s.events.a2).toMatchObject({ state: "rejected" });
+    expect(two.c.s.events.a2).toMatchObject({ state: "rejected", code: "already_answered" });
   });
 
   it("the inverse button from the menu: the authorization and the decision with the answer", async () => {
@@ -262,6 +274,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
     };
     await send({ id: "1", cmd: "answer", questionId: qid, choice: "accept" });
     await send({ id: "2", cmd: "answer", questionId: qid, choice: "accept" });
+    consume();
     await settle(cc);
     expect(events.filter((e) => e.type === "reply")).toEqual([
       { v: 1, type: "reply", id: "1", ok: true, result: { state: "applied" } },
@@ -270,7 +283,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
         type: "reply",
         id: "2",
         ok: false,
-        error: { code: "failed", detail: "snapshot_changed" },
+        error: { code: "failed", detail: "already_answered" },
       },
     ]);
     expect(new ControlExec(db).answerTo(qid)).toMatchObject({ author: MENU_AUTHOR });
@@ -286,5 +299,81 @@ describe("E-042: questions in C, answers through control_exec", () => {
         resolved: true,
       },
     ]);
+  });
+
+  it("question and menu answer ids are UUIDv7 (SERVICE-CONTROL-PROFILE-01 Uuid)", async () => {
+    const { cc, qid } = await setup();
+    const v7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    expect(qid).toMatch(v7);
+    await cc.answer(qid, "accept");
+    expect(new ControlExec(db).answerTo(qid)?.id).toMatch(v7);
+  });
+
+  it("an accepted answer whose anomaly then went away: Resolved by itself, not the choice", async () => {
+    const { c, cc, qid } = await setup();
+    expect(await cc.answer(qid, "accept")).toEqual({ state: "applied" });
+    await settle(cc);
+    expect(c.s.questions[qid]?.resolved).toBeUndefined();
+    // The items came back before the next pass: the acceptance ends void{vanished}.
+    consume("vanished");
+    await settle(cc);
+    expect(c.s.questions[qid]?.resolved).toBeUndefined();
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: "vanished" });
+  });
+
+  it("a menu answer accepted before a crash runs after the restart from control_exec", async () => {
+    const { c, cc, qid, q } = await setup();
+    await cc.stop();
+    // Admitted (its acceptance written), the host gone before it ran.
+    const exec = new ControlExec(db);
+    const entry = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
+    const h = new Questions(db).handler((id) => c.s.questions[id] as { anomalyId: string });
+    const { row } = exec.admit(
+      {
+        kind: "answer",
+        id: "m1",
+        questionId: qid,
+        binding: "b1",
+        generation: 0,
+        choice: "accept",
+        author: MENU_AUTHOR,
+      },
+      { plan: () => h.plan?.(entry, "b1", "m1") ?? [] },
+    );
+    expect(row.state).toBe("accepted");
+    const again = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    await settle(again);
+    expect(exec.get("m1")?.state).toBe("applied");
+    consume();
+    await settle(again);
+    expect(c.s.questions[qid]?.resolved).toMatchObject({ answerId: "m1", choice: "accept" });
+  });
+
+  it("the open questions of C are replayed to the menu, the ones asked before it too", async () => {
+    const { c } = await setup();
+    const told: unknown[] = [];
+    const later = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      onQuestion: (e) => told.push(e),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    const { qid } = asked(c);
+    const open = { questionId: qid, bindingId: "b1", kind: "unlink-deleted", resolved: false };
+    await later.tick();
+    expect(told).toEqual([open]);
+    expect(later.openQuestions()).toEqual([open]);
+    await later.tick();
+    expect(told).toHaveLength(1);
   });
 });

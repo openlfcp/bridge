@@ -473,6 +473,8 @@ export async function machineProcess(o: {
       },
     onQuestion: (l) => {
       questionListeners.add(l);
+      // The questions already open (asked before, or readable once `C` loaded) go first.
+      for (const e of controls.flatMap((c) => c.openQuestions())) l(e);
       return () => questionListeners.delete(l);
     },
     // The helper and the storage are released whatever stop() says (review PR 9b #26).

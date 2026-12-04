@@ -22,7 +22,7 @@
 // (A§3.5a): the ops come with their tasks (E-031…E-036).
 
 import { randomUUID } from "node:crypto";
-import { fromHex, type PrincipalId, toBase64url } from "@openlfcp/core";
+import { fromHex, generateObjectId, type PrincipalId, toBase64url } from "@openlfcp/core";
 import { principalRef } from "@openlfcp/shared-objects";
 import {
   EVENT_STATES,
@@ -180,6 +180,8 @@ export class ControlClient {
   /** A row to run again not before `at`, after `tries` repeatable outcomes in a row. */
   readonly #retry = new Map<string, { tries: number; at: number }>();
   readonly #bindingWritten = new Map<string, number>();
+  /** The open questions the menu was told, by qid. */
+  readonly #shown = new Map<string, QuestionEvent>();
   /**
    * When the host last wrote a unit to `C`, kept in `meta` so a restart does not forget it; before
    * its first, `status.heartbeatAt` stands in.
@@ -226,10 +228,36 @@ export class ControlClient {
     return this.#o.port.state()?.questions[qid] !== undefined;
   }
 
+  /** The questions of `C` open now, as the menu was told them (replayed to a new listener). */
+  openQuestions(): QuestionEvent[] {
+    return [...this.#shown.values()];
+  }
+
+  /** A question asked or gone to `onQuestion`, once each way. */
+  #tell(e: QuestionEvent): void {
+    const shown = this.#shown.has(e.questionId);
+    if (e.resolved ? !shown : shown) return;
+    if (e.resolved) this.#shown.delete(e.questionId);
+    else this.#shown.set(e.questionId, e);
+    this.#o.onQuestion?.(e);
+  }
+
+  /** The questions `C` holds, as the menu should see them: ones asked before or by others too. */
+  #sync(s: ServiceControlValidation): void {
+    for (const [qid, q] of Object.entries(s.questions))
+      this.#tell({
+        questionId: qid,
+        bindingId: this.#local(q.binding) ?? q.binding,
+        kind: q.kind,
+        resolved: q.resolved !== undefined || q.superseded !== undefined,
+      });
+    for (const [qid, e] of [...this.#shown])
+      if (s.questions[qid] === undefined) this.#tell({ ...e, resolved: true });
+  }
+
   /** The questions written in this unit, to `onQuestion`. */
   #told(s: ServiceControlValidation, intents: readonly ServiceControlIntent[]): void {
-    const tell = this.#o.onQuestion;
-    if (tell === undefined) return;
+    const tell = (e: QuestionEvent) => this.#tell(e);
     for (const i of intents) {
       const q =
         i.intent === "question.create"
@@ -279,6 +307,7 @@ export class ControlClient {
   async #tick(): Promise<void> {
     const s = this.#o.port.state();
     if (s === undefined) return;
+    this.#sync(s);
     const now = this.#now();
     const at = iso(now);
     const cancels = new Set(Object.keys(s.cancels));
@@ -384,16 +413,21 @@ export class ControlClient {
         author,
       },
       {
-        // §10 step 1: the question it names, as it was asked (vectors: rejected{snapshot_changed}).
+        // §10: the first accepted answer wins, a later one is rejected{already_answered}; step 1:
+        // the question it names, as it was asked (vectors: rejected{snapshot_changed}).
         check: () =>
-          q === undefined ||
-          q.superseded !== undefined ||
-          q.resolved !== undefined ||
-          q.snapshotHash !== a.snapshotHash
-            ? { state: "rejected", code: "snapshot_changed" }
-            : h === undefined
-              ? { state: "rejected", code: "unsupported_op" }
-              : h.check?.(a, binding),
+          this.#exec.answerTo(a.qid) !== undefined ||
+          q?.resolved !== undefined ||
+          q?.superseded?.by === "answered"
+            ? { state: "rejected", code: "already_answered" }
+            : q === undefined ||
+                q.superseded !== undefined ||
+                q.resolved !== undefined ||
+                q.snapshotHash !== a.snapshotHash
+              ? { state: "rejected", code: "snapshot_changed" }
+              : h === undefined
+                ? { state: "rejected", code: "unsupported_op" }
+                : h.check?.(a, binding),
         plan: () => h?.plan?.(a, binding, aid) ?? [],
         now: at,
       },
@@ -411,15 +445,12 @@ export class ControlClient {
     if (s === undefined || q === undefined) return { state: "rejected", code: "snapshot_changed" };
     const now = this.#now();
     const a: ServiceControlAnswer = { qid, snapshotHash: q.snapshotHash, choice, at: iso(now) };
-    let row = this.#admitAnswer(s, randomUUID(), a, MENU_AUTHOR, iso(now));
-    const h = this.#answer;
-    if (row.state === "accepted" && h !== undefined) {
-      const effect = () => this.#exec.beforeEffect(row.id, false) === "go";
-      const out = await h.run({ row, entry: a, effect });
-      row =
-        "repeat" in out
-          ? this.#exec.advance(row.id, "executing", out.repeat)
-          : this.#exec.advance(row.id, out.state, out.code);
+    let row = this.#admitAnswer(s, generateObjectId({ now }), a, MENU_AUTHOR, iso(now));
+    // Run as any open row is (#run), so one that a crash cut short is run again from control_exec.
+    if (row.state === "accepted") {
+      this.#run(row, s);
+      await this.#running.get(row.id);
+      row = this.#exec.get(row.id) ?? row;
     }
     void this.tick();
     return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
@@ -428,7 +459,7 @@ export class ControlClient {
   #run(row: ExecRow, s: ServiceControlValidation): void {
     if (this.#running.has(row.id) || this.#stopping) return;
     if ((this.#retry.get(row.id)?.at ?? Number.NEGATIVE_INFINITY) > this.#now()) return;
-    const entry = row.kind === "request" ? s.requests[row.id] : s.answers[row.id];
+    const entry = row.kind === "request" ? s.requests[row.id] : this.#answerOf(row, s);
     const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#answer;
     if (entry === undefined || h === undefined) return;
     const effect = () =>
@@ -454,6 +485,24 @@ export class ControlClient {
         if (!this.#stopped) void this.tick();
       });
     this.#running.set(row.id, p);
+  }
+
+  /**
+   * The answer a row carries out: the one in `C`, or — a menu answer, never in `C` — the one
+   * control_exec recorded, against the question of this `C` it names.
+   */
+  #answerOf(row: ExecRow, s: ServiceControlValidation): ServiceControlAnswer | undefined {
+    const a = s.answers[row.id];
+    if (a !== undefined) return a;
+    const q = row.questionId === null ? undefined : s.questions[row.questionId];
+    return row.author !== MENU_AUTHOR || q === undefined || row.questionId === null
+      ? undefined
+      : {
+          qid: row.questionId,
+          snapshotHash: q.snapshotHash,
+          choice: row.choice ?? "",
+          at: row.receivedAt,
+        };
   }
 
   /** The row stays open (`executing`) and runs again after tickMs, doubling up to RETRY_MAX_MS. */
@@ -491,7 +540,10 @@ export class ControlClient {
     for (const [qid, q] of Object.entries(s.questions)) {
       if (q.resolved !== undefined || q.superseded !== undefined) continue;
       const row = this.#exec.answerTo(qid);
-      if (row?.state === "applied")
+      // Resolved once its acceptance ended consumed (or none was needed); a vanished or changed
+      // one is superseded (#ask), a pending one waits (A§7.1, T§R3-1a).
+      const ended = row?.state === "applied" ? this.#o.questions?.settled(row.id) : "pending";
+      if (row?.state === "applied" && (ended === undefined || ended === "consumed"))
         out.push({
           intent: "question.resolve",
           qid,
@@ -518,7 +570,7 @@ export class ControlClient {
       for (const d of board.of(b.id)) {
         live.add(`${ref}\u0000${d.anomalyId}`);
         if (asked.some(([, q]) => q.binding === ref && q.anomalyId === d.anomalyId)) continue;
-        const qid = randomUUID();
+        const qid = generateObjectId({ now: this.#now() });
         fresh.set(`${ref}\u0000${d.reason}`, qid);
         out.push({
           intent: "question.create",
@@ -539,11 +591,30 @@ export class ControlClient {
     }
     for (const [qid, q] of asked) {
       if (q.resolved !== undefined || q.superseded !== undefined) continue;
-      if (live.has(`${q.binding}\u0000${q.anomalyId}`) || this.#exec.answerTo(qid) !== undefined)
-        continue;
+      if (live.has(`${q.binding}\u0000${q.anomalyId}`)) continue;
+      // An answer accepted here ends it by its acceptance's outcome: consumed resolves it
+      // (#events); vanished is "Resolved by itself"; changed is asked again.
+      const row = this.#exec.answerTo(qid);
+      const ended = row?.state === "applied" ? board.settled(row.id) : undefined;
+      if (row !== undefined && ended !== "vanished" && ended !== "changed") continue;
+      const reason = reasonOfKind(q.kind) ?? "";
+      const again = asked.find(
+        ([id, o]) =>
+          id !== qid &&
+          o.binding === q.binding &&
+          o.resolved === undefined &&
+          o.superseded === undefined &&
+          live.has(`${o.binding}\u0000${o.anomalyId}`) &&
+          reasonOfKind(o.kind) === reason,
+      )?.[0];
       const by =
-        fresh.get(`${q.binding}\u0000${reasonOfKind(q.kind) ?? ""}`) ??
-        (board.answeredElsewhere(q.anomalyId) ? "answered" : "vanished");
+        ended === "vanished"
+          ? "vanished"
+          : (fresh.get(`${q.binding}\u0000${reason}`) ??
+            again ??
+            (ended === undefined && board.answeredElsewhere(q.anomalyId)
+              ? "answered"
+              : "vanished"));
       out.push({ intent: "question.supersede", qid, by });
     }
     return out;
