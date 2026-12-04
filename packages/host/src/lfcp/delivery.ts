@@ -169,6 +169,10 @@ function rejected(
     `SELECT id FROM conflicts WHERE intent_id = ? AND field = ? AND resolved_at IS NULL
        AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
   );
+  const retriedConflict = db.prepare(
+    `SELECT id FROM conflicts WHERE intent_id = ? AND field = ? AND resolution = 'try_again'
+       AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
+  );
   const conflicted: string[] = [];
   const recordedOnly: string[] = [];
   for (const field of fields) {
@@ -182,6 +186,13 @@ function rejected(
     }
     conflicted.push(field);
     const existing = openConflict.get(intent.id, field) as { id: string } | undefined;
+    const retried = retriedConflict.get(intent.id, field) as { id: string } | undefined;
+    if (existing === undefined && retried !== undefined) {
+      // Try again already resolved this generation's conflict: a later report of the same batch
+      // (another unit's ACK) adds evidence but must not hold the field again.
+      db.prepare("UPDATE conflicts SET kind = ? WHERE id = ?").run(kind, retried.id);
+      continue;
+    }
     if (existing !== undefined) {
       // Already reported: the classification follows the evidence; the base is the replica's.
       db.prepare("UPDATE conflicts SET kind = ? WHERE id = ?").run(kind, existing.id);
@@ -228,4 +239,53 @@ function rejected(
     },
   });
   return partial ? "partial" : "refused";
+}
+
+const RETRY_ELIGIBLE = `resolved_at IS NULL
+                 AND kind IN ('lfcp_rejected', 'lfcp_partial')
+                 AND intent_id IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM bases b
+                               WHERE b.binding_id = conflicts.binding_id
+                                 AND b.task_id = conflicts.task_id
+                                 AND b.field = conflicts.field
+                                 AND b.intent_id = conflicts.intent_id)`;
+
+/** Ids of the conflicts a Try again asked now covers (see `retryRejected`). */
+export function retryCandidates(db: BridgeDatabase, bindingId: string): string[] {
+  return (
+    db
+      .prepare(`SELECT id FROM conflicts WHERE binding_id = ? AND ${RETRY_ELIGIBLE} ORDER BY id`)
+      .all(bindingId) as { id: string }[]
+  ).map((r) => r.id);
+}
+
+/**
+ * An explicit Try again on a partly-synced binding (A§7.2: a new pass by generation rules).
+ * Resolves the open `lfcp_rejected` / `lfcp_partial` conflicts of the binding whose field is
+ * still of the generation that failed (`bases.intent_id` is the conflict's intent): the field
+ * is no longer held, so the next pass plans it again from the Reminders edit made since.
+ * Their LFCP base is already the replica's (set by `deliver`), so nothing is replanned unless
+ * Reminders changed the field after the rejected value. Other conflict kinds and conflicts of
+ * a field a newer intent has finalized since are left as they are.
+ * Returns the number of conflicts resolved.
+ */
+export function retryRejected(
+  db: BridgeDatabase,
+  bindingId: string,
+  now: () => number = Date.now,
+  only?: readonly string[],
+): number {
+  const resolve = db.prepare(
+    `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
+       WHERE binding_id = ? AND id = ? AND ${RETRY_ELIGIBLE}`,
+  );
+  return db
+    .transaction(() => {
+      const at = new Date(now()).toISOString();
+      let n = 0;
+      for (const id of only ?? retryCandidates(db, bindingId))
+        n += resolve.run(at, bindingId, id).changes;
+      return n;
+    })
+    .immediate();
 }
