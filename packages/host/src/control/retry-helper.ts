@@ -4,11 +4,13 @@
 // hours, needs-attention and support. A try lifts the hold and tells the run process at once,
 // which resumes the supervisor or forgets the list's stalls (run/machine.ts onHoldsLifted), then
 // passes again. On a partly-synced binding without such a hold,
-// [Try again] is a new pass of that binding (A§7.2: by delivery's generation rules).
+// [Try again] reopens its refused changes (retryRefused) and passes it again (A§7.2: by
+// delivery's generation rules).
 
 import { TryAgain, type TryAgainReason, type TryAgainResult } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
+import { retryRefused } from "../lfcp/delivery.js";
 import { partlySynced } from "../needs-attention.js";
 import type { OpHandler } from "./client.js";
 
@@ -51,7 +53,11 @@ export function retryHelperOp(o: {
       const reason = tryAgainReason(o.db, binding);
       const r = tryAgain(o.db, binding, o.now);
       if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason);
-      if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) o.pass?.(binding);
+      if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) {
+        // The refused changes are reconsidered by the generation rule (lfcp/delivery.ts).
+        retryRefused(o.db, binding, o.now);
+        o.pass?.(binding);
+      }
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };
       // Too soon, or support's now (the binding shows needs-attention).

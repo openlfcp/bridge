@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { receiptOf } from "@openlfcp/client";
 import { setTitle } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
@@ -15,12 +16,14 @@ import { type BridgeDatabase, openBridgeDatabase } from "../src/db/database.js";
 import { Holds } from "../src/db/holds.js";
 import { Journal } from "../src/db/journal.js";
 import { Runs, SAFE_MODE_AUTO_MS } from "../src/executor/safe-mode.js";
+import { deliver } from "../src/lfcp/delivery.js";
 import {
   attentionCodes,
   needsAttention,
   partlySynced,
   shownState,
 } from "../src/needs-attention.js";
+import { currentLfcp } from "../src/reconcile/handler.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 const T0 = Date.parse("2026-12-01T09:00:00.000Z");
@@ -535,5 +538,59 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     b = await bridge();
     new Holds(b.db).set("b", "helper_unavailable");
     expect(new TryAgain(b.db).attempt("b", "helper_unavailable")).toEqual({ kind: "tried" });
+  });
+
+  it("partly-synced [Try again] sends the refused change again (generation rule), other conflicts stay", async () => {
+    b = await bridge();
+    const task = await b.task("Original title");
+    await b.sync();
+    const reminder = b.reminders().find((r) => r.title === "Original title");
+    if (reminder === undefined) throw new Error("no reminder");
+    b.person.edit(reminder.ref, { title: "From Apple" });
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined) throw new Error("no intent");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    // The server refuses it: the replica holds the server's title again.
+    await b.edit(setTitle(b.now(task.id), "Original title"));
+    expect(
+      deliver(
+        b.db,
+        {
+          operationId: refused.operationId,
+          status: "rejected",
+          unitIds: receipt.unitIds,
+          acceptedUnitIds: [],
+          affectedNodeIds: [],
+          rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+        } as never,
+        { current: currentLfcp(() => b.host.replica(b.R)) },
+      ),
+    ).toBe("refused");
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // A conflict that still protects its field (an unknown outcome) is not the retry's.
+    b.db
+      .prepare(
+        `INSERT INTO conflicts (id, binding_id, task_id, field, kind, created_at)
+           VALUES ('keep', 'b', ?, 'due', 'unknown_outcome', ?)`,
+      )
+      .run(task.id, new Date().toISOString());
+    // Without a [Try again] the refused field stays held.
+    const before = await b.pass.dryRun("b");
+    if (before.kind !== "planned") throw new Error(before.kind);
+    expect(before.plan.decisions.find((d) => d.field === "title")?.decision).toBe("held");
+    let retried: ReturnType<typeof b.sync> | undefined;
+    const op = retryHelperOp({ db: b.db, pass: () => (retried = b.sync()) });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ state: "applied" });
+    const s = await retried;
+    expect(s?.plan.decisions.find((d) => d.field === "title")?.decision).not.toBe("held");
+    expect(s?.prepared.map((i) => [i.direction, i.fields])).toEqual([["to_lfcp", ["title"]]]);
+    expect(b.now(task.id).title).toBe("From Apple");
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
+      { id: "keep" },
+    ]);
   });
 });

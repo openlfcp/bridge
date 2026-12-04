@@ -229,3 +229,62 @@ function rejected(
   });
   return partial ? "partial" : "refused";
 }
+
+/**
+ * A person's [Try again] on a partly-synced binding (A§7.2): the next pass reconsiders the
+ * refused changes by the generation rule. A field this refused intent still finalized gets its
+ * `lfcp_rejected` / `lfcp_partial` conflict resolved and its Apple base set back to the LFCP
+ * one, so the planner sees the Apple change again (and a newer LFCP edit is a conflict there,
+ * as on any pass). A field finalized by a newer intent keeps its base and its conflict; other
+ * conflicts (unknown_outcome, …) are left alone. An intent with no conflict left is resolved
+ * `retried`: a new refusal is a new intent. Returns how many fields are retried.
+ */
+export function retryRefused(
+  db: BridgeDatabase,
+  binding: string,
+  now: () => number = Date.now,
+): number {
+  const iso = new Date(now()).toISOString();
+  return db
+    .transaction((): number => {
+      const intents = db
+        .prepare(
+          `SELECT id FROM intents WHERE binding_id = ? AND direction = 'to_lfcp' AND state = 'refused'
+             AND id NOT IN (SELECT intent_id FROM intent_resolutions)`,
+        )
+        .all(binding) as { id: string }[];
+      const conflicts = db.prepare(
+        `SELECT c.id, c.task_id, c.field FROM conflicts c
+           JOIN bases s ON s.binding_id = c.binding_id AND s.task_id = c.task_id
+             AND s.field = c.field AND s.intent_id = c.intent_id
+          WHERE c.intent_id = ? AND c.resolved_at IS NULL
+            AND c.kind IN ('lfcp_rejected', 'lfcp_partial')`,
+      );
+      const rebase = db.prepare(
+        `UPDATE bases SET apple_proj_json = lfcp_proj_json, updated_at = ?
+           WHERE binding_id = ? AND task_id = ? AND field = ?`,
+      );
+      const resolve = db.prepare(
+        "UPDATE conflicts SET resolved_at = ?, resolution = 'retried' WHERE id = ?",
+      );
+      const stillOpen = db.prepare(
+        "SELECT 1 FROM conflicts WHERE intent_id = ? AND resolved_at IS NULL",
+      );
+      const resolveIntent = db.prepare(
+        "INSERT OR IGNORE INTO intent_resolutions (intent_id, resolution, resolved_at) VALUES (?, 'retried', ?)",
+      );
+      let retried = 0;
+      for (const i of intents) {
+        const fields = conflicts.all(i.id) as { id: string; task_id: string; field: string }[];
+        if (fields.length === 0) continue;
+        for (const c of fields) {
+          rebase.run(iso, binding, c.task_id, c.field);
+          resolve.run(iso, c.id);
+          retried++;
+        }
+        if (stillOpen.get(i.id) === undefined) resolveIntent.run(i.id, iso);
+      }
+      return retried;
+    })
+    .immediate();
+}
