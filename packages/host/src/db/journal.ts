@@ -85,6 +85,8 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
     `Try again: ${p.reason === "helper_stall" ? "reading this list again" : "starting the Reminders helper again"}`,
   "attention.raised": (p) =>
     `Needs attention (${String(p.code ?? "")}): Try again failed ${String(p.failures ?? 3)} times within 24 hours. Export diagnostics and contact support`,
+  "attention.list_missing": () =>
+    "Needs attention (list_missing): this binding's list is gone from Reminders. Remove it from Reminders in Obsidian, then turn the section on again",
   "helper.unmatched": () =>
     "The Reminders helper said something that answers no request (logged for diagnosis)",
   "fault.armed": (p) =>

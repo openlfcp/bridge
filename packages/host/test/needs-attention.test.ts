@@ -320,10 +320,17 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     expect(needsAttention(b.db, "b")?.scope).toBe("binding");
   });
 
-  it("raised codes (list_missing) clear by support", async () => {
+  it("list_missing: a list gone from Reminders raises it and stops the binding's passes", async () => {
     b = await bridge();
-    new Attention(b.db).raise("b", "list_missing");
+    await b.task("Buy milk");
+    await b.sync();
+    b.person.deleteList(b.list.id as never);
+    expect(await b.pass.dryRun("b")).toMatchObject({ kind: "refused", reason: "list_missing" });
     expect(needsAttention(b.db, "b")).toEqual({ code: "list_missing", scope: "binding" });
+    expect(new Journal(b.db).list().map((e) => e.key)).toContain("attention.list_missing");
+    await b.task("Buy tea");
+    expect(await b.pass.dryRun("b")).toMatchObject({ kind: "refused", reason: "list_missing" });
+    // Support (Remove from Reminders) clears it.
     expect(new Attention(b.db).clear("b", "list_missing")).toBe(true);
     expect(needsAttention(b.db, "b")).toBeUndefined();
   });

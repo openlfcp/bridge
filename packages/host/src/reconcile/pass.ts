@@ -33,9 +33,11 @@ import {
 } from "@openlfcp/bridge-reminders/adapter";
 import { fromHex, type PrincipalId, resourceId } from "@openlfcp/core";
 import { sectionEnd } from "@openlfcp/shared-objects/sections";
+import { Attention } from "../db/attention.js";
 import { Authorizations } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
 import type { HoldReason } from "../db/holds.js";
+import { Journal } from "../db/journal.js";
 import { Limits } from "../executor/limits.js";
 import { importTaskFactory } from "./import-task.js";
 import { type LfcpReader, sectionView } from "./section-view.js";
@@ -66,7 +68,9 @@ export type DryRunRefusal =
   /** The filter needs me and the person's root is not known (not paired). */
   | "identity_unknown"
   | "transport"
-  | "snapshot_failed";
+  | "snapshot_failed"
+  /** Reminders says the binding's list is gone: needs-attention list_missing (A§7.3). */
+  | "list_missing";
 
 export type DryRunResult =
   | {
@@ -166,6 +170,9 @@ export class Pass {
     if (b.state !== "pending_dry_run" && b.state !== "active")
       return refused("binding_state", b.state);
     if (b.target_ref === null) return refused("no_list");
+    // A list confirmed gone stops the binding until support (Remove from Reminders, A§7.3).
+    const attention = new Attention(db, this.#now);
+    if (attention.raised(b.id).includes("list_missing")) return refused("list_missing");
     const filter: FilterMode = isFilterMode(b.filter_mode) ? b.filter_mode : "default";
     const me = await this.#o.me(b.installation_id);
     if (me === undefined && needsMe(filter)) return refused("identity_unknown", filter);
@@ -187,6 +194,14 @@ export class Pass {
     try {
       snapshot = await t.snapshot(b.target_ref as Parameters<RemindersTransport["snapshot"]>[0]);
     } catch (e) {
+      if (e instanceof TransportReadError && e.code === "list_not_found") {
+        if (attention.raise(b.id, "list_missing"))
+          new Journal(db, this.#now).append("error", "attention.list_missing", {
+            bindingId: b.id,
+            params: { list: b.target_ref },
+          });
+        return refused("list_missing");
+      }
       return refused("snapshot_failed", e instanceof TransportReadError ? e.code : String(e));
     }
 
