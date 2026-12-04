@@ -477,6 +477,22 @@ describe("review PR 12 r2", () => {
     expect(b.link((tasks[3] as { id: string }).id)?.state).toBe("out_of_filter");
   });
 
+  it("E-042 an incomplete read does not show the anomaly gone: the hold stays", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D"]) await b.task(t);
+    await b.sync();
+    for (const r of b.reminders()) b.person.delete(r.ref);
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    // The global find reads incomplete: the deletions are unknown, not gone.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, s) => ({ ...(await find(q, s)), complete: false });
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    expect(b.db.prepare("SELECT reason FROM binding_holds").all()).toEqual([
+      { reason: "guard_mass_unlink" },
+    ]);
+    expect(b.db.prepare("SELECT 1 FROM journal WHERE key = 'hold.vanished'").all()).toHaveLength(0);
+  });
+
   it("E-042 a hold whose anomaly went away is lifted: resolved by itself", async () => {
     b = await bridge({ filter: "mine" });
     const tasks = [];

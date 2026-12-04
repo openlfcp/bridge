@@ -170,14 +170,21 @@ export class LinkApplier {
       apple: [...appleGone].filter((id) => linkedNow.has(id)),
       lfcp: [...lfcpGone].filter((id) => linkedNow.has(id)),
     };
-    // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
     const extra: HoldReason[] = o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [];
     if (standing.length > 0) {
-      const gone = new Limits(db, undefined, this.#now).vanished(
-        bindingId,
-        { intents: plan.intents, unlinks, uncounted },
-        extra,
-      );
+      // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
+      // Only a complete read can show it gone (A§7.2): a reminder or a Task this pass could not
+      // see (an incomplete list or find, LFCP not live or not rebuilt, unreadable) is left out of
+      // the plan's sets, not gone — the hold and its question stay.
+      const complete =
+        plan.waiting.length === 0 && ![...located.values()].some((l) => l.kind === "unknown");
+      const gone = complete
+        ? new Limits(db, undefined, this.#now).vanished(
+            bindingId,
+            { intents: plan.intents, unlinks, uncounted },
+            extra,
+          )
+        : [];
       const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
       if (left.length > 0) return { kind: "held", holds: left };
     }
