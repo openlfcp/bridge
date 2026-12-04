@@ -463,6 +463,33 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     ).toEqual({ n: 1 });
   });
 
+  it("a repeated Try again keeps the scope it was admitted with: a later refusal stays open", async () => {
+    await rejectedTitle();
+    let ready = false;
+    const op = retryHelperOp(db, async () => (ready ? { kind: "ran" } : { kind: "skipped" }));
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    const row = { binding: "b", effectIds } as never;
+    expect(await op.run({ row, entry: {} as never, effect: () => true })).toEqual({
+      repeat: "helper_unavailable",
+    });
+    db.prepare(
+      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
+       SELECT 'LATE', binding_id, 'other-task', 'title', 'lfcp_rejected', 'LATE-INTENT', created_at
+         FROM conflicts LIMIT 1`,
+    ).run();
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       SELECT binding_id, 'other-task', 'title', '"B"', '"B"', 'LATE-INTENT', created_at FROM conflicts WHERE id = 'LATE'`,
+    ).run();
+    ready = true;
+    expect(await op.run({ row, entry: {} as never, effect: () => true })).toEqual({
+      state: "applied",
+    });
+    expect(db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
+      { id: "LATE" },
+    ]);
+  });
+
   it("a cancelled op changes nothing: effect() is asked before the release", async () => {
     await rejectedTitle();
     let ran = false;

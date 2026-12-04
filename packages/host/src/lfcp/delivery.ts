@@ -250,22 +250,26 @@ function rejected(
  * Reminders changed the field after the rejected value. Other conflict kinds and conflicts of
  * a field a newer intent has finalized since are left as they are.
  * Also records the intents it released in intent_resolutions (resolution `try_again`).
+ * With `scope`, only those conflict ids are resolved (the ones open when the request was admitted).
  * Returns the number of conflicts resolved.
  */
 export function retryRejected(
   db: BridgeDatabase,
   bindingId: string,
   now: () => number = Date.now,
+  scope?: readonly string[],
 ): number {
   return db
     .transaction(() => {
       const at = new Date(now()).toISOString();
+      const scopeJson = scope === undefined ? null : JSON.stringify(scope);
       const resolved = db
         .prepare(
           `UPDATE conflicts SET resolved_at = ?, resolution = 'try_again'
              WHERE binding_id = ? AND resolved_at IS NULL
                AND kind IN ('lfcp_rejected', 'lfcp_partial')
                AND intent_id IS NOT NULL
+               AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
                AND EXISTS (SELECT 1 FROM bases b
                              WHERE b.binding_id = conflicts.binding_id
                                AND b.task_id = conflicts.task_id
@@ -273,7 +277,9 @@ export function retryRejected(
                                AND b.intent_id = conflicts.intent_id)
              RETURNING intent_id`,
         )
-        .all(at, bindingId) as { intent_id: string }[];
+        .all(at, bindingId, scopeJson, scopeJson) as {
+        intent_id: string;
+      }[];
       // The refused intent whose held fields Try again released is answered (A§7.2: the
       // partly-synced item completes when the generation changes): record it, so the binding's
       // `refused` and N8's quiescence stop counting it. The intent keeps its state and evidence;
