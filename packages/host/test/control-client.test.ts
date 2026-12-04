@@ -17,6 +17,7 @@ import {
   ControlClient,
   type ControlPort,
   HEARTBEAT_MS,
+  Holds,
   type OpHandler,
   openBridgeDatabase,
 } from "../src/index.js";
@@ -542,6 +543,33 @@ describe("ControlClient", () => {
     expect(Object.keys(c.s.bindings)).toEqual([REF1]);
     expect(seen).toEqual(["b1"]);
     expect(c.s.events.r).toMatchObject({ state: "applied" });
+  });
+
+  it("needs-attention (A§7.2–7.3, E-043): its code and state published, both gone once it is resolved", async () => {
+    const c = fakeC();
+    const cc = client(c.port);
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
+    const puts = () => c.commits.flat().filter((i) => i.intent === "binding.put");
+    const before = puts().length;
+    new Holds(db).set("b1", "foreign_bridge");
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({
+      state: "needs-attention",
+      needsAttention: { code: "foreign_bridge" },
+    });
+    new Holds(db).lift("b1", "foreign_bridge");
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts().at(-1)).toMatchObject({ fields: { state: "active", needsAttention: null } });
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
+    // No null written for a field `C` does not hold.
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts()).toHaveLength(before + 2);
   });
 
   it("keeps the unknown fields of a binding's nested maps; no write when nothing known changed", async () => {

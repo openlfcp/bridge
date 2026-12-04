@@ -30,6 +30,7 @@ import {
   serviceControlCleanup,
 } from "@openlfcp/shared-objects/service-control";
 import type { BridgeDatabase } from "../db/database.js";
+import { needsAttention, shownState } from "../needs-attention.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { bindingStatus } from "./status.js";
 
@@ -127,7 +128,10 @@ const changedFields = (
   const out = Object.fromEntries(
     Object.entries(want)
       .map(([k, v]) => [k, keep(h[k], v)] as const)
-      .filter(([k, v]) => h[k] === undefined || canon(v) !== canon(h[k])),
+      // null deletes an optional field (needsAttention): written only while `C` holds one.
+      .filter(([k, v]) =>
+        v === null ? h[k] !== undefined : h[k] === undefined || canon(v) !== canon(h[k]),
+      ),
   );
   return Object.keys(out).length === 0 ? undefined : out;
 };
@@ -430,9 +434,11 @@ export class ControlClient {
       const st = bindingStatus(this.#o.db, b.id);
       if (ref === undefined || st === undefined) continue;
       const checked = Date.parse(st.lastCompleteCheckAt ?? "");
+      const attention = needsAttention(this.#o.db, b.id);
       const fields = changedFields(
         {
-          state: b.state,
+          // needs-attention and partly-synced over the stored state (A§6.1, §7.2–7.3).
+          state: shownState(this.#o.db, b.id, b.state),
           generation: st.generation,
           list: b.list ?? "",
           filter: b.filter,
@@ -440,6 +446,7 @@ export class ControlClient {
           pending: st.pending,
           refused: st.refused,
           unconfirmed: st.unconfirmed,
+          needsAttention: attention === undefined ? null : { code: attention.code },
         },
         s.bindings[ref],
       );
