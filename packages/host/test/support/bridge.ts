@@ -109,15 +109,18 @@ export async function bridge(o: BridgeOptions = {}) {
     commitGuarded: (c: Parameters<SectionHost["commitGuarded"]>[0]) => host.commitGuarded(c),
     receipt: (r: ResourceId, op: string) => receiptOf(m.storage, r, op),
   });
-  /** An executor on this bridge; `crash` throws at that boundary (the crash suite's hook). */
-  const executor = (crash?: CrashPoint) =>
+  /**
+   * An executor on this bridge; `crash` throws at that boundary (the crash suite's hook); `over`
+   * its Safe Mode gate.
+   */
+  const executor = (crash?: CrashPoint, over: { readonly safeMode?: () => boolean } = {}) =>
     new Executor({
       db,
       transport,
       lfcp: port,
       gates: {
         stopped: () => false,
-        safeMode: () => false,
+        safeMode: over.safeMode ?? (() => false),
         ownershipChecked: () => true,
         accessCheckedNow: () => true,
         offlineCommitAllowed: () => true,
