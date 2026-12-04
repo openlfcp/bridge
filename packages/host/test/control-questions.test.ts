@@ -1,7 +1,7 @@
 // L2, E-042: the questions of the holds in `C` (A§7.2) and their answers — from `C` and from the
 // menu (IPC) — through one control_exec path (A§3.4); "Resolved by itself" (superseded `vanished`).
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PrincipalId } from "@openlfcp/core";
@@ -11,10 +11,12 @@ import type {
   ServiceControlValidation,
 } from "@openlfcp/shared-objects/service-control";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AppHost } from "../src/app/serve.js";
 import { snapshot } from "../src/db/acceptances.js";
 import {
   type BridgeDatabase,
   ControlClient,
+  type ControlClientOptions,
   ControlExec,
   type ControlPort,
   Holds,
@@ -100,13 +102,14 @@ const asked = (c: ReturnType<typeof fakeC>) => {
   if (entry === undefined) throw new Error("no question");
   return { qid: entry[0], q: entry[1] as { snapshotHash: string } & Record<string, unknown> };
 };
-const setup = async () => {
+const setup = async (onQuestion?: ControlClientOptions["onQuestion"]) => {
   const c = fakeC();
   const cc = new ControlClient({
     db,
     installation: "i1",
     port: c.port,
     questions: new Questions(db),
+    ...(onQuestion === undefined ? {} : { onQuestion }),
     service: () => ({ instance: "x" }),
     status: () => ({ state: "running" }),
   });
@@ -227,5 +230,61 @@ describe("E-042: questions in C, answers through control_exec", () => {
     const next = asked(c).qid;
     expect(next).not.toBe(qid);
     expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
+  });
+
+  it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
+    const events: Record<string, unknown>[] = [];
+    let tell: ((e: unknown) => void) | undefined;
+    const { c, cc, qid } = await setup((e) => tell?.(e));
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const host = new AppHost({
+      home,
+      version: "0.6.0-test",
+      pid: 1,
+      exit: () => {},
+      start: async () => ({
+        stop: async () => {},
+        answer: (q, choice) => cc.answer(q, choice),
+        onQuestion: (l) => {
+          tell = l as (e: unknown) => void;
+          return () => {};
+        },
+      }),
+      sections: () => [],
+      write: (l) => events.push(JSON.parse(l)),
+      log: () => {},
+    });
+    await host.begin();
+    const send = async (cmd: Record<string, unknown>) => {
+      host.input(`${JSON.stringify({ v: 1, ...cmd })}\n`);
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    };
+    await send({ id: "1", cmd: "answer", questionId: qid, choice: "accept" });
+    await send({ id: "2", cmd: "answer", questionId: qid, choice: "accept" });
+    await settle(cc);
+    expect(events.filter((e) => e.type === "reply")).toEqual([
+      { v: 1, type: "reply", id: "1", ok: true, result: { state: "applied" } },
+      {
+        v: 1,
+        type: "reply",
+        id: "2",
+        ok: false,
+        error: { code: "failed", detail: "snapshot_changed" },
+      },
+    ]);
+    expect(new ControlExec(db).answerTo(qid)).toMatchObject({ author: MENU_AUTHOR });
+    expect(c.s.questions[qid]?.resolved).toMatchObject({ choice: "accept" });
+    // The shell hears the question gone.
+    expect(events.filter((e) => e.type === "question")).toEqual([
+      {
+        v: 1,
+        type: "question",
+        questionId: qid,
+        bindingId: "b1",
+        kind: "unlink-deleted",
+        resolved: true,
+      },
+    ]);
   });
 });

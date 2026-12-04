@@ -11,7 +11,9 @@
 // |                  | quit and logout continue at the next start (A§6.3)                      |
 // | openURL{url}     | accepted; the handoff itself is E-031. The URL is never logged          |
 // | export{path}     | the diagnostics zip (src/diag/export.ts) at path: absolute, .zip         |
-// | answer, remove   | not_implemented until E-042, E-034                                      |
+// | answer{questionId,choice} | the run process's answer (E-042): the same control_exec      |
+// |                  | admission as an answer in `C`; ok with its state, or failed{code}       |
+// | remove           | not_implemented until E-034                                             |
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -270,6 +272,7 @@ export class AppHost {
           return;
         }
         this.#process = p;
+        p.onQuestion?.((q) => this.#emit({ type: "question", ...q }));
         this.#o.log("app: run process started");
         this.#settle();
       } catch (e) {
@@ -366,7 +369,22 @@ export class AppHost {
         // Taken before the queue (the constructor); a late one is only acknowledged.
         this.#ok(id);
         return;
-      case "answer":
+      case "answer": {
+        const p = this.#process;
+        if (p?.answer === undefined) {
+          this.#fail(id, "not_implemented", c.cmd);
+          return;
+        }
+        // Not behind the queue's wait: the admission is synchronous in the run process.
+        p.answer(c.questionId, c.choice).then(
+          (r) =>
+            r.state === "rejected" || r.state === "stale" || r.state === "failed"
+              ? this.#fail(id, "failed", r.code ?? r.state)
+              : this.#ok(id, { state: r.state }),
+          (e) => this.#fail(id, "failed", failure(e)),
+        );
+        return;
+      }
       case "remove":
         this.#fail(id, "not_implemented", c.cmd);
         return;

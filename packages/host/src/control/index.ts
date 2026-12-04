@@ -8,6 +8,7 @@ export {
   MENU_AUTHOR,
   type OpHandler,
   type OpOutcome,
+  type QuestionEvent,
 } from "./client.js";
 export {
   canAdvance,

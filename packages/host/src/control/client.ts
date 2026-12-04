@@ -98,6 +98,16 @@ export interface ControlClientOptions {
   readonly now?: () => number;
   readonly tickMs?: number;
   readonly onError?: (e: unknown) => void;
+  /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
+  readonly onQuestion?: (e: QuestionEvent) => void;
+}
+
+export interface QuestionEvent {
+  readonly questionId: string;
+  /** The binding's local id. */
+  readonly bindingId: string;
+  readonly kind: string;
+  readonly resolved: boolean;
 }
 
 const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
@@ -211,6 +221,32 @@ export class ControlClient {
     this.#stopped = true;
   }
 
+  /** Whether `qid` is a question of this `C`. */
+  asked(qid: string): boolean {
+    return this.#o.port.state()?.questions[qid] !== undefined;
+  }
+
+  /** The questions written in this unit, to `onQuestion`. */
+  #told(s: ServiceControlValidation, intents: readonly ServiceControlIntent[]): void {
+    const tell = this.#o.onQuestion;
+    if (tell === undefined) return;
+    for (const i of intents) {
+      const q =
+        i.intent === "question.create"
+          ? (i.question as { binding: string; kind: string })
+          : i.intent === "question.resolve" || i.intent === "question.supersede"
+            ? s.questions[i.qid]
+            : undefined;
+      if (q === undefined || !("qid" in i)) continue;
+      tell({
+        questionId: i.qid,
+        bindingId: this.#local(q.binding) ?? q.binding,
+        kind: q.kind,
+        resolved: i.intent !== "question.create",
+      });
+    }
+  }
+
   /** One tick, after the one in flight. */
   tick(): Promise<void> {
     this.#queue = this.#queue
@@ -256,7 +292,10 @@ export class ControlClient {
     for (const row of this.#exec.open()) this.#run(row, s);
     const events = [...this.#events(s, at), ...this.#ask(s, at)];
     const intents = [...events, ...this.#publish(s, now, at, events.length > 0)];
-    if (intents.length > 0) await this.#commit(intents);
+    if (intents.length > 0) {
+      await this.#commit(intents);
+      this.#told(s, intents);
+    }
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
       this.#cleanedAt = now;
       const supersededAt = (qid: string) => this.#supersededAt(qid);

@@ -481,7 +481,7 @@ describe("AppHost", () => {
     expect(h.logs.join("\n")).not.toContain("someone");
   });
 
-  it("answer, export (without an exporter) and remove are not implemented yet", async () => {
+  it("answer (a run process that does not answer), export (no exporter), remove: not implemented", async () => {
     const h = harness();
     await h.host.begin();
     await h.send({ id: "a", cmd: "answer", questionId: "q", choice: "later" });
