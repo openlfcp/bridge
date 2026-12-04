@@ -436,6 +436,25 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     expect(titles()).not.toContain("Buy cheese");
   });
 
+  it("ambiguous_match stops the duplicated item only: another Task of the binding still syncs", async () => {
+    b = await bridge();
+    const gift = await b.task("Gift");
+    const tea = await b.task("Buy tea");
+    await b.sync();
+    const r = b.reminders(b.list.id).find((x) => x.title === "Gift");
+    if (r === undefined) throw new Error("no reminder Gift");
+    b.person.create(b.list.id, "Gift (copy)", { url: r.linkUrl as string });
+    await b.sync();
+    expect(b.link(gift.id)).toMatchObject({ state: "quarantine", state_reason: "ambiguous_match" });
+    expect(needsAttention(b.db, "b")).toEqual({ code: "ambiguous_match", scope: "items" });
+    await b.edit(setTitle(b.now(gift.id), "Gift for Ann"));
+    await b.edit(setTitle(b.now(tea.id), "Buy coffee"));
+    const s = await b.sync();
+    expect(s.prepared.map((i) => [i.taskId, i.fields])).toEqual([[tea.id, ["title"]]]);
+    expect(titles()).toEqual(["Buy coffee", "Gift", "Gift (copy)"]);
+    expect(b.link(tea.id)?.state).toBe("linked");
+  });
+
   it("a bootstrap step with an unknown outcome stops the binding", async () => {
     b = await bridge();
     await b.task("Buy milk");
