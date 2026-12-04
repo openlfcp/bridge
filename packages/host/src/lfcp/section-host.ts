@@ -29,6 +29,7 @@ import {
   platformWebSocket,
   type Receipt,
   type ReconnectPolicy,
+  type ServiceControlPort,
   type SnapshotBinding,
   SyncClient,
   type SyncEvent,
@@ -395,12 +396,13 @@ export class SectionHost {
    * Opens the service resource `C` (A§3.3–3.5) whose chain and keys are stored, as its service
    * device: the port the ControlClient reads and writes it through. No checkpoint and no Snapshot
    * of `C` (E-014): the replica is rebuilt from the units at each start; the state is read only
-   * while `C` is LIVE.
+   * while `C` is LIVE. `serviceControl`: the same C as the SDK's approval flow takes it (A3 of
+   * A§4.4, when the signer is the root).
    */
   async openControl(
     resource: ResourceId,
     signerClass: ServiceControlSignerClass = "service-device",
-  ): Promise<ControlPort> {
+  ): Promise<ControlPort & { readonly serviceControl: ServiceControlPort }> {
     if (this.#stopped) throw new Error("the section host is stopped");
     const { storage, secrets } = this.#o;
     const first = (await storage.control.records(resource))[0];
@@ -451,6 +453,7 @@ export class SectionHost {
           .find((c) => c.writerClass === "root" || c.writerClass === "personal")?.signer,
       commit: (intents, operationId) => port.commit(intents, operationId),
       onChanged: (l) => profile.onChanged(() => l()),
+      serviceControl: port,
     };
   }
 
