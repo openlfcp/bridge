@@ -18,6 +18,7 @@ import { createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type BridgeDatabase,
+  bindingStatus,
   bridgeHandler,
   currentLfcp,
   deliver,
@@ -398,6 +399,32 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect((again.prepared[0] as Intent).id).not.toBe(i1.id);
     expect(again.outcomes).toEqual([{ kind: "finalized" }]);
     expect(lfcpNow(task.id).title).toBe("C");
+  });
+
+  it("Try again clears the refused intent from the binding status; an unrelated refusal still counts", async () => {
+    const { task, i1 } = await rejectedTitle();
+    db.prepare(
+      `INSERT INTO intents (id, binding_id, task_id, installation_id, direction, kind, fields_json,
+         basis_json, payload_json, operation_id, state, state_reason, created_at)
+       SELECT 'OTHER', binding_id, 'other-task', installation_id, direction, kind, '[]', '{}', '{}',
+              'brg1:OTHER', 'refused', 'lfcp_rejected', created_at FROM intents WHERE id = ?`,
+    ).run(i1.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(2);
+    person().edit(reminderRef(), { title: "C" });
+    const op = retryHelperOp(db, async () => {
+      await sync();
+    });
+    await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
+      { intent_id: i1.id, resolution: "try_again" },
+    ]);
+    // The evidence stays; the replacement is delivered.
+    expect(
+      db.prepare("SELECT state, state_reason, batch_status FROM intents WHERE id = ?").get(i1.id),
+    ).toEqual({ state: "refused", state_reason: "lfcp_rejected", batch_status: "rejected" });
+    expect(lfcpNow(task.id).title).toBe("C");
+    expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
   });
 
   it("a late report of the same rejected batch does not hold the retried field again", async () => {
