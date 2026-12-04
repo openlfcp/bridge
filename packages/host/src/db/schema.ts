@@ -521,8 +521,9 @@ const V10: Migration = {
 
 // Version 11 (A§7.2–7.3, E-043): the needs-attention codes the bridge raises itself (the others
 // follow from holds, quarantine, bootstrap_ops and Safe Mode), with what each stops; and the
-// [Try again] tries of helper_unavailable / helper_stall, a failed one marked when the hold came
-// back. Down drops both: an older bridge shows the holds only.
+// [Try again] tries of helper_unavailable / helper_stall (binding_id '*' for helper_unavailable,
+// one helper for all), a failed one marked when the hold came back, a recovered one when the
+// helper answered. Down drops both: an older bridge shows the holds only.
 const V11: Migration = {
   version: 11,
   name: "needs_attention and try_again",
@@ -539,6 +540,7 @@ const V11: Migration = {
       reason TEXT NOT NULL CHECK (reason IN ('helper_unavailable','helper_stall')),
       at TEXT NOT NULL,
       failed_at TEXT,
+      recovered_at TEXT,
       PRIMARY KEY (binding_id, reason, at)
     ) STRICT, WITHOUT ROWID`,
   ],

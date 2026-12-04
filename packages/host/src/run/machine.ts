@@ -44,6 +44,7 @@ import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
 import { ControlClient } from "../control/client.js";
 import { retryHelperOp } from "../control/retry-helper.js";
+import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
@@ -150,13 +151,16 @@ export function eventKitTransportFor(
  * The helper came back — the supervisor restarted it, or a person's resume gave it a fresh
  * budget (review PR 9b #33): the transport is opened on the new helper (scope and write mode as
  * they were), then `after` (a full pass: ownership, the open intents settled, the effects). One
- * at a time; a failure is journaled and does not block the next one.
+ * at a time; a failure is journaled and does not block the next one. A resume whose helper does
+ * not start goes to `resumeFailed` (the hold back, the try failed); one that starts to `resumed`.
  */
 export function helperReconnector(o: {
   readonly supervisor: { resume(): Promise<void> };
   readonly reopen: () => Promise<unknown>;
   readonly after?: () => Promise<unknown>;
   readonly journal?: Journal;
+  readonly resumed?: () => void;
+  readonly resumeFailed?: (e: unknown) => void;
 }): { restarted(): Promise<void>; resume(): Promise<void> } {
   let chain: Promise<void> = Promise.resolve();
   const step = (work: () => Promise<void>) => {
@@ -175,7 +179,13 @@ export function helperReconnector(o: {
     restarted: () => step(reconnect),
     resume: () =>
       step(async () => {
-        await o.supervisor.resume();
+        try {
+          await o.supervisor.resume();
+        } catch (e) {
+          o.resumeFailed?.(e);
+          throw e;
+        }
+        o.resumed?.();
         await reconnect();
       }),
   };
@@ -353,15 +363,17 @@ export async function machineProcess(o: {
     onRestart: () => {
       void reconnector.restarted();
     },
-    onUnavailable: (reason) => {
-      const bound = db
-        .prepare("SELECT id FROM bindings WHERE state IN ('pending_dry_run','active')")
-        .all() as { id: string }[];
-      for (const b of bound)
-        if (holds.set(b.id, "helper_unavailable", { reason }))
-          journal.append("error", "helper.unavailable", { bindingId: b.id, params: { reason } });
-    },
+    onUnavailable: (reason) => holdUnavailable(reason),
   });
+  /** The helper does not answer: every binding held (a [Try again] before it failed, A§7.2). */
+  const holdUnavailable = (reason: string) => {
+    const bound = db
+      .prepare("SELECT id FROM bindings WHERE state IN ('pending_dry_run','active')")
+      .all() as { id: string }[];
+    for (const b of bound)
+      if (holds.set(b.id, "helper_unavailable", { reason }))
+        journal.append("error", "helper.unavailable", { bindingId: b.id, params: { reason } });
+  };
   let opened: Awaited<ReturnType<typeof installationPorts>> | undefined;
   let process: BridgeProcess | undefined;
   const reconnector = helperReconnector({
@@ -372,6 +384,9 @@ export async function machineProcess(o: {
     },
     after: async () => process?.passAll(),
     journal,
+    // [Try again] (A§7.2): the helper answers — the try did not fail; it did not start — it did.
+    resumed: () => new TryAgain(db).recovered("", "helper_unavailable"),
+    resumeFailed: (e) => holdUnavailable(`the helper did not start again: ${errorCode(e)}`),
   });
   let stopRefresh: (() => void) | undefined;
   const controls: ControlClient[] = [];

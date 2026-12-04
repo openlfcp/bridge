@@ -8,9 +8,11 @@
 // three failed tries, list_missing).
 //
 // [Try again] of helper_unavailable / helper_stall (A§7.2): once per 15 minutes per binding and
-// reason; a try that the hold comes back after is a failure, and the third failure within 24 hours
-// raises needs-attention with the reason as its code. Then no try is taken until support resolves
-// it (`resume --accept <reason> --binding <b>`), which also forgets the tries.
+// reason — helper_unavailable once per 15 minutes for the bridge, its helper being one for every
+// binding (its tries are kept under SHARED). A try the hold comes back after, before the helper
+// answered (`recovered`), is a failure; the third failure within 24 hours raises needs-attention
+// with the reason as its code. Then no try is taken until support resolves it
+// (`resume --accept <reason> --binding <b>`), which also forgets the tries.
 
 import type { BridgeDatabase } from "./database.js";
 import { Journal } from "./journal.js";
@@ -49,6 +51,11 @@ export const TRY_AGAIN_WINDOW_MS = 24 * 60 * 60_000;
 export const TRY_AGAIN_FAILURES = 3;
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The tries of helper_unavailable: one helper, one count for every binding. */
+const SHARED = "*";
+const keyOf = (binding: string, reason: TryAgainReason) =>
+  reason === "helper_unavailable" ? SHARED : binding;
 
 /** The codes the bridge raised itself (the table `needs_attention`). */
 export class Attention {
@@ -119,12 +126,15 @@ export class TryAgain {
           .get(binding, reason);
         if (held === undefined) return { kind: "not_held" };
         const now = this.now();
-        const last = this.#last(binding, reason);
+        const key = keyOf(binding, reason);
+        if (this.#failures(key, reason, now) >= TRY_AGAIN_FAILURES)
+          return { kind: "needs_attention" };
+        const last = this.#last(key, reason);
         if (last !== undefined && now - Date.parse(last.at) < TRY_AGAIN_EVERY_MS)
           return { kind: "too_soon", at: iso(Date.parse(last.at) + TRY_AGAIN_EVERY_MS) };
         this.db
           .prepare("INSERT INTO try_again (binding_id, reason, at) VALUES (?, ?, ?)")
-          .run(binding, reason, iso(now));
+          .run(key, reason, iso(now));
         if (reason === "helper_unavailable")
           this.db
             .prepare(
@@ -146,21 +156,20 @@ export class TryAgain {
   }
 
   /**
-   * The hold `reason` was set again on `binding` (Holds.set): the try before it failed. The third
-   * failure within 24 hours raises needs-attention; true then.
+   * The hold `reason` was set again on `binding` (Holds.set): the try before it, unless the helper
+   * answered since, failed. With three failures within 24 hours needs-attention is raised on
+   * `binding`; true then.
    */
   failed(binding: string, reason: TryAgainReason): boolean {
     const now = this.now();
-    const last = this.#last(binding, reason);
-    if (last === undefined || last.failed_at !== null) return false;
+    const key = keyOf(binding, reason);
     this.db
-      .prepare("UPDATE try_again SET failed_at = ? WHERE binding_id = ? AND reason = ? AND at = ?")
-      .run(iso(now), binding, reason, last.at);
-    const { n } = this.db
       .prepare(
-        "SELECT count(*) AS n FROM try_again WHERE binding_id = ? AND reason = ? AND failed_at > ?",
+        `UPDATE try_again SET failed_at = ? WHERE binding_id = ? AND reason = ?
+           AND failed_at IS NULL AND recovered_at IS NULL`,
       )
-      .get(binding, reason, iso(now - TRY_AGAIN_WINDOW_MS)) as { n: number };
+      .run(iso(now), key, reason);
+    const n = this.#failures(key, reason, now);
     if (n < TRY_AGAIN_FAILURES) return false;
     if (new Attention(this.db, this.now).raise(binding, reason))
       new Journal(this.db, this.now).append("error", "attention.raised", {
@@ -170,22 +179,42 @@ export class TryAgain {
     return true;
   }
 
+  /**
+   * The helper answered after a try (helper_unavailable: it started again; helper_stall: the list
+   * was read): that try did not fail, whatever comes later.
+   */
+  recovered(binding: string, reason: TryAgainReason): void {
+    this.db
+      .prepare(
+        `UPDATE try_again SET recovered_at = ? WHERE binding_id = ? AND reason = ?
+           AND failed_at IS NULL AND recovered_at IS NULL`,
+      )
+      .run(iso(this.now()), keyOf(binding, reason), reason);
+  }
+
   /** Support resolved `reason` on `binding`: needs-attention cleared, the tries forgotten. */
   reset(binding: string, reason: TryAgainReason): void {
     new Attention(this.db, this.now).clear(binding, reason);
     this.db
       .prepare("DELETE FROM try_again WHERE binding_id = ? AND reason = ?")
-      .run(binding, reason);
+      .run(keyOf(binding, reason), reason);
   }
 
-  #last(
-    binding: string,
-    reason: TryAgainReason,
-  ): { readonly at: string; readonly failed_at: string | null } | undefined {
+  #failures(key: string, reason: TryAgainReason, now: number): number {
+    return (
+      this.db
+        .prepare(
+          "SELECT count(*) AS n FROM try_again WHERE binding_id = ? AND reason = ? AND failed_at > ?",
+        )
+        .get(key, reason, iso(now - TRY_AGAIN_WINDOW_MS)) as { n: number }
+    ).n;
+  }
+
+  #last(key: string, reason: TryAgainReason): { readonly at: string } | undefined {
     return this.db
       .prepare(
-        "SELECT at, failed_at FROM try_again WHERE binding_id = ? AND reason = ? ORDER BY at DESC LIMIT 1",
+        "SELECT at FROM try_again WHERE binding_id = ? AND reason = ? ORDER BY at DESC LIMIT 1",
       )
-      .get(binding, reason) as { at: string; failed_at: string | null } | undefined;
+      .get(key, reason) as { at: string } | undefined;
   }
 }

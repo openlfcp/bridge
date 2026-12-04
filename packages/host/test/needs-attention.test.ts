@@ -105,23 +105,87 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(new Attention(db).raised("b")).toEqual([]);
   });
 
-  it("helper_unavailable: a try lifts every binding's hold, the count is the binding's", () => {
+  it("helper_unavailable: one helper — a try from any binding lifts every hold and counts once for all", () => {
     holds().set("b", "helper_unavailable");
     holds().set("c", "helper_unavailable");
     expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
     expect(holds().has("b", "helper_unavailable")).toBe(false);
     expect(holds().has("c", "helper_unavailable")).toBe(false);
-    expect(db.prepare("SELECT binding_id FROM try_again").all()).toEqual([{ binding_id: "b" }]);
+    // The helper fails again: another binding cannot restart it within the 15 minutes.
+    holds().set("b", "helper_unavailable");
+    holds().set("c", "helper_unavailable");
+    t += MIN;
+    expect(tryAgain(db, "c", now)).toEqual({
+      kind: "too_soon",
+      at: new Date(T0 + TRY_AGAIN_EVERY_MS).toISOString(),
+    });
+    // Three failures, taken from either binding: both need attention, neither tries again.
+    for (const from of ["c", "b"]) {
+      t += TRY_AGAIN_EVERY_MS;
+      expect(tryAgain(db, from, now)).toEqual({ kind: "tried" });
+      holds().set("b", "helper_unavailable");
+      holds().set("c", "helper_unavailable");
+    }
+    expect(new Attention(db).raised("b")).toEqual(["helper_unavailable"]);
+    expect(new Attention(db).raised("c")).toEqual(["helper_unavailable"]);
+    t += TRY_AGAIN_EVERY_MS;
+    expect(tryAgain(db, "c", now)).toEqual({ kind: "needs_attention" });
     // helper_unavailable goes before helper_stall.
+    holds().accept("b", "helper_unavailable");
     holds().set("b", "helper_stall");
     holds().set("b", "helper_unavailable");
-    t += TRY_AGAIN_EVERY_MS;
     tryAgain(db, "b", now);
     expect(
       holds()
         .of("b")
         .map((h) => h.reason),
     ).toEqual(["helper_stall"]);
+  });
+
+  it("a try the helper answered after is no failure, whatever comes later", () => {
+    for (let k = 0; k < 3; k++) {
+      holds().set("b", "helper_stall");
+      expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+      new TryAgain(db, now).recovered("b", "helper_stall"); // the list was read
+      t += 20 * MIN;
+    }
+    holds().set("b", "helper_stall"); // an outage of its own, hours later
+    expect(new Attention(db).raised("b")).toEqual([]);
+    expect(
+      db.prepare("SELECT count(*) AS n FROM try_again WHERE failed_at IS NOT NULL").get(),
+    ).toEqual({ n: 0 });
+  });
+
+  it("a Try again whose helper does not start: the hold is back and the try counted, the next one retries", async () => {
+    const { helperReconnector } = await import("../src/run/machine.js");
+    holds().set("b", "helper_unavailable");
+    const hold = () => holds().set("b", "helper_unavailable");
+    let starts = 0;
+    const r = helperReconnector({
+      supervisor: {
+        resume: async () => {
+          starts++;
+          throw new Error("launch failed");
+        },
+      },
+      reopen: async () => {},
+      resumed: () => new TryAgain(db, now).recovered("b", "helper_unavailable"),
+      resumeFailed: hold,
+    });
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    await r.resume();
+    expect(holds().has("b", "helper_unavailable")).toBe(true);
+    expect(
+      db.prepare("SELECT count(*) AS n FROM try_again WHERE failed_at IS NOT NULL").get(),
+    ).toEqual({ n: 1 });
+    t += TRY_AGAIN_EVERY_MS;
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    await r.resume();
+    expect(starts).toBe(2);
+    t += TRY_AGAIN_EVERY_MS;
+    tryAgain(db, "b", now);
+    await r.resume();
+    expect(new Attention(db).raised("b")).toEqual(["helper_unavailable"]);
   });
 
   it("the op retry-helper: applied when tried or nothing held, rejected too soon", async () => {

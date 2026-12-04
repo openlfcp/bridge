@@ -19,6 +19,7 @@ import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import type { BatchStatus, Receipt } from "@openlfcp/client";
 import { fromHex, type PrincipalId, type ResourceId, resourceId, toHex } from "@openlfcp/core";
 import type { ControlPort } from "../control/client.js";
+import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
@@ -441,6 +442,8 @@ export class BridgeProcess {
     });
     const r = await pass.plan(b.id, apply ? "apply" : "dry");
     if (r.kind !== "planned") return { kind: "refused", runId: r.runId, reason: r.reason };
+    // The list was read without a stall: a [Try again] of helper_stall before it did not fail.
+    new TryAgain(this.#o.db, this.#now).recovered(b.id, "helper_stall");
     if (!apply)
       return {
         kind: "dry",
