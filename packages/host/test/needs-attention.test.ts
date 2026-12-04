@@ -218,22 +218,46 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(await run(true)).toEqual({ state: "rejected", code: "not_permitted" });
   });
 
-  it("partly-synced: a refused change to LFCP, or one without evidence, until resolved", () => {
-    const intent = (id: string, state: string, batch: string | null) =>
+  it("partly-synced: a change to LFCP refused, blocked or without evidence while it owns a field; [Try again] passes", async () => {
+    const intent = (id: string, state: string, batch: string | null, task = "t") =>
       db
         .prepare(
           `INSERT INTO intents (id, binding_id, task_id, direction, kind, fields_json, basis_json, state,
              installation_id, payload_json, operation_id, batch_status, created_at)
-           VALUES (?, 'b', 't', 'to_lfcp', 'update_task', '[]', '{}', ?, 'i', '{}', ?, ?, ?)`,
+           VALUES (?, 'b', ?, 'to_lfcp', 'update_task', '["title"]', '{}', ?, 'i', '{}', ?, ?, ?)`,
         )
-        .run(id, state, `op-${id}`, batch, new Date(t).toISOString());
+        .run(id, task, state, `op-${id}`, batch, new Date(t).toISOString());
+    /** The field's base, last finalized by `id`. */
+    const base = (id: string, task = "t") =>
+      db
+        .prepare(
+          `INSERT INTO bases (binding_id, task_id, field, intent_id, updated_at) VALUES ('b', ?, 'title', ?, ?)
+             ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = excluded.intent_id`,
+        )
+        .run(task, id, new Date(t).toISOString());
     intent("1", "finalized", "accepted");
+    base("1");
     expect(partlySynced(db, "b")).toBe(0);
     expect(shownState(db, "b", "active")).toBe("active");
-    intent("2", "refused", null);
-    intent("3", "finalized", "evidence-unavailable");
-    expect(partlySynced(db, "b")).toBe(2);
+    intent("2", "refused", "rejected");
+    base("2");
+    intent("3", "finalized", "evidence-unavailable", "u");
+    base("3", "u");
+    intent("4", "finalized", "blocked", "v");
+    base("4", "v");
+    expect(partlySynced(db, "b")).toBe(3);
     expect(shownState(db, "b", "active")).toBe("partly-synced");
+    // A newer change finalized the refused one's field: the refusal is only recorded.
+    intent("5", "finalized", "accepted");
+    base("5");
+    expect(partlySynced(db, "b")).toBe(2);
+    // [Try again] on it: a new pass of the binding.
+    const passes: string[] = [];
+    const op = retryHelperOp({ db, now, pass: (x) => passes.push(x) });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ state: "applied" });
+    expect(passes).toEqual(["b"]);
     // needs-attention wins over partly-synced.
     new Attention(db).raise("b", "list_missing");
     expect(shownState(db, "b", "active")).toBe("needs-attention");

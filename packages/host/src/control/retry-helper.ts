@@ -3,11 +3,13 @@
 // limits are TryAgain's (db/attention.ts): once per 15 minutes; after three failures within 24
 // hours, needs-attention and support. A try lifts the hold; the run process sees the lift at its
 // next look at the control state and resumes the supervisor or forgets the list's stalls
-// (run/machine.ts onHoldsLifted), then passes again.
+// (run/machine.ts onHoldsLifted), then passes again. On a partly-synced binding without such a hold,
+// [Try again] is a new pass of that binding (A§7.2: by delivery's generation rules).
 
 import { TryAgain, type TryAgainReason, type TryAgainResult } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
+import { partlySynced } from "../needs-attention.js";
 import type { OpHandler } from "./client.js";
 
 /** The reason a [Try again] on `binding` is for: helper_unavailable first (it is the wider one). */
@@ -32,13 +34,17 @@ export function tryAgain(
 export function retryHelperOp(o: {
   readonly db: BridgeDatabase;
   readonly now?: () => number;
+  /** A new pass of the binding (partly-synced's [Try again]). */
+  readonly pass?: (binding: string) => void;
 }): OpHandler {
   return {
     check: (_entry, binding) =>
       binding === undefined ? { state: "rejected", code: "not_permitted" } : undefined,
     run: async ({ row, effect }) => {
       if (!effect()) return { state: "failed", code: "not_permitted" };
-      const r = tryAgain(o.db, row.binding ?? "", o.now);
+      const binding = row.binding ?? "";
+      const r = tryAgain(o.db, binding, o.now);
+      if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) o.pass?.(binding);
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };
       // Too soon, or support's now (the binding shows needs-attention).

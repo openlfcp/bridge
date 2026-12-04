@@ -8,8 +8,9 @@
 // bridge, then the binding, the imports, the items.
 //
 // partly-synced (A§7.2, the semantics of lfcp/delivery.ts): a change to LFCP refused or partly
-// refused (an unresolved `refused` intent), or one whose delivery has no evidence; a blocked batch
-// is the hold access_refused and shows as that.
+// refused, blocked, or whose delivery has no evidence — while it still owns a field (its base was
+// last finalized by it). A refusal of fields a newer intent finalized since is only recorded
+// (delivery's generation rule) and does not count.
 
 import {
   ATTENTION_SCOPES,
@@ -62,15 +63,18 @@ export function needsAttention(
   return undefined;
 }
 
-/** Changes to LFCP refused, partly refused or without evidence, no person has resolved them. */
+/** Changes to LFCP refused, blocked or without evidence that still own a field, unresolved. */
 export function partlySynced(db: BridgeDatabase, binding: string): number {
   return (
     db
       .prepare(
-        `SELECT count(*) AS n FROM intents
-          WHERE binding_id = ? AND direction = 'to_lfcp'
-            AND id NOT IN (SELECT intent_id FROM intent_resolutions)
-            AND (state = 'refused' OR (state = 'finalized' AND batch_status = 'evidence-unavailable'))`,
+        `SELECT count(*) AS n FROM intents i
+          WHERE i.binding_id = ? AND i.direction = 'to_lfcp'
+            AND i.id NOT IN (SELECT intent_id FROM intent_resolutions)
+            AND (i.state = 'refused' OR (i.state = 'finalized'
+              AND i.batch_status IN ('evidence-unavailable', 'blocked')))
+            AND EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
+              AND s.task_id = i.task_id AND s.intent_id = i.id)`,
       )
       .get(binding) as { n: number }
   ).n;

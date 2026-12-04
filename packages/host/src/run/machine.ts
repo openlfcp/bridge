@@ -461,7 +461,9 @@ export async function machineProcess(o: {
               : supervisor.state === "unavailable"
                 ? { state: "unavailable", message: "helper_unavailable" }
                 : { state: "running" },
-        ops: { "retry-helper": retryHelperOp({ db }) },
+        ops: {
+          "retry-helper": retryHelperOp({ db, pass: (b) => void process?.pass(b) }),
+        },
         onError: (e) =>
           journal.append("error", "control.failed", { params: { code: errorCode(e) } }),
       });
