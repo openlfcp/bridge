@@ -239,14 +239,22 @@ export function treeBytes(dir: string): number {
 }
 
 /**
- * The history of C on the server (A§3.5, the owner's measure): the stored bytes of C's Data Units
- * and Snapshots — the length of each object the reference server keeps, read from its database
- * (`<state_dir>/server.sqlite3`) once it has stopped. Not the size of the database file.
+ * The history of C on the server (A§3.5, the owner's measure, E27/Q-30): the stored bytes of C's
+ * Data Units and of the latest Snapshot of each publisher (the highest epoch, then seq, per
+ * (resource, publisher)); earlier Snapshots are superseded, not history. The length of each object
+ * the reference server keeps, read from its database (`<state_dir>/server.sqlite3`) once it has
+ * stopped; not the size of the database file. `allSnapshots` (every Snapshot kept) is for
+ * reference.
  */
 export function historyBytes(
   stateDir: string,
   C: ResourceId,
-): { readonly units: number; readonly snapshots: number; readonly total: number } {
+): {
+  readonly units: number;
+  readonly snapshots: number;
+  readonly allSnapshots: number;
+  readonly total: number;
+} {
   const db = new Database(join(stateDir, "server.sqlite3"), {
     readonly: true,
     fileMustExist: true,
@@ -262,8 +270,20 @@ export function historyBytes(
           .get(id) as { n: number }
       ).n;
     const units = sum("data_units");
-    const snapshots = sum("snapshots");
-    return { units, snapshots, total: units + snapshots };
+    const allSnapshots = sum("snapshots");
+    const snapshots = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(n), 0) AS n FROM (
+             SELECT length(bytes) AS n, ROW_NUMBER() OVER (
+               PARTITION BY publisher ORDER BY epoch DESC, seq DESC
+             ) AS latest
+             FROM snapshots WHERE resource_id = ?
+           ) WHERE latest = 1`,
+        )
+        .get(id) as { n: number }
+    ).n;
+    return { units, snapshots, allSnapshots, total: units + snapshots };
   } finally {
     db.close();
   }

@@ -21,7 +21,7 @@ questions a week per binding.
 
 | Measure | How | Budget (A§3.5) |
 |---|---|---|
-| History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 32 MiB (0.6) |
+| History of `C` on the server | the stored bytes of `C`'s Data Units and of the latest Snapshot of each publisher (E27/Q-30; the highest `epoch`, then `seq`): `SUM(length(bytes))` over `data_units` and those `snapshots` rows of `C` in the server's `server.sqlite3`, the server stopped; the figures also give the bytes with every Snapshot the server keeps, for reference | ≤ 32 MiB (0.6) |
 | Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status; run 3 times on the one year | median ≤ 15 s (0.6) |
 | Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4`, in each of the 3 runs | ≤ 350 MiB (0.6) |
 | Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge, in each of the 3 runs | ≤ 5 s |
@@ -29,7 +29,7 @@ questions a week per binding.
 
 The history of `C` counts the objects the server keeps for `C`, not the size of its database
 file (the owner's decision for A§3.5). For 0.6 it is 32 MiB over the year (the owner's decision; 25.9 MiB
-measured): the 20 MiB of A§3.5 and a compact Snapshot of `C` come after 0.6. The figures also give the
+measured with every Snapshot counted, before E27/Q-30 was applied here): the 20 MiB of A§3.5 and a compact Snapshot of `C` come after 0.6. The figures also give the
 size of the server's `state_dir`, for reference only.
 
 The cold client loads a Snapshot of `C` only with the admission of its changes against the verified

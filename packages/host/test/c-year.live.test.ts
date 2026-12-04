@@ -16,7 +16,7 @@ import { type LiveServer, serverSkip, startServer } from "./support/server.js";
 const MiB = 1024 * 1024;
 /**
  * A§3.5, for a year, as the owner set it for 0.6. `historyBytes` is the stored bytes of C's Data
- * Units and Snapshots, not the server's database file: 32 MiB for 0.6 (20 MiB and a compact
+ * Units and the latest Snapshot of each publisher (E27/Q-30), not the server's database file: 32 MiB for 0.6 (20 MiB and a compact
  * Snapshot of C come after 0.6). The cold client — a new personal device: C's units, the latest
  * Snapshot loaded with admission (§2.5), the tail — connects within `coldMs` by the median of
  * COLD_RUNS clients on the same year, each of them admits the whole history (the Snapshot's
@@ -98,6 +98,8 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
         historyBytes: history.total,
         historyUnitBytes: history.units,
         historySnapshotBytes: history.snapshots,
+        historyAllSnapshotBytes: history.allSnapshots,
+        historyWithAllSnapshotsBytes: history.units + history.allSnapshots,
         serverBytes: treeBytes(live.stateDir),
         serverFiles: Object.fromEntries(
           readdirSync(live.stateDir, { recursive: true, withFileTypes: true })

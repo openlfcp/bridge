@@ -4,7 +4,8 @@ name: C year
 # 30-minute heartbeat, 20 transitions a day per binding, previews, 2 questions a week per binding
 # with answers and events, the 7-day cleanup, a weekly Snapshot — written through the host's
 # ControlClient and sdk-ts against the reference server at server.lock, then held to the budget of
-# A§3.5: the history of C on the server (the stored bytes of C's units and Snapshots), a new
+# A§3.5: the history of C on the server (the stored bytes of C's units and the latest Snapshot of
+# each publisher, E27/Q-30), a new
 # personal client's cold connection (C's units, the latest Snapshot loaded with admission, the
 # tail; 15 s by the median of 3 cold clients on the one year, owner-queue Q-32, 2026-12-04;
 # 10 s is the post-0.6 target) and peak memory, the admission of the whole history;
@@ -102,7 +103,7 @@ jobs:
             "### C year on \($r): \(.days) days, \(.transitionsPerDay) transitions/day",
             "",
             "| Measure | Value | Budget | |", "|---|---|---|---|",
-            "| History of C on the server (units \(.historyUnitBytes | mib) + Snapshots \(.historySnapshotBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
+            "| History of C on the server (units \(.historyUnitBytes | mib) + latest Snapshot per publisher \(.historySnapshotBytes | mib) MiB; with every Snapshot kept \(.historyWithAllSnapshotsBytes | mib) MiB) | \(.historyBytes | mib) MiB | \(.budget.historyBytes | mib) MiB | \(mark(.historyBytes; .budget.historyBytes)) |",
             "| Cold connection, median of \(.coldMsRuns | map(tostring) | join(" / ")) ms (units \(.coldPhases.unitsMs) ms in the first, Snapshot loaded: \(.snapshotLoaded)) | \(.coldMs) ms | \(.budget.coldMs) ms | \(mark(.coldMs; .budget.coldMs)) |",
             "| Peak memory of the cold clients, the highest of \(.maxRssBytesRuns | map(mib | tostring) | join(" / ")) MiB | \(.maxRssBytes | mib) MiB | \(.budget.maxRssBytes | mib) MiB | \(mark(.maxRssBytes; .budget.maxRssBytes)) |",
             "| Admission of the whole history (the Snapshot against \(.coldCoveredUnits) units, then the tail), the longest of \(.admissionMsRuns | map(tostring) | join(" / ")) ms | \(.admissionMs) ms | \(.budget.admissionMs) ms | \(mark(.admissionMs; .budget.admissionMs)) |",
