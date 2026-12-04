@@ -287,9 +287,12 @@ export class Questions {
     return lfcp || rechecks >= 3 || this.now() - since >= CONFIRM_APPLE_MS;
   }
 
-  /** The question of `binding` that asks about `anomalyId`, while its hold stands. */
+  /**
+   * The question of `binding` that asks about `anomalyId`, while its hold stands — confirmed or
+   * not: a question already asked stays answerable while a count drop waits for its recheck.
+   */
   asking(binding: string, anomalyId: string): QuestionDraft | undefined {
-    return this.of(binding).find((q) => q.anomalyId === anomalyId);
+    return this.held(binding).find((q) => q.anomalyId === anomalyId);
   }
 
   /**

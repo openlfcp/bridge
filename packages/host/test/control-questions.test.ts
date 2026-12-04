@@ -273,6 +273,48 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.questions[qid]?.superseded).toEqual({ by: "vanished" });
   });
 
+  it("a count drop asked, then a wake: its open question takes an answer, from C and the menu", async () => {
+    const drop = async () => {
+      const c = fakeC();
+      const cc = new ControlClient({
+        db,
+        installation: "i1",
+        port: c.port,
+        questions: new Questions(db),
+        service: () => ({ instance: "x" }),
+        status: () => ({ state: "running" }),
+      });
+      holds.set("b1", "guard_count_drop", {
+        lfcp: 2,
+        lfcpBefore: 10,
+        anomaly: snapshot("b1", "guard_count_drop", "opaque"),
+      });
+      holds.recheck("b1", "guard_count_drop");
+      await cc.tick();
+      const a = asked(c);
+      await new Promise((r) => setTimeout(r, 5));
+      markWake(db, Date.now());
+      await cc.tick();
+      expect(new Questions(db).of("b1")).toEqual([]);
+      expect(c.s.questions[a.qid]?.superseded).toBeUndefined();
+      return { c, cc, ...a };
+    };
+    // A§3.4: the answer names the snapshot of the question still asked — admitted.
+    const one = await drop();
+    one.c.s.answers.a1 = {
+      qid: one.qid,
+      snapshotHash: one.q.snapshotHash,
+      choice: "accept",
+      at: "x",
+    };
+    await settle(one.cc);
+    expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
+    expect(holds.of("b1")).toEqual([]);
+    const two = await drop();
+    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "applied" });
+    expect(holds.of("b1")).toEqual([]);
+  });
+
   it("the anomaly changed: the question is superseded by the new one", async () => {
     const { c, cc, qid } = await setup();
     holdUnlink();
