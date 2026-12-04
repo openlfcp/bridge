@@ -20,7 +20,6 @@ import {
 } from "@openlfcp/client";
 import { fromHex, toHex } from "@openlfcp/core";
 import { holdPreparedEd25519, importAgreementKey, importSigningKey } from "@openlfcp/crypto";
-import { checkChange } from "@openlfcp/shared-objects/admission";
 import {
   ServiceControlDataProfile,
   serviceControlSignerClass,
@@ -192,6 +191,8 @@ async function admitCovered(view, raw, dekOf) {
           seq: r.seq,
           control: state,
           bytes: r.value.bytes,
+          // The unit's decode, handed on: admission takes it without checking the bytes again.
+          change: r.value,
         });
       }
     } finally {
@@ -311,7 +312,7 @@ const t1 = performance.now();
 const admitted = profile.applyBatch(
   tail.map((u) => ({
     unit: { unitId: u.unitId, resourceId: C, actor: u.actor, seq: u.seq, control: u.control },
-    value: checkChange(u.bytes),
+    value: u.change,
   })),
 );
 if (admitted.rejected.length > 0)
