@@ -1,10 +1,15 @@
-// L2 of E-031 against the Rust reference server (A§4.1): a test plugin client (the root P, a node
-// installation) creates C, its Identity Resource with C in the roster and a pairing session J, and
-// hands the bridge `lfcp-bridge://connect?…#link=…`; BaseConnect journals the handshake, asks with
-// requestPairing kind 1 scope [C], shows the code and calls back request-ready; app-ready once the
-// transport works; P approves (Service, [C]); completePairing until C is ready records the base.
-// Then the same root again → already-connected, another root → other-account. Skipped without
-// LFCP_SERVER_BIN.
+// L2 of E-031 against the Rust reference server (A§4.1, A§4.4): a test plugin client (the root P, a
+// node installation) creates C (initialized with the attempt), its Identity Resource with C in the
+// roster and a pairing session J. The link reaches the host as the shell's openURL, the way
+// «Paste connection link…» hands the clipboard's link over; BaseConnect journals the handshake,
+// asks with requestPairing kind 1 scope [C], shows the code and calls back request-ready; app-ready
+// once the transport works. P approves (Service, [C]) with the approval record A3 in C: first A3 is
+// not acknowledged (consumed, C not ready) and a newer link must leave the attempt alone; then A3
+// and A4 go through, completePairing records the base, the run process restarts and opens C
+// (installationPorts, ControlClient) and writes `service`: what the plugin reads as `ready`.
+// Then the same root again → already-connected{c}, another root → other-account. Apart: a restart
+// between the request's ACK and the journaled operation takes the SDK's request up.
+// Skipped without LFCP_SERVER_BIN.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,8 +18,13 @@ import {
   approvePairing,
   createIdentityResource,
   createPairingSession,
+  PairingLinkText,
+  type PairingReview,
   pairingRequests,
+  requestPairing,
+  resumeApproval,
   storeDek,
+  syncChain,
 } from "@openlfcp/client";
 import { dataEpoch, generateResourceId, type ResourceId, toHex } from "@openlfcp/core";
 import { dekCommitment, generateResourceDEK } from "@openlfcp/crypto";
@@ -22,10 +32,16 @@ import { SERVICE_CONTROL_PROFILE_ID } from "@openlfcp/shared-objects/service-con
 import { type NodeInstallation, openNodeInstallation } from "@openlfcp/storage-node";
 import { signControlRecord, validateControlChain } from "@openlfcp/wire";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BaseConnect, callbackUrl } from "../src/app/connect.js";
+import { BASE_LABEL, BaseConnect, callbackUrl } from "../src/app/connect.js";
 import type { Event } from "../src/app/ipc.js";
+import { AppHost } from "../src/app/serve.js";
+import { ControlClient } from "../src/control/client.js";
+import type { BridgeDatabase } from "../src/db/database.js";
 import { openBridgeDatabase } from "../src/db/database.js";
-import { type LiveServer, serverSkip, startServer } from "./support/server.js";
+import { SectionHost } from "../src/lfcp/section-host.js";
+import { installationPorts } from "../src/run/machine.js";
+import type { RunningProcess } from "../src/runtime.js";
+import { type LiveServer, serverSkip, startServer, waitFor } from "./support/server.js";
 
 const skip = serverSkip();
 let server: LiveServer | undefined;
@@ -38,6 +54,8 @@ afterAll(async () => {
   await server?.dispose();
   rmSync(dir, { recursive: true, force: true });
 });
+
+const iso = () => `${new Date().toISOString().slice(0, 19)}Z`;
 
 /** C: a service-control Resource owned and hosted by the root, its DEK stored. */
 async function hostC(root: NodeInstallation, url: string): Promise<ResourceId> {
@@ -60,6 +78,8 @@ async function hostC(root: NodeInstallation, url: string): Promise<ResourceId> {
   const ch = await root.flow.network.connect(root.installation.signer, url);
   try {
     expect((await ch.host(genesis.bytes)).kind).toBe("ack");
+    // C's chain stored here: P opens C through its SectionHost.
+    await syncChain(root.storage, ch, C);
   } finally {
     ch.close();
   }
@@ -67,10 +87,26 @@ async function hostC(root: NodeInstallation, url: string): Promise<ResourceId> {
   return C;
 }
 
-/** The plugin's side up to the link: C, I with C in the roster, J. */
-async function plugin(name: string, url: string) {
+/** The plugin's side up to the link: C initialized for `attempt`, I with C in the roster, J. */
+async function plugin(name: string, url: string, attempt: string) {
   const root = await openNodeInstallation(join(dir, name));
   const C = await hostC(root, url);
+  const host = new SectionHost({
+    url,
+    installation: root.installation,
+    storage: root.storage,
+    secrets: root.secrets,
+    tickMs: 100,
+  });
+  const rootC = await host.openControl(C, "root");
+  host.start();
+  expect(
+    await rootC.commit(
+      [{ intent: "initialize", attemptId: attempt, createdAt: iso() }],
+      `init:${attempt}`,
+    ),
+  ).not.toMatchObject({ kind: "rejected" });
+  await waitFor("P has C", () => rootC.state() !== undefined);
   const created = await createIdentityResource({
     ...root.flow,
     url,
@@ -86,32 +122,137 @@ async function plugin(name: string, url: string) {
   const session = await createPairingSession(root.flow);
   if (session.kind !== "created") throw new Error(JSON.stringify(session));
   const rootHex = toHex(root.installation.signer.descriptor.principalId);
-  const connect = (attempt: string) =>
-    `lfcp-bridge://connect?attempt=${attempt}&vault=My%20Vault&c=${toHex(C)}&root=${rootHex}` +
+  const connect = (a: string) =>
+    `lfcp-bridge://connect?attempt=${a}&vault=My%20Vault&c=${toHex(C)}&root=${rootHex}` +
     `&j=${toHex(session.pairingDevice)}#link=${encodeURIComponent(session.link.reveal())}`;
-  return { root, C, session, rootHex, connect };
+  /** P sees the request in J: the code, kind 1, the label, scope exactly [C]. */
+  const review = async (code: string | undefined): Promise<PairingReview> => {
+    const [r] = await pairingRequests({ ...root.flow, session: session.session });
+    if (r === undefined) throw new Error("the root sees no request");
+    expect(r.kind).toBe(1);
+    expect(r.label).toBe(BASE_LABEL);
+    expect(r.fingerprint).toBe(code);
+    expect(r.requestedScope.map(toHex)).toEqual([toHex(C)]);
+    return r;
+  };
+  /** A3 is done once C acknowledges the record: resumeApproval until then, then A4. */
+  const finish = async (operation: string) => {
+    let kind = "";
+    await waitFor("A3 acknowledged, A4 done", async () => {
+      kind = (await resumeApproval({ ...root.flow, control: rootC.serviceControl }, operation))
+        .kind;
+      if (kind !== "approved" && kind !== "approval-record-pending") throw new Error(kind);
+      return kind === "approved";
+    });
+  };
+  const close = async () => {
+    await host.stop();
+    root.close();
+  };
+  return { root, C, rootC, session, rootHex, connect, review, finish, close };
 }
 
-describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 180_000 }, () => {
-  it("connect → handshake → code → request-ready → app-ready → completePairing → ready", async () => {
+const codeOf = (events: readonly Event[]) => {
+  const e = [...events].reverse().find((x) => x.type === "pairing" && x.state === "code");
+  return e?.type === "pairing" ? e.code : undefined;
+};
+
+/** The run process's part in C (run/machine.ts): every active installation's C, its service. */
+async function runC(db: BridgeDatabase, granted: () => boolean): Promise<RunningProcess> {
+  const opened = await installationPorts(db, { sectionHost: { tickMs: 100 } });
+  const clients: ControlClient[] = [];
+  for (const p of opened.ports) {
+    p.host.start();
+    if (p.control === undefined) continue;
+    const client = new ControlClient({
+      db,
+      installation: p.id,
+      port: p.control,
+      tickMs: 100,
+      service: () => ({
+        instance: "bridge-1",
+        kind: "reminders",
+        label: "mac",
+        platform: "macos",
+        app: "0.6.0",
+        artifactSliceId: "",
+        macos: "15.0",
+        cert: { state: "uncertified", manifestSeq: 0, certTestMode: false },
+        capacity: { sections: 0, max: 8, devicesFree: 8 },
+      }),
+      status: () => ({ state: "running" }),
+    });
+    clients.push(client);
+    client.start();
+  }
+  return {
+    transport: {
+      status: () => ({ state: granted() ? "ok" : "unknown" }),
+    } as unknown as NonNullable<RunningProcess["transport"]>,
+    stop: async () => {
+      await Promise.allSettled(clients.map((c) => c.stop()));
+      await Promise.allSettled(opened.ports.map((p) => p.host.stop()));
+      opened.close();
+    },
+  };
+}
+
+describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, () => {
+  it("pasted link → handshake → code → request-ready → app-ready → A1…A4 → completePairing → ready", async () => {
     const url = (server as LiveServer).url;
     const db = openBridgeDatabase(join(dir, "bridge.sqlite"));
+    const installations = join(dir, "installations");
     const events: Event[] = [];
     const logs: string[] = [];
-    const connected: string[] = [];
-    const bridge = new BaseConnect({
-      db,
-      installations: join(dir, "installations"),
-      emit: (e) => events.push(e),
+    const stops: string[] = [];
+    let granted = false;
+    let starts = 0;
+    const app = new AppHost({
+      home: mkdtempSync(join(dir, "home-")),
+      version: "0.6.0-test",
+      pid: 1,
+      exit: () => {},
+      start: async () => {
+        starts++;
+        const p = await runC(db, () => granted);
+        return {
+          ...p,
+          stop: async (why) => {
+            stops.push(why ?? "");
+            await p.stop();
+          },
+        };
+      },
+      sections: () => [],
+      write: (l) => events.push(JSON.parse(l) as Event),
       log: (l) => logs.push(l),
-      connected: (id) => void connected.push(id),
-      newId: () => "base-1",
+      connectTickMs: 200,
+      connect: (emit, restart) =>
+        new BaseConnect({
+          db,
+          installations,
+          emit,
+          log: (l) => logs.push(l),
+          connected: restart,
+          newId: () => "base-1",
+        }),
     });
-    const p = await plugin("root", url);
-    const attempt = { vault: "My Vault", attempt: "att-1" };
-    const link = p.connect("att-1");
+    const send = (id: string, cmd: Record<string, unknown>) =>
+      app.input(`${JSON.stringify({ v: 1, id, ...cmd })}\n`);
+    const callbacks = () => events.filter((e) => e.type === "callback").map((e) => e.url);
+    await app.begin();
 
-    expect(await bridge.open(link)).toBe("requested");
+    const p = await plugin("root", url, "att-1");
+    const attempt = { vault: "My Vault", attempt: "att-1" };
+    // «Paste connection link…»: the clipboard's text, trimmed (Connect.pasted), as an openURL.
+    const pasted = `  ${p.connect("att-1")}\n`.trim();
+    send("1", { cmd: "openURL", url: pasted });
+    await waitFor("request-ready", () =>
+      callbacks().includes(callbackUrl("request-ready", attempt)),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "reply", id: "1", ok: true, result: { handled: true } }),
+    );
     const handshake = db.prepare("SELECT value FROM meta WHERE key = 'connect.handshake'").get() as
       | { value: string }
       | undefined;
@@ -122,37 +263,63 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 180_000 }, (
       root: p.rootHex,
       installation: "base-1",
     });
-    const code = events.find((e) => e.type === "pairing" && e.state === "code");
-    expect(code).toMatchObject({ code: expect.any(String) });
-    expect(events).toContainEqual({ type: "callback", url: callbackUrl("request-ready", attempt) });
+    const code = codeOf(events);
+    expect(code).toEqual(expect.any(String));
 
-    // TCC: nothing before the transport works, app-ready once after.
-    await bridge.tick(false);
-    expect(events.filter((e) => e.type === "callback")).toHaveLength(1);
-    await bridge.tick(true);
-    await bridge.tick(true);
-    expect(events.filter((e) => e.type === "callback" && e.url.includes("app-ready"))).toEqual([
-      { type: "callback", url: callbackUrl("app-ready") },
-    ]);
+    // TCC: no app-ready while the transport does not work, once after.
+    expect(callbacks().filter((u) => u.includes("app-ready"))).toEqual([]);
+    granted = true;
+    await waitFor("app-ready", () => callbacks().includes(callbackUrl("app-ready")));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(callbacks().filter((u) => u.includes("app-ready"))).toHaveLength(1);
 
-    // P: the request in J, the same code, scope exactly [C]; approved as Service, [C].
-    const [review] = await pairingRequests({ ...p.root.flow, session: p.session.session });
-    if (review === undefined) throw new Error("the root sees no request");
-    expect(review.kind).toBe(1);
-    expect(review.label).toBe("LFCP Bridge");
-    expect(review.fingerprint).toBe(code?.type === "pairing" ? code.code : "");
-    expect(review.requestedScope.map(toHex)).toEqual([toHex(p.C)]);
-    const approved = await approvePairing({
+    // [Yes]: A1 consume, A2 grant; A3 not acknowledged in C yet (C does not take the write).
+    const review = await p.review(code);
+    const pending = await approvePairing({
       ...p.root.flow,
       review,
       preset: "service",
       scope: [p.C],
+      control: { ...p.rootC.serviceControl, commit: async () => ({ kind: "queued" }) },
+      approvalRecord: { role: "base", origin: "att-1" },
     });
-    expect(approved.kind).toBe("approved");
+    expect(pending.kind).toBe("approval-record-pending");
+    if (pending.kind !== "approval-record-pending") throw new Error(pending.kind);
 
-    for (let i = 0; i < 40 && connected.length === 0; i++) await bridge.tick(true);
-    expect(connected).toEqual(["base-1"]);
-    expect(events.at(-1)).toEqual({ type: "pairing", state: "connected" });
+    // A newer link meanwhile (A§4.4: no cancel after the consume): the consumed attempt stays.
+    send("2", { cmd: "openURL", url: p.connect("att-2") });
+    const again = callbackUrl(
+      "already-connected",
+      { vault: "My Vault", attempt: "att-2" },
+      toHex(p.C),
+    );
+    await waitFor("the newer link answered", () => callbacks().includes(again));
+    expect(
+      JSON.parse(
+        (
+          db.prepare("SELECT value FROM meta WHERE key = 'connect.handshake'").get() as {
+            value: string;
+          }
+        ).value,
+      ),
+    ).toMatchObject({ attempt: "att-1", installation: "base-1", operation: expect.any(String) });
+    expect(events.filter((e) => e.type === "pairing" && e.state === "failed")).toEqual([]);
+
+    // A3 in C, then A4: the bridge's completePairing finds C ready, the base is recorded, the run
+    // process opens C and writes service: the plugin's `ready`.
+    await p.finish(pending.operation);
+    await waitFor(
+      "the plugin reads service in C",
+      () => p.rootC.state()?.service !== undefined,
+      120_000,
+    );
+    expect(p.rootC.state()?.service).toMatchObject({ kind: "reminders", instance: "bridge-1" });
+    expect(events).toContainEqual({ v: 1, type: "pairing", state: "connected" });
+    expect(stops).toEqual(["restart: connected"]);
+    expect(starts).toBe(2);
+    expect(Object.values(p.rootC.state()?.approvals ?? {})).toEqual([
+      expect.objectContaining({ role: "base", origin: "att-1" }),
+    ]);
     expect(db.prepare("SELECT id, root, label, status FROM installations").all()).toEqual([
       { id: "base-1", root: p.rootHex, label: "LFCP Bridge", status: "active" },
     ]);
@@ -161,35 +328,124 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 180_000 }, (
     });
     expect(db.prepare("SELECT 1 FROM meta WHERE key = 'connect.handshake'").get()).toBeUndefined();
 
-    // The same root again (a second vault, or Paste connection link…): already connected.
+    // The same root again (a second vault, or Paste connection link…): already_connected{c}.
     events.length = 0;
-    expect(await bridge.open(p.connect("att-2"))).toBe("already-connected");
-    expect(events).toEqual([
+    send("3", { cmd: "openURL", url: p.connect("att-3") });
+    await waitFor("already-connected", () => events.some((e) => e.type === "pairing"));
+    expect(events.filter((e) => e.type === "callback" || e.type === "pairing")).toEqual([
       {
+        v: 1,
         type: "callback",
-        url: callbackUrl("already-connected", { vault: "My Vault", attempt: "att-2" }),
+        url: callbackUrl("already-connected", { vault: "My Vault", attempt: "att-3" }, toHex(p.C)),
       },
-      { type: "pairing", state: "failed", reason: "already_connected" },
+      { v: 1, type: "pairing", state: "failed", reason: "already_connected" },
     ]);
 
     // Another account's plugin: other-account, nothing requested.
-    const q = await plugin("other", url);
+    const q = await plugin("other", url, "att-4");
     events.length = 0;
-    expect(await bridge.open(q.connect("att-3"))).toBe("other-account");
-    expect(events).toEqual([
+    send("4", { cmd: "openURL", url: q.connect("att-4") });
+    await waitFor("other-account", () => events.some((e) => e.type === "pairing"));
+    expect(events.filter((e) => e.type === "callback" || e.type === "pairing")).toEqual([
       {
+        v: 1,
         type: "callback",
-        url: callbackUrl("other-account", { vault: "My Vault", attempt: "att-3" }),
+        url: callbackUrl("other-account", { vault: "My Vault", attempt: "att-4" }),
       },
-      { type: "pairing", state: "failed", reason: "other_account" },
+      { v: 1, type: "pairing", state: "failed", reason: "other_account" },
     ]);
     expect(await pairingRequests({ ...q.root.flow, session: q.session.session })).toEqual([]);
 
     // The link's secret is never in a log line.
     const secret = p.session.link.reveal().split("#")[1] ?? "";
     expect(logs.join("\n")).not.toContain(secret);
-    p.root.close();
-    q.root.close();
+    app.input(`${JSON.stringify({ v: 1, id: "9", cmd: "shutdown", reason: "quit" })}\n`);
+    expect(await app.ended).toBe("quit");
+    await p.close();
+    await q.close();
+    db.close();
+  });
+
+  it("a restart after the request's ACK, before its operation is journaled: the request goes on", async () => {
+    const url = (server as LiveServer).url;
+    const db = openBridgeDatabase(join(dir, "bridge-restart.sqlite"));
+    const installations = join(dir, "installations-restart");
+    const p = await plugin("root-restart", url, "att-r");
+    // What BaseConnect did before the crash: the handshake journaled, the request ACKed by the
+    // server in the installation's SDK journal, the operation not in the handshake yet.
+    db.prepare("INSERT INTO meta (key, value) VALUES ('connect.handshake', ?)").run(
+      JSON.stringify({
+        attempt: "att-r",
+        vault: "My Vault",
+        c: toHex(p.C),
+        root: p.rootHex,
+        installation: "base-r",
+        createdAt: Date.now(),
+      }),
+    );
+    const node = await openNodeInstallation(join(installations, "base-r"));
+    const principal = toHex(node.installation.signer.descriptor.principalId);
+    const r = await requestPairing({
+      ...node.flow,
+      link: new PairingLinkText(p.session.link.reveal()),
+      label: BASE_LABEL,
+      kind: 1,
+      scope: [p.C],
+      platform: "macOS",
+    });
+    node.close();
+    expect(r.kind).toBe("requested");
+    if (r.kind !== "requested") throw new Error(r.kind);
+
+    // The restarted host: no link in memory.
+    const events: Event[] = [];
+    const connected: string[] = [];
+    const bridge = new BaseConnect({
+      db,
+      installations,
+      emit: (e) => events.push(e),
+      log: () => {},
+      connected: (id) => void connected.push(id),
+    });
+    await bridge.tick(false);
+    expect(events).toEqual([
+      { type: "pairing", state: "code", code: r.fingerprint },
+      {
+        type: "callback",
+        url: callbackUrl("request-ready", { vault: "My Vault", attempt: "att-r" }),
+      },
+    ]);
+    expect(
+      JSON.parse(
+        (
+          db.prepare("SELECT value FROM meta WHERE key = 'connect.handshake'").get() as {
+            value: string;
+          }
+        ).value,
+      ),
+    ).toMatchObject({ installation: "base-r", operation: r.operation, code: r.fingerprint });
+
+    // The same request, the same Principal, approved through to C ready.
+    const approved = await approvePairing({
+      ...p.root.flow,
+      review: await p.review(r.fingerprint),
+      preset: "service",
+      scope: [p.C],
+      control: p.rootC.serviceControl,
+      approvalRecord: { role: "base", origin: "att-r" },
+    });
+    if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+      throw new Error(approved.kind);
+    if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    for (let i = 0; i < 60 && connected.length === 0; i++) {
+      await bridge.tick(false);
+      if (connected.length === 0) await new Promise((ok) => setTimeout(ok, 250));
+    }
+    expect(connected).toEqual(["base-r"]);
+    expect(db.prepare("SELECT id, principal FROM installations").all()).toEqual([
+      { id: "base-r", principal },
+    ]);
+    await p.close();
     db.close();
   });
 });
