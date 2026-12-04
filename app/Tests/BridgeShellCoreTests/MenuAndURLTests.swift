@@ -125,9 +125,15 @@ final class URLHandoffTests: XCTestCase {
     XCTAssertFalse(logText.contains("lfcp-bridge://"))
   }
 
-  /// Paste connection link…: the clipboard's link goes the way an opened URL goes, as it was.
+  /// Paste connection link…: the clipboard's link goes the way an opened URL goes, as it was (the
+  /// host's side, with a pairing-valid link, is L2: packages/host/test/connect.live.test.ts).
   func testAPastedLinkIsHandedOverAsItWas() {
-    let link = "lfcp-bridge://connect?attempt=a&vault=V&c=00&root=11&j=22#link=lfcp%3A%2F%2Fpair%23SECRET"
+    let c = String(repeating: "ab", count: 32)
+    let root = String(repeating: "cd", count: 32)
+    let j = String(repeating: "ef", count: 32)
+    let link =
+      "lfcp-bridge://connect?attempt=att-1&vault=My%20Vault&c=\(c)&root=\(root)&j=\(j)"
+      + "#link=lfcp%3A%2F%2Fpair%2Fv1%3Fi%3Dx%23SECRET"
     supervisor.start()
     hello(launcher.last)
     handoff.open([Connect.pasted("\(link)\n")!])
