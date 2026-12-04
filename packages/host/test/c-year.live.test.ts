@@ -40,6 +40,16 @@ const median = (xs: readonly number[]) => {
     ? (s[m] as number)
     : Math.round(((s[m - 1] as number) + (s[m] as number)) / 2);
 };
+/**
+ * LFCP_C_BUDGET (set per runner by c-year.yml's matrix): `enforce` (the default) fails the run over
+ * budget; `report` prints the figures and does not fail on the budget. The owner's decision,
+ * 2026-12-04: the budget is enforced on macos-15 and macos-26 and report-only on macos-15-intel.
+ * The 0.6 release gate is Q-32 on ubuntu in sdk-ts; 10 s and Intel are post-0.6 targets. The
+ * other checks (dedup evidence, the Snapshot loaded) fail the run in either mode.
+ */
+const budgetMode = process.env.LFCP_C_BUDGET || "enforce";
+if (budgetMode !== "enforce" && budgetMode !== "report")
+  throw new Error(`LFCP_C_BUDGET: ${budgetMode} (enforce or report)`);
 const year = process.env.LFCP_C_YEAR === "1";
 const days = Number(process.env.LFCP_C_DAYS ?? (year ? 365 : 8));
 const transitionsPerDay = Number(process.env.LFCP_C_TRANSITIONS ?? (year ? 20 : 2));
@@ -128,6 +138,7 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
         replayedUnits: replay.units,
         wallMs: y.wallMs,
         budget: BUDGET,
+        budgetMode,
       };
       console.log(JSON.stringify(figures));
       const report = process.env.LFCP_C_REPORT;
@@ -150,10 +161,24 @@ describe.skipIf(skip !== undefined)("synthetic year of C, live", () => {
       // The budget is the year's; a shorter one is within it too.
       expect(history.units).toBeGreaterThan(0);
       expect(history.snapshots).toBeGreaterThan(0);
-      // Over budget fails the run: a release blocker (A§3.5, T§3). There is no report-only mode.
-      expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
+      // Over budget fails the run where the budget is enforced (A§3.5, T§3); LFCP_C_BUDGET=report
+      // (macos-15-intel) only says which measures are over.
       // Cold connect (Q-32) and admission (the owner's decision, 2026-12-04) by the median of the
       // runs; peak memory in every run.
+      const over = (
+        [
+          ["historyBytes", history.total],
+          ["coldMs", coldMs],
+          ["maxRssBytes", maxRssBytes],
+          ["admissionMs", admissionMs],
+        ] as const
+      ).filter(([k, v]) => v > BUDGET[k]);
+      if (budgetMode === "report") {
+        for (const [k, v] of over)
+          console.log(`over budget (report-only): ${k} ${v} > ${BUDGET[k]}`);
+        return;
+      }
+      expect(history.total).toBeLessThanOrEqual(BUDGET.historyBytes);
       expect(coldMs).toBeLessThanOrEqual(BUDGET.coldMs);
       expect(maxRssBytes).toBeLessThanOrEqual(BUDGET.maxRssBytes);
       expect(admissionMs).toBeLessThanOrEqual(BUDGET.admissionMs);

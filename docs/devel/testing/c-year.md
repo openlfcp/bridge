@@ -47,8 +47,14 @@ The peak memory budget for 0.6 is 350 MiB with the cold client's heap limited as
 Q-16/Q-17). The 200 MiB whole-process figure of A§3.5 is the goal for later phases. The bridge's own
 replay of every unit it holds (a restart with no profile state) is in the figures for reference.
 
-Over budget fails the run: a release blocker (A§3.5, T§3). Every measure above fails it, the nightly
-job included; there is no report-only mode. Admission, the cold connection and its memory depend on
+Over budget fails the run on macos-15 and macos-26: a release blocker (A§3.5, T§3). Every measure
+above fails it there, the nightly job included. On macos-15-intel the run is report-only for the
+budget: the figures and the job summary say which measures are over, and the run does not fail on
+them (the owner's decision, 2026-12-04). The 0.6 release gate is Q-32 on ubuntu in sdk-ts
+(`service-control-year.yml`); 10 s and Intel are targets after 0.6. The mode comes from
+`LFCP_C_BUDGET` (`enforce`, the default, or `report`), set per runner in the workflow's matrix,
+never from the architecture the test runs on. The dedup evidence and the Snapshot's load fail
+every runner. Admission, the cold connection and its memory depend on
 sdk-ts (validating `ServiceControl` at admission), so until the bridge pins an sdk-ts that meets them
 on a one-year history, the nightly year fails.
 
