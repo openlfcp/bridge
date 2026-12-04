@@ -33,7 +33,7 @@ describe("release dependencies", () => {
   });
 
   it("refuse the tarballs of an sdk-ts commit", () => {
-    const tgz = "file:../../vendor/sdk-ts/openlfcp-core-0.6.0.tgz";
+    const tgz = "file:../../vendor/sdk-ts/openlfcp-core-0.6.1.tgz";
     expect(
       releaseDepsProblems({
         manifests: [
@@ -41,7 +41,7 @@ describe("release dependencies", () => {
             "package.json",
             {
               pnpm: {
-                overrides: { "@openlfcp/core": "file:vendor/sdk-ts/openlfcp-core-0.6.0.tgz" },
+                overrides: { "@openlfcp/core": "file:vendor/sdk-ts/openlfcp-core-0.6.1.tgz" },
               },
             },
           ],
@@ -51,7 +51,7 @@ describe("release dependencies", () => {
       }),
     ).toEqual([
       "sdk-ts.lock is present: the SDK is pinned to a commit, not npm",
-      'package.json: pnpm.overrides sends @openlfcp/core to "file:vendor/sdk-ts/openlfcp-core-0.6.0.tgz"',
+      'package.json: pnpm.overrides sends @openlfcp/core to "file:vendor/sdk-ts/openlfcp-core-0.6.1.tgz"',
       `packages/host/package.json: @openlfcp/core is "${tgz}", not an exact npm version`,
     ]);
   });
