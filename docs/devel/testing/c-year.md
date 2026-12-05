@@ -45,7 +45,10 @@ replay of every unit it holds (a restart with no profile state) is in the figure
 Over budget fails the run: a release blocker (A§3.5, T§3). Every measure above fails it, the nightly
 job included; there is no report-only mode. Admission, the cold connection and its memory depend on
 sdk-ts (validating `ServiceControl` at admission), so until the bridge pins an sdk-ts that meets them
-on a one-year history, the nightly year fails.
+on a one-year history, the nightly year fails. The history-bytes, cold-connection and admission budgets
+pass on a recorded year (12,553,416 B, 8.4 s, 2.8 s); the peak memory of the cold client (435,982,336 B
+measured against the 350 MiB budget, which stays) is the one known failure, until the sdk-ts follow-up
+that lowers it lands and is re-pinned.
 
 The answer to the history budget is less writing, never fewer
 `control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and a
