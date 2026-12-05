@@ -58,6 +58,7 @@ export type OpOutcome =
   | { readonly repeat: "network" | "helper_unavailable" | "server_429" };
 
 type Entry = ServiceControlRequest | ServiceControlAnswer;
+type Status = { readonly state: string; readonly message?: string };
 type Refusal = { state: "rejected" | "stale" | "failed"; code: string } | undefined;
 
 export interface OpHandler {
@@ -86,7 +87,7 @@ export interface ControlClientOptions {
   readonly questionKinds?: readonly string[];
   /** `service` (A§3.2) but `protocol`. */
   readonly service: () => Readonly<Record<string, unknown>>;
-  readonly status: () => { readonly state: string; readonly message?: string };
+  readonly status: () => Status;
   readonly now?: () => number;
   readonly tickMs?: number;
   readonly onError?: (e: unknown) => void;
@@ -195,10 +196,14 @@ export class ControlClient {
     this.#stopped = true;
   }
 
-  /** One tick, after the one in flight. */
+  /**
+   * One tick, after the one in flight. The status is read now, not when the tick runs: a brief
+   * state (a helper restart, A§3.5) seen while an earlier write holds the queue is still published.
+   */
   tick(): Promise<void> {
+    const status = this.#o.status();
     this.#queue = this.#queue
-      .then(() => (this.#stopped ? undefined : this.#tick()))
+      .then(() => (this.#stopped ? undefined : this.#tick(status)))
       .catch((e) => this.#o.onError?.(e));
     return this.#queue;
   }
@@ -224,7 +229,7 @@ export class ControlClient {
       .all(this.#o.installation, this.#o.installation);
   }
 
-  async #tick(): Promise<void> {
+  async #tick(st: Status): Promise<void> {
     const s = this.#o.port.state();
     if (s === undefined) return;
     const now = this.#now();
@@ -239,8 +244,12 @@ export class ControlClient {
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
     const events = this.#events(s, at);
-    const intents = [...events, ...this.#publish(s, now, at, events.length > 0)];
+    const intents = [...events, ...this.#publish(s, now, at, events.length > 0, st)];
     if (intents.length > 0) await this.#commit(intents);
+    // The status read at the tick's call is gone by now: the current one goes next.
+    const live = this.#o.status();
+    if (!this.#stopping && (live.state !== st.state || live.message !== st.message))
+      void this.tick();
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
       this.#cleanedAt = now;
       const supersededAt = (qid: string) => this.#supersededAt(qid);
@@ -416,6 +425,7 @@ export class ControlClient {
     now: number,
     at: string,
     writing: boolean,
+    st: Status,
   ): ServiceControlIntent[] {
     const out: ServiceControlIntent[] = [];
     const fresh: Record<string, unknown> = {
@@ -461,7 +471,6 @@ export class ControlClient {
         out.push(put());
       else lazy.push({ intent: "binding.put", binding: ref, fields });
     }
-    const st = this.#o.status();
     const cur = s.status as
       | { state?: string; since?: string; heartbeatAt?: string; message?: string }
       | undefined;

@@ -301,6 +301,45 @@ describe("ControlClient", () => {
     await after.stop();
   });
 
+  it("a brief reconnecting seen while an earlier write holds the queue is still published", async () => {
+    const c = fakeC();
+    let state = "running";
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      service: () => ({ instance: "x", kind: "reminders" }),
+      status: () => ({ state }),
+      now: () => now,
+    });
+    await cc.tick();
+    // A write to C in flight; the helper restarts and is back before it ends.
+    const commit = c.port.commit;
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    c.port.commit = async (intents, id) => {
+      await held;
+      c.port.commit = commit;
+      return commit(intents, id);
+    };
+    db.prepare("UPDATE bindings SET target_title = 'One' WHERE id = 'b1'").run();
+    const first = cc.tick();
+    state = "reconnecting";
+    const restart = cc.tick();
+    state = "running";
+    release();
+    await first;
+    await restart;
+    await cc.tick();
+    const states = c.commits
+      .flat()
+      .flatMap((i) => (i.intent === "status.put" && "state" in i.fields ? [i.fields.state] : []));
+    expect(states).toEqual(["running", "reconnecting", "running"]);
+    expect(c.s.status).toMatchObject({ state: "running" });
+  });
+
   it("one tick writes one unit: status, heartbeat, a binding's transition and events together", async () => {
     const c = fakeC();
     let state = "running";
