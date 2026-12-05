@@ -386,7 +386,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     });
     expect(op.check?.({} as never, "b")).toBeUndefined();
     expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
-    const effectIds = op.plan?.({} as never, "b") ?? [];
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
     expect(effectIds).toHaveLength(1);
     expect(
       await op.run({
@@ -414,7 +414,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
       passes++;
       return { kind: "applied" };
     });
-    const effectIds = op.plan?.({} as never, "b") ?? [];
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
     // A newer failure arrives after admission: not covered by this request.
     db.prepare(
       `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
@@ -454,7 +454,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     const op = retryHelperOp(db, async () => {
       again = await sync();
     });
-    const effectIds = op.plan?.({} as never, "b") ?? [];
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
     await op.run({
       row: { binding: "b", effectIds } as never,
       entry: {} as never,
