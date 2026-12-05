@@ -203,8 +203,25 @@ export class LinkApplier {
     // list the links still uncounted, not the ones back since the first read.
     const confirmed = () =>
       new Limits(db, undefined, this.#now).anomaly(bindingId, "guard_count_drop", planned);
+    // The sides a recheck stores: each side still down against its pre-drop count — the held
+    // `<side>Before` while that side's anomaly is held (a new threshold crossing measures from
+    // the last pass's count, not the one before the drop), this pass's otherwise — with this
+    // read's count; a side back to its count is dropped.
+    const heldDrop = (standing.find((h) => h.reason === "guard_count_drop")?.detail ??
+      {}) as Record<string, unknown>;
+    const dropSides = (): Record<string, number> => {
+      const measured = { apple: plan.counts.linkedApple, lfcp: plan.counts.linkedLfcp };
+      const sides: Record<string, number> = {};
+      for (const s of ["apple", "lfcp"] as const) {
+        const held = heldDrop[`${s}Before`];
+        const before = typeof held === "number" ? held : o.countDrop?.[`${s}Before`];
+        if (typeof before === "number" && measured[s] < before)
+          Object.assign(sides, { [s]: measured[s], [`${s}Before`]: before });
+      }
+      return sides;
+    };
     if (recheckDrop && complete)
-      holds.recheck(bindingId, "guard_count_drop", o.countDrop, confirmed());
+      holds.recheck(bindingId, "guard_count_drop", dropSides(), confirmed());
     if (opaque) return { kind: "held", holds: standing.map((h) => h.reason) };
     if (standing.length > 0) {
       // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
@@ -216,18 +233,8 @@ export class LinkApplier {
       // Its counts are this read's too, beside its snapshot: the held sides still down re-measured
       // (`<side>`), `<side>Before` kept; a side back to its count is dropped — the question is
       // about the side still affected.
-      if (complete && extra.length === 0 && left.includes("guard_count_drop")) {
-        const held = (standing.find((h) => h.reason === "guard_count_drop")?.detail ??
-          {}) as Record<string, unknown>;
-        const measured = { apple: plan.counts.linkedApple, lfcp: plan.counts.linkedLfcp };
-        const sides: Record<string, number> = {};
-        for (const s of ["apple", "lfcp"] as const) {
-          const before = held[`${s}Before`];
-          if (typeof before === "number" && measured[s] < before)
-            Object.assign(sides, { [s]: measured[s], [`${s}Before`]: before });
-        }
-        holds.recheck(bindingId, "guard_count_drop", sides, confirmed());
-      }
+      if (complete && extra.length === 0 && left.includes("guard_count_drop"))
+        holds.recheck(bindingId, "guard_count_drop", dropSides(), confirmed());
       if (left.length > 0) return { kind: "held", holds: left };
     }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an

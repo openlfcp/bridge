@@ -539,6 +539,34 @@ describe("review PR 12", () => {
     expect(q?.items).toHaveLength(4);
   });
 
+  it("A§7.2: a held count drop crossing the threshold again keeps its pre-drop count", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    const keep = (n: number) => {
+      b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(10 - n) });
+    };
+    // Reminders 10 → 3: held; back to 6, then down to 2 — a new crossing from 6.
+    keep(3);
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    keep(6);
+    await b.sync();
+    keep(2);
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    const holds = new Holds(b.db);
+    const detail = holds.of("b").find((h) => h.reason === "guard_count_drop")?.detail;
+    expect(detail).toMatchObject({ apple: 2, appleBefore: 10 });
+  });
+
   it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
     b = await bridge();
     for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
