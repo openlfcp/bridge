@@ -168,8 +168,11 @@ function guardKind(
     }
     case "guard_count_drop": {
       // The side that crossed the threshold, with the counts the pass measured (`<side>`,
-      // `<side>Before`, Limits.admit's countDrop); without them, the side of the items.
-      const crossed = COUNT_SIDES.find((s) => s in numbers && `${s}Before` in numbers);
+      // `<side>Before`, Limits.admit's countDrop) — a side still down first; without them, the
+      // side of the items.
+      const counted = COUNT_SIDES.filter((s) => s in numbers && `${s}Before` in numbers);
+      const crossed =
+        counted.find((s) => (numbers[s] ?? 0) < (numbers[`${s}Before`] ?? 0)) ?? counted[0];
       const bySide = tally(items, (i) => i.direction);
       const side = crossed ?? one(bySide) ?? (bySide.lfcp ? "lfcp" : "apple");
       const counts =

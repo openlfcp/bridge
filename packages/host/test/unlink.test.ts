@@ -513,6 +513,32 @@ describe("review PR 12", () => {
     ]);
   });
 
+  it("A§7.2: a count drop whose LFCP side is back is asked about the reminders still missing", async () => {
+    b = await bridge({ filter: "mine" });
+    const tasks = [];
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) tasks.push(await b.task(t));
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    // Six Tasks leave the filter: held (10 → 4).
+    for (const t of tasks.slice(0, 6)) await b.edit(unassign(b.now(t.id), b.root));
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    // All six back, four reminders deleted: LFCP counts 10 again, Reminders 6.
+    for (const t of tasks.slice(0, 6)) await b.edit(assign(b.now(t.id), b.root));
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(4) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    expect(holds.of("b")[0]?.detail).not.toHaveProperty("lfcp");
+    const [q] = new Questions(b.db).of("b");
+    expect(q).toMatchObject({ kind: "count-drop-apple", counts: { apple: 6, appleBefore: 10 } });
+    expect(q?.items).toHaveLength(4);
+  });
+
   it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
     b = await bridge();
     for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);

@@ -228,6 +228,20 @@ describe("A§7.2: the question of each hold", () => {
     });
   });
 
+  it("count drop: a side back to its count gives way to the side still down", () => {
+    const items = [
+      { taskId: "t1", field: "linked", direction: "apple", cause: "count_drop" },
+      { taskId: "t2", field: "linked", direction: "apple", cause: "count_drop" },
+    ];
+    const counts = { lfcp: 10, lfcpBefore: 10, apple: 6, appleBefore: 10 };
+    const q = ask(hold("guard_count_drop", items, () => ({}), counts));
+    expect(q).toMatchObject({
+      kind: "count-drop-apple",
+      counts: { apple: 6, appleBefore: 10 },
+      items: ["Task t1", "Task t2"],
+    });
+  });
+
   it("count drop of the reminders: accept", () => {
     const item = { taskId: "t1", field: "linked", direction: "apple", cause: "count_drop" };
     const q = ask(hold("guard_count_drop", [item]));

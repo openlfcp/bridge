@@ -213,8 +213,9 @@ export class LinkApplier {
       // A count drop held again below the threshold (an answer's anomaly changed, A§7.1) or only
       // partly back is still there on this complete read: it is rechecked too, so its question
       // can be asked (the recheck above counts the passes the guard still fires).
-      // Its counts are this read's too, beside its snapshot: the held sides' `<side>` re-measured,
-      // `<side>Before` kept.
+      // Its counts are this read's too, beside its snapshot: the held sides still down re-measured
+      // (`<side>`), `<side>Before` kept; a side back to its count is dropped — the question is
+      // about the side still affected.
       if (complete && extra.length === 0 && left.includes("guard_count_drop")) {
         const held = (standing.find((h) => h.reason === "guard_count_drop")?.detail ??
           {}) as Record<string, unknown>;
@@ -222,7 +223,7 @@ export class LinkApplier {
         const sides: Record<string, number> = {};
         for (const s of ["apple", "lfcp"] as const) {
           const before = held[`${s}Before`];
-          if (typeof before === "number")
+          if (typeof before === "number" && measured[s] < before)
             Object.assign(sides, { [s]: measured[s], [`${s}Before`]: before });
         }
         holds.recheck(bindingId, "guard_count_drop", sides, confirmed());
