@@ -771,6 +771,23 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(b.now(task.id).title).toBe("From Apple");
   });
 
+  it("a list snapshot that fails leaves the change partly-synced for the next pass", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The next pass reads the list: the refused change is reconsidered and sent.
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
   it("an ownership lookup that times out is journaled, not unhandled; the change stays partly-synced", async () => {
     const { proc, tryAgainNow } = await refusedTitle();
     const find = b.t.find.bind(b.t);

@@ -394,8 +394,8 @@ export class BridgeProcess {
 
   /**
    * A pass nobody awaits (a control op): its failure is journaled, not left to end the host.
-   * `before` runs at the start of the binding's next pass that reads Reminders, after the
-   * ownership check, so a pass skipped or failed before it leaves its work for the next one.
+   * `before` runs in the binding's next pass once it has read the list, so a pass skipped or
+   * failed before that leaves its work for the next one.
    */
   passInBackground(bindingId: string, before?: () => void): void {
     if (before !== undefined) this.#before.set(bindingId, before);
@@ -451,11 +451,6 @@ export class BridgeProcess {
     // this binding's only, and without sending: a not_started intent goes after the plan and the
     // link transitions, which may supersede it (review PR 9b #31).
     if (this.#o.transport.status().state === "ok") await this.#executor.settle(b.id);
-    const before = this.#before.get(b.id);
-    if (before !== undefined) {
-      this.#before.delete(b.id);
-      before();
-    }
     const apply = b.state === "active" && this.#writable(b.id);
     const stalls = this.#o.stallsOf?.(b.id) ?? 0;
     const pass = new Pass({
@@ -467,7 +462,13 @@ export class BridgeProcess {
       timeZone: this.#timeZone(),
       now: this.#now,
     });
-    const r = await pass.plan(b.id, apply ? "apply" : "dry");
+    // Once the list is read: a snapshot that fails leaves the work for the next pass (A§7.2).
+    const r = await pass.plan(b.id, apply ? "apply" : "dry", () => {
+      const before = this.#before.get(b.id);
+      if (before === undefined) return;
+      this.#before.delete(b.id);
+      before();
+    });
     if (r.kind !== "planned") return { kind: "refused", runId: r.runId, reason: r.reason };
     if (!apply) {
       this.#stallFree(b.id, stalls);
