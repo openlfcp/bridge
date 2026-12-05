@@ -191,6 +191,26 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(new Attention(db).raised("b")).toEqual(["helper_unavailable"]);
   });
 
+  it("a Try again whose helper starts but fails its hello: the hold is back and the try counted", async () => {
+    const { helperReconnector } = await import("../src/run/machine.js");
+    holds().set("b", "helper_unavailable");
+    const r = helperReconnector({
+      supervisor: { resume: async () => {} },
+      reopen: async () => {
+        throw new Error("hello timed out");
+      },
+      resumed: () => new TryAgain(db, now).recovered("b", "helper_unavailable"),
+      resumeFailed: () => holds().set("b", "helper_unavailable"),
+    });
+    expect(tryAgain(db, "b", now)).toEqual({ kind: "tried" });
+    await r.resume();
+    expect(holds().has("b", "helper_unavailable")).toBe(true);
+    expect(db.prepare("SELECT recovered_at FROM try_again").get()).toEqual({ recovered_at: null });
+    expect(
+      db.prepare("SELECT count(*) AS n FROM try_again WHERE failed_at IS NOT NULL").get(),
+    ).toEqual({ n: 1 });
+  });
+
   it("the helper's failure shows on the binding before needs-attention", () => {
     holds().set("b", "helper_stall");
     holds().set("c", "helper_unavailable");

@@ -152,7 +152,8 @@ export function eventKitTransportFor(
  * budget (review PR 9b #33): the transport is opened on the new helper (scope and write mode as
  * they were), then `after` (a full pass: ownership, the open intents settled, the effects). One
  * at a time; a failure is journaled and does not block the next one. A resume whose helper does
- * not start goes to `resumeFailed` (the hold back, the try failed); one that starts to `resumed`.
+ * not start or whose hello fails goes to `resumeFailed` (the hold back, the try failed); one
+ * whose helper answers to `resumed`.
  */
 export function helperReconnector(o: {
   readonly supervisor: { resume(): Promise<void> };
@@ -179,14 +180,16 @@ export function helperReconnector(o: {
     restarted: () => step(reconnect),
     resume: () =>
       step(async () => {
+        // Recovered when Reminders answers (A§7.2): the helper launched and its hello done.
         try {
           await o.supervisor.resume();
+          await o.reopen();
         } catch (e) {
           o.resumeFailed?.(e);
           throw e;
         }
         o.resumed?.();
-        await reconnect();
+        await o.after?.();
       }),
   };
 }
