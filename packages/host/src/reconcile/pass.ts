@@ -148,9 +148,14 @@ export class Pass {
 
   /**
    * A pass's plan, recorded as a run of `kind`: "dry" (a dry run, what approve reads) or "apply"
-   * (the run process plans to apply it; PR 9b).
+   * (the run process plans to apply it; PR 9b). `afterSnapshot` runs once the list is read,
+   * before the stored state is: a plan refused before that leaves its work undone.
    */
-  async plan(bindingId: string, kind: "dry" | "apply"): Promise<DryRunResult> {
+  async plan(
+    bindingId: string,
+    kind: "dry" | "apply",
+    afterSnapshot?: () => void,
+  ): Promise<DryRunResult> {
     const runId = randomUUID();
     const started = new Date(this.#now()).toISOString();
     const refused = (reason: DryRunRefusal, detail?: string): DryRunResult => {
@@ -204,6 +209,7 @@ export class Pass {
       }
       return refused("snapshot_failed", e instanceof TransportReadError ? e.code : String(e));
     }
+    afterSnapshot?.();
 
     const links = (
       db
