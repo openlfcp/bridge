@@ -37,7 +37,7 @@ import {
 } from "../db/acceptances.js";
 import { Authorizations, compareInverse } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
-import { type HoldReason, Holds } from "../db/holds.js";
+import { anomalyOf, type HoldReason, Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import type { NewIntent } from "./intents.js";
 
@@ -102,6 +102,18 @@ export interface PlannedWork {
    * count drop is `opaque`.
    */
   readonly uncounted?: { readonly apple: readonly string[]; readonly lfcp: readonly string[] };
+  /**
+   * The sides whose `linked` count fell past the threshold this pass, with their counts
+   * (`apple`/`appleBefore`, `lfcp`/`lfcpBefore`): guard_count_drop's hold keeps them, its question
+   * names the side that crossed (A§7.2).
+   */
+  readonly countDrop?: Readonly<Record<string, number>>;
+  /**
+   * Whether the reads this plan came from were complete (the list's snapshot and every find
+   * complete, LFCP live and rebuilt, nothing waiting); true when absent. An anomaly missing from an
+   * incomplete plan is not seen, not gone (A§7.2): no answer ends `vanished`, no hold is lifted.
+   */
+  readonly complete?: boolean;
 }
 
 export type Admission =
@@ -197,6 +209,8 @@ export class Limits {
     const journal = new Journal(this.db, this.now);
     for (const p of pending) {
       const outcome = p.compare(now(p.reason), fired.includes(p.reason));
+      // Gone from an incomplete read: the answer waits for a complete one (A§7.2).
+      if (outcome === "vanished" && planned.complete === false) continue;
       if (outcome === "consumed") {
         consumed.push(p);
         continue;
@@ -213,7 +227,7 @@ export class Limits {
     const covered = new Set(consumed.map((c) => c.reason));
     const holds = [...new Set([...fired.filter((r) => !covered.has(r)), ...changed])];
     if (holds.length > 0) {
-      this.#hold(bindingId, holds, m.counts, now);
+      this.#hold(bindingId, holds, m.counts, now, planned.countDrop);
       return { ok: false, holds, counts: m.counts };
     }
     // Consumed: in the caller's transaction, with the preparation of the pass (a crash before its
@@ -229,6 +243,37 @@ export class Limits {
       });
     }
     return covered.size === 0 ? { ok: true } : { ok: true, accepted: [...covered] };
+  }
+
+  /**
+   * "Resolved by itself" (A§7.2): a guard's hold, not answered, whose anomaly is gone — its
+   * reason's current set in `planned` is empty and its guard no longer fires — is lifted
+   * (journaled `hold.vanished`); its question is then superseded `vanished`. Only a `set`
+   * snapshot can be seen gone: an opaque one waits for its answer. The lifted reasons.
+   */
+  vanished(
+    bindingId: string,
+    planned: PlannedWork,
+    extra: readonly HoldReason[] = [],
+  ): HoldReason[] {
+    if (planned.complete === false) return [];
+    const fired = new Set([...this.#measure(bindingId, planned).holds, ...extra]);
+    const h = new Holds(this.db, this.now);
+    const journal = new Journal(this.db, this.now);
+    const out: HoldReason[] = [];
+    for (const hold of h.of(bindingId)) {
+      const snap = anomalyOf(hold.detail);
+      if (!hold.reason.startsWith("guard_") || fired.has(hold.reason) || snap?.kind !== "set")
+        continue;
+      const cur = this.#snapshot(bindingId, hold.reason, planned);
+      if (cur.kind !== "set" || cur.items.length > 0 || !h.lift(bindingId, hold.reason)) continue;
+      out.push(hold.reason);
+      journal.append("info", "hold.vanished", {
+        bindingId,
+        params: { reason: hold.reason, anomalyId: snap.anomalyId },
+      });
+    }
+    return out;
   }
 
   /** What admit would answer, setting nothing: a dry-run shows the guards that would stop it. */
@@ -291,6 +336,11 @@ export class Limits {
       holds.push("guard_mass_status");
     if (counts.backlog > c.backlog) holds.push("guard_backlog");
     return { holds, counts };
+  }
+
+  /** What `reason` holds in `planned` now (a count drop's confirming read, Holds.recheck). */
+  anomaly(bindingId: string, reason: HoldReason, planned: PlannedWork): AnomalySnapshot {
+    return this.#snapshot(bindingId, reason, planned);
   }
 
   /** What `reason` holds in `planned` now: its items (A§7.1), or `opaque` when the plan gives none. */
@@ -424,9 +474,15 @@ export class Limits {
     holds: readonly HoldReason[],
     counts: Readonly<Record<string, number>>,
     anomaly: (reason: HoldReason) => AnomalySnapshot,
+    countDrop: Readonly<Record<string, number>> = {},
   ) {
     const h = new Holds(this.db, this.now);
-    for (const reason of holds) h.set(bindingId, reason, { ...counts, anomaly: anomaly(reason) });
+    for (const reason of holds)
+      h.set(bindingId, reason, {
+        ...counts,
+        ...(reason === "guard_count_drop" ? countDrop : {}),
+        anomaly: anomaly(reason),
+      });
     new Journal(this.db, this.now).append("error", "guard.limit", {
       bindingId,
       params: { holds: holds.join(", "), ...counts },

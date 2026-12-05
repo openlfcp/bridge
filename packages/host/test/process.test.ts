@@ -11,9 +11,11 @@ import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { snapshot } from "../src/db/acceptances.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
+import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
@@ -1015,5 +1017,46 @@ describe("background passes that reject (svc-16)", () => {
       bumpControl(b.db);
       intervals[1]?.();
     }, intervals);
+  });
+  it("a count drop's recheck", async () => {
+    const rechecks: (() => void)[] = [];
+    b = await bridge();
+    await b.task("Buy milk");
+    const proc = processOf({
+      timers: {
+        setTimeout: (fn: () => void, ms: number) => {
+          if (ms !== RECHECK_MS) return setTimeout(fn, ms);
+          rechecks.push(fn);
+          return rechecks.length;
+        },
+        clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout),
+        setInterval: () => 0,
+        clearInterval: () => {},
+      },
+    });
+    await proc.start();
+    await quiet(proc);
+    // A held count drop: its pass schedules the recheck.
+    new Holds(b.db).set("b", "guard_count_drop", {
+      anomaly: snapshot("b", "guard_count_drop", "opaque"),
+    });
+    expect(await proc.pass("b")).toMatchObject({ kind: "held" });
+    expect(rechecks).toHaveLength(1);
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // The recheck's ownership lookup times out on a stalled helper.
+      b.t.find = () =>
+        Promise.reject(Object.assign(new Error("stalled"), { code: "eventkit_timeout" }));
+      rechecks[0]?.();
+      await new Promise((x) => setTimeout(x, 60));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(seen).toEqual([]);
+    expect(b.db.prepare("SELECT binding_id FROM journal WHERE key = 'pass.failed'").all()).toEqual([
+      { binding_id: "b" },
+    ]);
   });
 });

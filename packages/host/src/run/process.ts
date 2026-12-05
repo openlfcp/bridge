@@ -166,6 +166,8 @@ export class BridgeProcess {
   readonly #running = new Map<string, Promise<PassOutcome>>();
   readonly #again = new Set<string>();
   readonly #scheduled = new Map<string, { handle: unknown; first: number }>();
+  /** The rechecks of a held count drop (A§7.2), one waiting per binding. */
+  readonly #rechecks = new Map<string, unknown>();
   /** The pass triggers: off first at stop. */
   #triggers: (() => void)[] = [];
   /** Delivery and access: on from before the SDK starts until after it stopped (§5.2, §5.9). */
@@ -324,6 +326,8 @@ export class BridgeProcess {
     if (this.#control !== undefined) this.#timers.clearInterval(this.#control);
     for (const sc of this.#scheduled.values()) this.#timers.clearTimeout(sc.handle);
     this.#scheduled.clear();
+    for (const h of this.#rechecks.values()) this.#timers.clearTimeout(h);
+    this.#rechecks.clear();
     this.#again.clear();
     const errors: unknown[] = [];
     // A support command in flight finishes first (its own failure is its caller's); the passes
@@ -453,9 +457,14 @@ export class BridgeProcess {
     const applied = await this.#links.apply(b.id, r.plan, {
       executor: this.#executor,
       guards: r.guards,
+      countDrop: r.countDrop,
       runId: r.runId,
+      complete: r.complete,
     });
-    if (applied.kind === "held") return { kind: "held", runId: r.runId, holds: applied.holds };
+    if (applied.kind === "held") {
+      if (applied.holds.includes("guard_count_drop")) this.#recheck(b.id);
+      return { kind: "held", runId: r.runId, holds: applied.holds };
+    }
     const recorded = recordDecisions(this.#o.db, r.plan, this.#now);
     const outcomes: Outcome[] = [];
     for (const i of applied.prepared) outcomes.push(await this.#executor.run(i.id));
@@ -634,13 +643,38 @@ export class BridgeProcess {
     });
   }
 
+  /**
+   * A§7.2: a held count drop is looked at again every RECHECK_MS (three times in its first 30
+   * minutes); its question waits for those rechecks (Questions.of).
+   */
+  #recheck(bindingId: string): void {
+    if (this.#stopping || this.#rechecks.has(bindingId)) return;
+    const handle = this.#timers.setTimeout(() => {
+      this.#rechecks.delete(bindingId);
+      this.#background(this.pass(bindingId), bindingId);
+    }, RECHECK_MS);
+    this.#rechecks.set(bindingId, handle);
+  }
+
   /** wake (§2.2, §5.3, §6.5): ownership unchecked until checked again; the network back; a full pass. */
   async #wake(): Promise<void> {
+    // A count drop seen before the sleep is asked only after a recheck after it (A§7.2).
+    markWake(this.#o.db, this.#now());
     this.#ownership.reset();
     for (const i of this.#installations.values()) i.host.networkBack();
     await this.#ownership.checkAll();
     await this.passAll();
   }
+}
+
+/** The interval of a held count drop's rechecks (A§7.2: up to 3 in 30 minutes). */
+export const RECHECK_MS = 10 * 60_000;
+
+/** The host saw a wake at `now` (meta `last_wake_at`, Questions.of). */
+export function markWake(db: BridgeDatabase, now: number): void {
+  db.prepare(
+    "INSERT INTO meta (key, value) VALUES ('last_wake_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+  ).run(new Date(now).toISOString());
 }
 
 /**

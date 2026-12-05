@@ -76,6 +76,10 @@ export type DryRunResult =
       /** The guards that would stop this pass (§7.2), none set. */
       readonly guards: readonly HoldReason[];
       readonly guardCounts: Readonly<Record<string, number>>;
+      /** The sides whose `linked` count fell past the threshold, with their counts (A§7.2). */
+      readonly countDrop: Readonly<Record<string, number>>;
+      /** The list's snapshot complete and LFCP live: a plan that can show an anomaly gone. */
+      readonly complete: boolean;
     }
   | {
       readonly kind: "refused";
@@ -297,16 +301,22 @@ export class Pass {
     });
     const guards: HoldReason[] = admission.ok ? [] : [...admission.holds];
     const previous = this.#previousCounts(b.id);
-    if (
-      previous !== undefined &&
-      (limits.wouldDrop(previous.linkedApple, p.counts.linkedApple) ||
-        limits.wouldDrop(previous.linkedLfcp, p.counts.linkedLfcp))
-    )
-      guards.push("guard_count_drop");
+    const countDrop: Record<string, number> = {};
+    if (previous !== undefined) {
+      if (limits.wouldDrop(previous.linkedApple, p.counts.linkedApple))
+        Object.assign(countDrop, {
+          apple: p.counts.linkedApple,
+          appleBefore: previous.linkedApple,
+        });
+      if (limits.wouldDrop(previous.linkedLfcp, p.counts.linkedLfcp))
+        Object.assign(countDrop, { lfcp: p.counts.linkedLfcp, lfcpBefore: previous.linkedLfcp });
+    }
+    if (Object.keys(countDrop).length > 0) guards.push("guard_count_drop");
     for (const h of p.holds) guards.push(h);
     const guardCounts = admission.ok ? {} : admission.counts;
     this.#record(kind, runId, b.id, started, "planned", { ...p.counts, guards }, p);
-    return { kind: "planned", runId, plan: p, guards, guardCounts };
+    const complete = snapshot.complete && lfcp.live;
+    return { kind: "planned", runId, plan: p, guards, guardCounts, countDrop, complete };
   }
 
   /**
