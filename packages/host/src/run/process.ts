@@ -19,6 +19,7 @@ import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import type { BatchStatus, Receipt } from "@openlfcp/client";
 import { fromHex, type PrincipalId, type ResourceId, resourceId, toHex } from "@openlfcp/core";
 import type { ControlPort } from "../control/client.js";
+import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
@@ -107,6 +108,11 @@ export interface BridgeProcessOptions {
    * by `stop` / `resume` / `resume --accept` from another process wakes a full pass.
    */
   readonly controlEveryMs?: number;
+  /**
+   * How many times the helper stalled on `binding`'s list so far (run/machine.ts ListStalls): a
+   * pass during which it grew did not recover a [Try again] of helper_stall (A§7.2).
+   */
+  readonly stallsOf?: (binding: string) => number;
   /** Holds lifted by a person since the last look (helper_unavailable: the supervisor resumes). */
   readonly onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
   readonly timers?: {
@@ -165,6 +171,13 @@ export class BridgeProcess {
   readonly #installations: ReadonlyMap<string, InstallationPorts>;
   readonly #running = new Map<string, Promise<PassOutcome>>();
   readonly #again = new Set<string>();
+  /**
+   * Work an applying pass does once it reads Reminders (a partly-synced Try again's reconsidered
+   * changes), with the request's order: only a pass whose read starts after it may run it.
+   */
+  readonly #before = new Map<string, { readonly run: () => void; readonly at: number }>();
+  /** Orders the `#before` requests against the reads of the passes. */
+  #seq = 0;
   readonly #scheduled = new Map<string, { handle: unknown; first: number }>();
   /** The rechecks of a held count drop (A§7.2), one waiting per binding. */
   readonly #rechecks = new Map<string, unknown>();
@@ -329,6 +342,7 @@ export class BridgeProcess {
     for (const h of this.#rechecks.values()) this.#timers.clearTimeout(h);
     this.#rechecks.clear();
     this.#again.clear();
+    this.#before.clear();
     const errors: unknown[] = [];
     // A support command in flight finishes first (its own failure is its caller's); the passes
     // gated behind it then run, without effects (#stopping).
@@ -379,12 +393,27 @@ export class BridgeProcess {
       gate === undefined ? this.#passNow(bindingId) : gate.then(() => this.#passNow(bindingId))
     ).finally(() => {
       this.#running.delete(bindingId);
+      // The follow-up pass is nobody's to await: its failure is journaled, not left to end the host.
       if (this.#again.delete(bindingId) && !this.#stopping) {
         this.#background(this.pass(bindingId), bindingId);
       }
     });
     this.#running.set(bindingId, p);
     return p;
+  }
+
+  /**
+   * A pass nobody awaits (a control op): its failure is journaled, not left to end the host.
+   * `before` runs in the binding's next applying pass once it has read the list, so a pass
+   * skipped, failed or dry before that leaves its work for the next one. A pass whose read began
+   * before the request does not run it: its snapshot may predate what the person saw.
+   */
+  passInBackground(bindingId: string, before?: () => void): Promise<PassOutcome | undefined> {
+    if (before !== undefined) this.#before.set(bindingId, { run: before, at: ++this.#seq });
+    const p = this.pass(bindingId);
+    this.#background(p, bindingId);
+    // Its outcome for a caller that waits (a skipped pass is asked again); never its failure.
+    return p.catch(() => undefined);
   }
 
   /** A trigger: the binding's pass after debounceMs of quiet, at most maxDelayMs after the first. */
@@ -437,6 +466,7 @@ export class BridgeProcess {
     // link transitions, which may supersede it (review PR 9b #31).
     if (this.#o.transport.status().state === "ok") await this.#executor.settle(b.id);
     const apply = b.state === "active" && this.#writable(b.id);
+    const stalls = this.#o.stallsOf?.(b.id) ?? 0;
     const pass = new Pass({
       db: this.#o.db,
       transport: this.#o.transport,
@@ -446,14 +476,27 @@ export class BridgeProcess {
       timeZone: this.#timeZone(),
       now: this.#now,
     });
-    const r = await pass.plan(b.id, apply ? "apply" : "dry");
+    // Once the list is read: a snapshot that fails, or a dry pass, leaves the work for the next
+    // pass (A§7.2); a request made after this read began waits for a read of its own.
+    const readAt = ++this.#seq;
+    const r = await pass.plan(b.id, apply ? "apply" : "dry", () => {
+      const before = this.#before.get(b.id);
+      if (!apply || before === undefined || before.at > readAt) return;
+      // A standing hold stops this pass before it delivers anything (LinkApplier): the work
+      // stays for the pass after the hold is accepted, or the refusal would vanish undelivered.
+      if (this.#holds.of(b.id).some((h) => h.reason !== "import_ambiguous")) return;
+      this.#before.delete(b.id);
+      before.run();
+    });
     if (r.kind !== "planned") return { kind: "refused", runId: r.runId, reason: r.reason };
-    if (!apply)
+    if (!apply) {
+      this.#stallFree(b.id, stalls);
       return {
         kind: "dry",
         runId: r.runId,
         why: b.state === "pending_dry_run" ? "pending_dry_run" : "gate",
       };
+    }
     const applied = await this.#links.apply(b.id, r.plan, {
       executor: this.#executor,
       guards: r.guards,
@@ -462,6 +505,7 @@ export class BridgeProcess {
       complete: r.complete,
     });
     if (applied.kind === "held") {
+      this.#stallFree(b.id, stalls);
       if (applied.holds.includes("guard_count_drop")) this.#recheck(b.id);
       return { kind: "held", runId: r.runId, holds: applied.holds };
     }
@@ -470,7 +514,18 @@ export class BridgeProcess {
     for (const i of applied.prepared) outcomes.push(await this.#executor.run(i.id));
     // This binding's queue only: another binding's waits for its own plan and transitions.
     for (const o of await this.#executor.runDue(b.id)) outcomes.push(o);
+    this.#stallFree(b.id, stalls);
     return { kind: "applied", runId: r.runId, outcomes, recorded };
+  }
+
+  /**
+   * The pass ended without a stall on the list (its read and its effects, `before` the helper's
+   * stall count at its start): a [Try again] of helper_stall before it did not fail (A§7.2).
+   */
+  #stallFree(bindingId: string, before: number): void {
+    if ((this.#o.stallsOf?.(bindingId) ?? 0) !== before) return;
+    if (this.#holds.has(bindingId, "helper_stall")) return;
+    new TryAgain(this.#o.db, this.#now).recovered(bindingId, "helper_stall");
   }
 
   // ------------------------------------------------------------------ gates and lookups
@@ -614,6 +669,8 @@ export class BridgeProcess {
    */
   #lookAtControl(): void {
     if (this.#stopping) return;
+    // Q12 (E-047): the one automatic try out of Safe Mode, an hour after it came on.
+    if (this.#runs.autoExit()) this.#background(this.passAll());
     const now = this.#controlState();
     if (now === this.#controlSeen) return;
     this.#controlSeen = now;
@@ -626,9 +683,26 @@ export class BridgeProcess {
   }
 
   /**
-   * A pass nobody awaits (a timer, a trigger, wake): its rejection (an ownership lookup timing out
+   * A [Try again] in this process lifted `reason` (control/retry-helper.ts): delivered now, not by
+   * the next look at the control state, which misses a hold set and lifted between two looks.
+   */
+  holdLifted(reason: string): void {
+    if (this.#stopping) return;
+    // Holds lifted since the last look otherwise (support's resume --accept) go along with it.
+    const holds = this.#holdKeys();
+    const lifted = new Set<string>([reason]);
+    for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
+    this.#holdsSeen = holds;
+    // Seen: the next look does not take the same lift for another command.
+    this.#controlSeen = this.#controlState();
+    this.#o.onHoldsLifted?.(lifted);
+    this.#background(this.passAll());
+  }
+
+  /**
+   * A pass nobody awaits (a timer, a trigger, wake, a [Try again], Safe Mode's auto exit): its rejection (an ownership lookup timing out
    * on a stalled helper) is journaled as pass.failed and the host keeps running; an unhandled
-   * rejection would end it.
+   * rejection would end it. The stall handler sets the hold back, which counts a try as failed.
    */
   #background(p: Promise<unknown>, bindingId?: string): void {
     p.catch((e: unknown) => {

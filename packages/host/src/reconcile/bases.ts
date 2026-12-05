@@ -12,6 +12,7 @@
 
 import type { Plan } from "@openlfcp/bridge-reminders/adapter";
 import type { BridgeDatabase } from "../db/database.js";
+import { settleRetried } from "../lfcp/delivery.js";
 
 export function recordDecisions(
   db: BridgeDatabase,
@@ -47,6 +48,8 @@ export function recordDecisions(
         n += shadow.run(JSON.stringify(d.shadow), at, plan.bindingId, d.taskId, d.field).changes;
       }
     }
+    // Bases no intent finalized: a refused intent a [Try again] reopened may be done (A§7.2).
+    settleRetried(db, plan.bindingId, now);
   }).immediate();
   return n;
 }

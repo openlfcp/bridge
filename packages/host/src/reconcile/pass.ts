@@ -33,9 +33,11 @@ import {
 } from "@openlfcp/bridge-reminders/adapter";
 import { fromHex, type PrincipalId, resourceId } from "@openlfcp/core";
 import { sectionEnd } from "@openlfcp/shared-objects/sections";
+import { Attention } from "../db/attention.js";
 import { Authorizations } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
 import type { HoldReason } from "../db/holds.js";
+import { Journal } from "../db/journal.js";
 import { Limits } from "../executor/limits.js";
 import { importTaskFactory } from "./import-task.js";
 import { type LfcpReader, sectionView } from "./section-view.js";
@@ -66,7 +68,9 @@ export type DryRunRefusal =
   /** The filter needs me and the person's root is not known (not paired). */
   | "identity_unknown"
   | "transport"
-  | "snapshot_failed";
+  | "snapshot_failed"
+  /** Reminders says the binding's list is gone: needs-attention list_missing (A§7.3). */
+  | "list_missing";
 
 export type DryRunResult =
   | {
@@ -148,9 +152,14 @@ export class Pass {
 
   /**
    * A pass's plan, recorded as a run of `kind`: "dry" (a dry run, what approve reads) or "apply"
-   * (the run process plans to apply it; PR 9b).
+   * (the run process plans to apply it; PR 9b). `afterSnapshot` runs once the list is read,
+   * before the stored state is: a plan refused before that leaves its work undone.
    */
-  async plan(bindingId: string, kind: "dry" | "apply"): Promise<DryRunResult> {
+  async plan(
+    bindingId: string,
+    kind: "dry" | "apply",
+    afterSnapshot?: () => void,
+  ): Promise<DryRunResult> {
     const runId = randomUUID();
     const started = new Date(this.#now()).toISOString();
     const refused = (reason: DryRunRefusal, detail?: string): DryRunResult => {
@@ -170,6 +179,9 @@ export class Pass {
     if (b.state !== "pending_dry_run" && b.state !== "active")
       return refused("binding_state", b.state);
     if (b.target_ref === null) return refused("no_list");
+    // A list confirmed gone stops the binding until support (Remove from Reminders, A§7.3).
+    const attention = new Attention(db, this.#now);
+    if (attention.raised(b.id).includes("list_missing")) return refused("list_missing");
     const filter: FilterMode = isFilterMode(b.filter_mode) ? b.filter_mode : "default";
     const me = await this.#o.me(b.installation_id);
     if (me === undefined && needsMe(filter)) return refused("identity_unknown", filter);
@@ -191,8 +203,17 @@ export class Pass {
     try {
       snapshot = await t.snapshot(b.target_ref as Parameters<RemindersTransport["snapshot"]>[0]);
     } catch (e) {
+      if (e instanceof TransportReadError && e.code === "list_not_found") {
+        if (attention.raise(b.id, "list_missing"))
+          new Journal(db, this.#now).append("error", "attention.list_missing", {
+            bindingId: b.id,
+            params: { list: b.target_ref },
+          });
+        return refused("list_missing");
+      }
       return refused("snapshot_failed", e instanceof TransportReadError ? e.code : String(e));
     }
+    afterSnapshot?.();
 
     const links = (
       db
@@ -217,7 +238,9 @@ export class Pass {
     const bases = new Map<string, Map<Field, FieldBase>>();
     for (const r of db
       .prepare(
-        "SELECT task_id, field, lfcp_proj_json, lfcp_shadow_json, apple_proj_json FROM bases WHERE binding_id = ?",
+        `SELECT s.task_id, s.field, s.lfcp_proj_json, s.lfcp_shadow_json, s.apple_proj_json,
+           i.state = 'refused' AS refused, i.kind = 'create_task' AS created
+           FROM bases s LEFT JOIN intents i ON i.id = s.intent_id WHERE s.binding_id = ?`,
       )
       .all(b.id) as {
       task_id: string;
@@ -225,6 +248,8 @@ export class Pass {
       lfcp_proj_json: string | null;
       lfcp_shadow_json: string | null;
       apple_proj_json: string | null;
+      refused: number | null;
+      created: number | null;
     }[]) {
       const m = bases.get(r.task_id) ?? new Map<Field, FieldBase>();
       bases.set(r.task_id, m);
@@ -233,6 +258,7 @@ export class Pass {
         lfcpProj: parse(r.lfcp_proj_json) ?? null,
         appleProj: parse(r.apple_proj_json) ?? null,
         ...(shadow === undefined ? {} : { lfcpShadow: shadow }),
+        ...(r.refused === 1 ? { refused: r.created === 1 ? "create" : true } : {}),
       });
     }
     const open = new Set(

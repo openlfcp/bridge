@@ -11,10 +11,14 @@ import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
+import { deliver } from "../src/lfcp/delivery.js";
+import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
+import { currentLfcp } from "../src/reconcile/handler.js";
 import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
@@ -40,6 +44,7 @@ function processOf(
     stopped?: () => boolean;
     shuttingDown?: () => boolean;
     onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
+    stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
     timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
   } = {},
@@ -82,6 +87,7 @@ function processOf(
     maxDelayMs: 20,
     controlEveryMs: o.controlEveryMs ?? 60_000,
     ...(o.onHoldsLifted === undefined ? {} : { onHoldsLifted: o.onHoldsLifted }),
+    ...(o.stallsOf === undefined ? {} : { stallsOf: o.stallsOf }),
     ...(o.timers === undefined ? {} : { timers: o.timers }),
   });
   return p;
@@ -575,6 +581,436 @@ describe("review PR 9b", () => {
     await sleep(60);
     await proc.idle();
     expect(lifted).toContain("helper_unavailable");
+  });
+
+  it("a Try again between two looks at the control state still reaches the supervisor hook", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    // No look at the control state comes within the test: only the try's own delivery counts.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_unavailable");
+    await proc.idle();
+    expect(lifted).toEqual(["helper_unavailable"]);
+    expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
+  });
+
+  it("a Try again is handled once: the next look at the control state passes no more", async () => {
+    b = await bridge();
+    new Holds(b.db).set("b", "helper_stall");
+    const proc = processOf({ controlEveryMs: 50 });
+    await proc.start();
+    await quiet(proc);
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    // A pass after this one would time out on the ownership lookup.
+    const find = b.t.find.bind(b.t);
+    let reads = 0;
+    b.t.find = async () => {
+      reads++;
+      throw new Error("eventkit_timeout");
+    };
+    try {
+      await sleep(150);
+      await proc.idle();
+    } finally {
+      b.t.find = find;
+    }
+    expect(reads).toBe(0);
+  });
+
+  it("a Try again delivers with it a hold support lifted since the last look at the control state", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    const holds = new Holds(b.db);
+    holds.set("b", "helper_unavailable");
+    holds.set("b", "helper_stall");
+    // No look at the control state comes within the test.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    holds.accept("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    expect(lifted.sort()).toEqual(["helper_stall", "helper_unavailable"]);
+  });
+
+  it("a Try again whose pass fails in the background is journaled, not left unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    // The helper stalls again: the ownership lookup of the try's pass times out.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("timed out");
+    };
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as {
+      n: number;
+    };
+    expect(failed.n).toBe(1);
+  });
+
+  it("a Try again's follow-up pass queued behind one in flight fails in the journal, not unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    let reads = 0;
+    let finish: () => void = () => {};
+    const blocked = new Promise<void>((r) => {
+      finish = r;
+    });
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (...args: Parameters<typeof find>) => {
+      reads++;
+      if (reads > 1) throw new Error("timed out");
+      await blocked;
+      return find(...args);
+    };
+    // A pass in flight past the helper_stall gate; the hold is set, then a Try again lifts it.
+    const inFlight = proc.pass("b");
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    finish();
+    await inFlight;
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    expect(reads).toBe(2);
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+  });
+
+  it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
+    b = await bridge();
+    let stalls = 0;
+    const proc = processOf({ stallsOf: () => stalls });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    const recovered = () =>
+      (
+        b.db.prepare("SELECT recovered_at FROM try_again WHERE reason = 'helper_stall'").get() as {
+          recovered_at: string | null;
+        }
+      ).recovered_at;
+    // The plan reads the list; items.create then stalls on it.
+    await b.task("Buy milk");
+    const apply = b.t.apply.bind(b.t);
+    b.t.apply = async (...a: Parameters<typeof apply>) => {
+      stalls++;
+      return apply(...a);
+    };
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).toBeNull();
+    b.t.apply = apply;
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).not.toBeNull();
+  });
+});
+
+describe("a partly-synced Try again (A§7.2)", () => {
+  /**
+   * A title edit in Apple the server refused: one partly-synced field. `keepOptimistic`: the
+   * replica keeps the refused value (the client's terminal NACK), else it shows LFCP's again.
+   * `complete`: the refused edit completes the reminder instead. `lfcpTitle`: a newer LFCP edit
+   * the replica shows by the time the rejection is reported.
+   */
+  async function refusedTitle(keepOptimistic = false, complete = false, lfcpTitle?: string) {
+    b = await bridge();
+    const task = await b.task("Original title");
+    await b.sync();
+    const reminder = b.reminders().find((r) => r.title === "Original title");
+    if (reminder === undefined) throw new Error("no reminder");
+    b.person.edit(reminder.ref, complete ? { completed: true } : { title: "From Apple" });
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined) throw new Error("no intent");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    if (lfcpTitle !== undefined) await b.edit(setTitle(b.now(task.id), lfcpTitle));
+    else if (!keepOptimistic) await b.edit(setTitle(b.now(task.id), "Original title"));
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({
+      db: b.db,
+      pass: (x, before) => proc.passInBackground(x, before),
+    });
+    const tryAgainNow = () =>
+      op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
+    return { task, proc, tryAgainNow };
+  }
+
+  it("Reminders not answering: the refused change stays partly-synced until a pass sends it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    // The pass is skipped: the request stays open and is run again (C's repeatable code).
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // Reminders back: the pass it runs reconsiders the refused change and sends it.
+    b.t.setStatus({ state: "ok" });
+    for (let i = 0; i < 300 && partlySynced(b.db, "b") > 0; i++) await sleep(10);
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a list snapshot that fails leaves the change partly-synced for the next pass", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The next pass reads the list: the refused change is reconsidered and sent.
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a dry pass leaves the refused change partly-synced and its base with the refused intent", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.db.prepare("UPDATE bindings SET verification = 0").run();
+    const owner = () =>
+      b.db
+        .prepare(
+          "SELECT intent_id FROM bases WHERE binding_id = 'b' AND task_id = ? AND field = 'title'",
+        )
+        .get(task.id);
+    const refusedOwner = owner();
+    expect(refusedOwner).toMatchObject({ intent_id: expect.any(String) });
+    const dry = runsOf("dry");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    expect(runsOf("dry")).toBe(dry + 1);
+    expect(owner()).toEqual(refusedOwner);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("an incomplete list read leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => ({
+      ...(await snapshot(...a)),
+      complete: false,
+      items: [],
+    });
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a pass a new guard holds leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      const current = await snapshot(...a);
+      return { ...current, items: current.items.filter((i) => i.title !== "From Apple") };
+    };
+    b.db
+      .prepare(
+        "UPDATE runs SET stats_json = json_set(stats_json, '$.linkedApple', 100) WHERE kind = 'apply'",
+      )
+      .run();
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(new Holds(b.db).has("b", "guard_count_drop")).toBe(true);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a newer LFCP edit made before the rejection wins over the refused change (B14)", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(false, false, "New LFCP title");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("New LFCP title");
+    expect(b.reminders().map((r) => r.title)).toContain("New LFCP title");
+    expect(partlySynced(b.db, "b")).toBe(0);
+  });
+
+  it("a refused import the replica still shows is sent again", async () => {
+    b = await bridge();
+    await b.sync();
+    b.person.create(b.list.id, "From Apple");
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined || refused.kind !== "create_task") throw new Error("no import");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({ db: b.db, pass: (x, before) => proc.passInBackground(x, before) });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(
+      b.db.prepare("SELECT kind, state FROM intents WHERE direction = 'to_lfcp' ORDER BY id").all(),
+    ).toEqual([
+      { kind: "create_task", state: "refused" },
+      { kind: "update_task", state: "finalized" },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
+  });
+
+  it("a refused change the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true);
+    expect(b.now(task.id).title).toBe("From Apple");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
+  });
+
+  it("a refused completion the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true, true);
+    expect(b.now(task.id).status).toBe("done");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).status).toBe("done");
+  });
+
+  it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    new Holds(b.db).set("b", "guard_backlog");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The hold gone: the next pass reconsiders the refused change and sends it.
+    new Holds(b.db).lift("b", "guard_backlog");
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a Try again during a list read waits for a read that starts after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const reminder = b.reminders().find((r) => r.title === "From Apple");
+    if (reminder === undefined) throw new Error("no reminder");
+    const snapshot = b.t.snapshot.bind(b.t);
+    let captured = () => {};
+    const read = new Promise<void>((r) => (captured = r));
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    // The first read captures the Apple edit, then waits; every later read times out.
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      if (++reads !== 1) throw new Error("eventkit_timeout");
+      const stale = await snapshot(...a);
+      captured();
+      await gate;
+      return stale;
+    };
+    const inFlight = proc.pass("b");
+    await read;
+    let asked: ReturnType<typeof tryAgainNow> | undefined;
+    try {
+      // The person reverts the edit in Reminders, then asks to try again; the op waits for the
+      // binding's pass, which waits for the read in flight.
+      b.person.edit(reminder.ref, { title: "Original title" });
+      asked = tryAgainNow();
+    } finally {
+      release();
+    }
+    expect(await asked).toEqual({ state: "applied" });
+    await inFlight;
+    await quiet(proc);
+    b.t.snapshot = snapshot;
+    expect(reads).toBeGreaterThan(1);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("an ownership lookup that times out is journaled, not unhandled; the change stays partly-synced", async () => {
+    const { proc, tryAgainNow } = await refusedTitle();
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+    expect(partlySynced(b.db, "b")).toBe(1);
   });
 });
 

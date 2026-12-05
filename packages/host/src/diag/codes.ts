@@ -164,6 +164,12 @@ const WORDS = [
   "helper_unavailable",
   "import_ambiguous",
   "import_released",
+  // needs-attention codes beyond the holds (A§7.3, E-043)
+  "shared_item",
+  "bootstrap.list.unknown",
+  "bootstrap.marker.unknown",
+  "list_missing",
+  "safe_mode",
   "in_flight",
   "incomplete",
   "installation_not_active",

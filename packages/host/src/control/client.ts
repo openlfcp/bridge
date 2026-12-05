@@ -33,6 +33,7 @@ import {
   serviceControlCleanup,
 } from "@openlfcp/shared-objects/service-control";
 import type { BridgeDatabase } from "../db/database.js";
+import { needsAttention, shownState } from "../needs-attention.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
 import { bindingStatus } from "./status.js";
@@ -66,6 +67,7 @@ export type OpOutcome =
   | { readonly wait: true };
 
 type Entry = ServiceControlRequest | ServiceControlAnswer;
+type Status = { readonly state: string; readonly message?: string };
 type Refusal = { state: "rejected" | "stale" | "failed"; code: string } | undefined;
 
 export interface OpHandler {
@@ -99,7 +101,7 @@ export interface ControlClientOptions {
   readonly questionKinds?: readonly string[];
   /** `service` (A§3.2) but `protocol`. */
   readonly service: () => Readonly<Record<string, unknown>>;
-  readonly status: () => { readonly state: string; readonly message?: string };
+  readonly status: () => Status;
   readonly now?: () => number;
   readonly tickMs?: number;
   readonly onError?: (e: unknown) => void;
@@ -151,7 +153,10 @@ const changedFields = (
   const out = Object.fromEntries(
     Object.entries(want)
       .map(([k, v]) => [k, keep(h[k], v)] as const)
-      .filter(([k, v]) => h[k] === undefined || canon(v) !== canon(h[k])),
+      // null deletes an optional field (needsAttention): written only while `C` holds one.
+      .filter(([k, v]) =>
+        v === null ? h[k] !== undefined : h[k] === undefined || canon(v) !== canon(h[k]),
+      ),
   );
   return Object.keys(out).length === 0 ? undefined : out;
 };
@@ -280,10 +285,14 @@ export class ControlClient {
     }
   }
 
-  /** One tick, after the one in flight. */
+  /**
+   * One tick, after the one in flight. The status is read now, not when the tick runs: a brief
+   * state (a helper restart, A§3.5) seen while an earlier write holds the queue is still published.
+   */
   tick(): Promise<void> {
+    const status = this.#o.status();
     this.#queue = this.#queue
-      .then(() => (this.#stopped ? undefined : this.#tick()))
+      .then(() => (this.#stopped ? undefined : this.#tick(status)))
       .catch((e) => this.#o.onError?.(e));
     return this.#queue;
   }
@@ -309,7 +318,7 @@ export class ControlClient {
       .all(this.#o.installation, this.#o.installation);
   }
 
-  async #tick(): Promise<void> {
+  async #tick(st: Status): Promise<void> {
     const s = this.#o.port.state();
     if (s === undefined) return;
     this.#sync(s);
@@ -325,11 +334,15 @@ export class ControlClient {
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
     const events = [...this.#events(s, at), ...this.#ask(s, at)];
-    const intents = [...events, ...this.#publish(s, now, at, events.length > 0)];
+    const intents = [...events, ...this.#publish(s, now, at, events.length > 0, st)];
     if (intents.length > 0) {
       await this.#commit(intents);
       this.#told(s, intents);
     }
+    // The status read at the tick's call is gone by now: the current one goes next.
+    const live = this.#o.status();
+    if (!this.#stopping && (live.state !== st.state || live.message !== st.message))
+      void this.tick();
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
       this.#cleanedAt = now;
       const supersededAt = (qid: string) => this.#supersededAt(qid);
@@ -690,6 +703,7 @@ export class ControlClient {
     now: number,
     at: string,
     writing: boolean,
+    st: Status,
   ): ServiceControlIntent[] {
     const out: ServiceControlIntent[] = [];
     const fresh: Record<string, unknown> = {
@@ -710,9 +724,11 @@ export class ControlClient {
       const st = bindingStatus(this.#o.db, b.id);
       if (ref === undefined || st === undefined) continue;
       const checked = Date.parse(st.lastCompleteCheckAt ?? "");
+      const attention = needsAttention(this.#o.db, b.id);
       const fields = changedFields(
         {
-          state: b.state,
+          // needs-attention and partly-synced over the stored state (A§6.1, §7.2–7.3).
+          state: shownState(this.#o.db, b.id, b.state),
           generation: st.generation,
           list: b.list ?? "",
           filter: b.filter,
@@ -720,6 +736,7 @@ export class ControlClient {
           pending: st.pending,
           refused: st.refused,
           unconfirmed: st.unconfirmed,
+          needsAttention: attention === undefined ? null : { code: attention.code },
         },
         s.bindings[ref],
       );
@@ -734,7 +751,6 @@ export class ControlClient {
         out.push(put());
       else lazy.push({ intent: "binding.put", binding: ref, fields });
     }
-    const st = this.#o.status();
     const cur = s.status as
       | { state?: string; since?: string; heartbeatAt?: string; message?: string }
       | undefined;

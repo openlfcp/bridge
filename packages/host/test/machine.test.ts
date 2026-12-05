@@ -219,4 +219,17 @@ describe("R-001 live run 2: a helper that stalled on a store call", () => {
     t = 60_000 + 5 * 60_000 + 1;
     expect(stalls.record("L2")).toBe(1);
   });
+
+  it("a stall on an item ref (no list) counts toward every list's total: no Try again recovers through it", () => {
+    const stalls = new ListStalls();
+    const onEvent = helperStallHandler({
+      journal: new Journal(openBridgeDatabase(":memory:")),
+      restart: async () => {},
+      lists: { bindingsOf: () => ["b1"], holds: new Holds(openBridgeDatabase(":memory:")), stalls },
+    });
+    expect(stalls.total("L1")).toBe(0);
+    onEvent({ event: "stalled", op: "items.update", timeoutS: 30 });
+    expect(stalls.total("L1")).toBe(1);
+    expect(stalls.total("L2")).toBe(1);
+  });
 });

@@ -16,6 +16,7 @@ import { type BatchStatus, receiptOf } from "@openlfcp/client";
 import { generateObjectId, type ResourceId, toHex } from "@openlfcp/core";
 import { createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { retryHelperOp } from "../src/control/retry-helper.js";
 import {
   type BridgeDatabase,
   bindingStatus,
@@ -27,11 +28,10 @@ import {
   offlineTestPort,
   openBridgeDatabase,
   Pass,
-  retryRejected,
+  retryRefused,
   SectionHost,
   transportStateKV,
 } from "../src/index.js";
-import { retryHelperOp } from "../src/run/retry-op.js";
 import { installation, memory, offline, ownedSection } from "./support/lfcp.js";
 
 const me = installation();
@@ -374,6 +374,16 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(deliver(db, rejected, { current: currentLfcp(() => host.replica(R)) })).toBe("refused");
     return { task, i1 };
   }
+  // The run process's pass: `before` (the admitted refusals reopened) runs once it read the list.
+  const opWith = (run: () => Promise<unknown>) =>
+    retryHelperOp({
+      db,
+      pass: async (_binding, before) => {
+        before();
+        return run();
+      },
+    });
+  const entry = { generation: 1 } as never;
 
   it("rejection, reminder edited again, retry: one new to_lfcp intent; without retry the field stays held", async () => {
     const { task, i1 } = await rejectedTitle();
@@ -381,12 +391,12 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect((await sync()).prepared).toEqual([]);
     // The request path: the op handler resolves the conflict and runs the binding's pass.
     let again: Awaited<ReturnType<typeof sync>> | undefined;
-    const op = retryHelperOp(db, async () => {
+    const op = opWith(async () => {
       again = await sync();
     });
-    expect(op.check?.({} as never, "b")).toBeUndefined();
-    expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
-    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    expect(op.check?.(entry, "b")).toBeUndefined();
+    expect(op.check?.(entry, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+    const effectIds = op.plan?.(entry, "b", "answer") ?? [];
     expect(effectIds).toHaveLength(1);
     expect(
       await op.run({
@@ -398,7 +408,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
       state: "applied",
     });
     expect(db.prepare("SELECT kind, resolution FROM conflicts").all()).toEqual([
-      { kind: "lfcp_rejected", resolution: "try_again" },
+      { kind: "lfcp_rejected", resolution: "retried" },
     ]);
     if (again === undefined) throw new Error("no pass");
     expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
@@ -410,11 +420,15 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
   it("a request covers the failures of its admission only; a denied effect changes nothing", async () => {
     const { task } = await rejectedTitle();
     let passes = 0;
-    const op = retryHelperOp(db, async () => {
-      passes++;
-      return { kind: "applied" };
+    const op = retryHelperOp({
+      db,
+      pass: async (_binding, before) => {
+        passes++;
+        before();
+        return { kind: "applied" };
+      },
     });
-    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    const effectIds = op.plan?.(entry, "b", "answer") ?? [];
     // A newer failure arrives after admission: not covered by this request.
     db.prepare(
       `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
@@ -451,17 +465,17 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(bindingStatus(db, "b")?.refused).toBe(2);
     person().edit(reminderRef(), { title: "C" });
     let again: Awaited<ReturnType<typeof sync>> | undefined;
-    const op = retryHelperOp(db, async () => {
+    const op = opWith(async () => {
       again = await sync();
     });
-    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    const effectIds = op.plan?.(entry, "b", "answer") ?? [];
     await op.run({
       row: { binding: "b", effectIds } as never,
       entry: {} as never,
       effect: () => true,
     });
     expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
-      { intent_id: i1.id, resolution: "try_again" },
+      { intent_id: i1.id, resolution: "retried" },
     ]);
     // The replacement's accepted receipt reaches delivery; only the unrelated refusal counts.
     const replacement = (
@@ -496,7 +510,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
 
   it("a pass that was skipped keeps the request open", async () => {
     await rejectedTitle();
-    const op = retryHelperOp(db, async () => ({ kind: "skipped", reason: "transport_not_ready" }));
+    const op = opWith(async () => ({ kind: "skipped", reason: "transport_not_ready" }));
     expect(
       await op.run({
         row: { binding: "b", effectIds: [] } as never,
@@ -508,7 +522,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
 
   it("a late report of the same rejected batch does not hold the retried field again", async () => {
     const { task, i1 } = await rejectedTitle();
-    expect(retryRejected(db, "b")).toBe(1);
+    expect(retryRefused(db, "b")).toBe(1);
     const receipt = await receiptOf(storage, R, i1.operationId);
     if (receipt === undefined) throw new Error("no receipt");
     const late = {
@@ -541,7 +555,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
        VALUES ('b', ?, 'notes', 'null', 'null', 'NEWER', '2026-11-10T00:00:00.000Z')
        ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = 'NEWER'`,
     ).run(task.id);
-    expect(retryRejected(db, "b")).toBe(1);
+    expect(retryRefused(db, "b")).toBe(1);
     expect(
       db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL ORDER BY id").all(),
     ).toEqual([{ id: "later" }, { id: "other" }]);

@@ -35,7 +35,9 @@ function rig(now = { t: 0 }) {
   const unavailable: string[] = [];
   /** The backoff's waits, in order (none really waited). */
   const sleeps: number[] = [];
-  const s = new HelperSupervisor({
+  /** The supervisor's state each time onRestarting was called. */
+  const restarting: string[] = [];
+  const s: HelperSupervisor = new HelperSupervisor({
     start: async () => {
       const h = new FakeHelper();
       helpers.push(h);
@@ -47,11 +49,21 @@ function rig(now = { t: 0 }) {
     clearInterval: () => {},
     isOurs: () => false,
     onUnavailable: (r) => unavailable.push(r),
+    onRestarting: () => restarting.push(s.state),
     sleep: async (ms: number) => {
       sleeps.push(ms);
     },
   });
-  return { s, helpers, unavailable, sleeps, dir, now, pidFile: join(dir, "helper.pid") };
+  return {
+    s,
+    helpers,
+    unavailable,
+    sleeps,
+    restarting,
+    dir,
+    now,
+    pidFile: join(dir, "helper.pid"),
+  };
 }
 
 describe("HelperSupervisor", () => {
@@ -76,6 +88,15 @@ describe("HelperSupervisor", () => {
     await r.s.pingNow();
     expect(r.helpers).toHaveLength(3);
     expect(readFileSync(r.pidFile, "utf8").trim()).toBe(String(r.helpers[2]?.pid));
+  });
+
+  it("tells onRestarting when a restart within the budget begins, before its backoff wait", async () => {
+    const r = rig();
+    await r.s.start();
+    (r.helpers[0] as FakeHelper).answering = false;
+    await r.s.pingNow();
+    expect(r.restarting).toEqual(["restarting"]);
+    expect(r.s.state).toBe("running");
   });
 
   it("more than 3 restarts within 5 minutes: unavailable, no more restarts; resume starts again", async () => {

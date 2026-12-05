@@ -44,18 +44,20 @@ import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
 import { ControlClient, type QuestionEvent } from "../control/client.js";
 import { Questions } from "../control/questions.js";
+import { retryHelperOp } from "../control/retry-helper.js";
+import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import { stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
+import { Runs } from "../executor/safe-mode.js";
 import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } from "../fault.js";
 import { AccessTracker, metaAccessStore } from "../lfcp/access.js";
 import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
 import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
-import { retryHelperOp } from "./retry-op.js";
 
 /** The ports of every active installation; close() closes their storage. */
 export async function installationPorts(
@@ -150,13 +152,17 @@ export function eventKitTransportFor(
  * The helper came back — the supervisor restarted it, or a person's resume gave it a fresh
  * budget (review PR 9b #33): the transport is opened on the new helper (scope and write mode as
  * they were), then `after` (a full pass: ownership, the open intents settled, the effects). One
- * at a time; a failure is journaled and does not block the next one.
+ * at a time; a failure is journaled and does not block the next one. A resume whose helper does
+ * not start or whose hello fails goes to `resumeFailed` (the hold back, the try failed); one
+ * whose helper answers to `resumed`.
  */
 export function helperReconnector(o: {
   readonly supervisor: { resume(): Promise<void> };
   readonly reopen: () => Promise<unknown>;
   readonly after?: () => Promise<unknown>;
   readonly journal?: Journal;
+  readonly resumed?: () => void;
+  readonly resumeFailed?: (e: unknown) => void;
 }): { restarted(): Promise<void>; resume(): Promise<void> } {
   let chain: Promise<void> = Promise.resolve();
   const step = (work: () => Promise<void>) => {
@@ -175,8 +181,16 @@ export function helperReconnector(o: {
     restarted: () => step(reconnect),
     resume: () =>
       step(async () => {
-        await o.supervisor.resume();
-        await reconnect();
+        // Recovered when Reminders answers (A§7.2): the helper launched and its hello done.
+        try {
+          await o.supervisor.resume();
+          await o.reopen();
+        } catch (e) {
+          o.resumeFailed?.(e);
+          throw e;
+        }
+        o.resumed?.();
+        await o.after?.();
       }),
   };
 }
@@ -215,6 +229,8 @@ export function helperStallHandler(o: {
       },
     });
     const bindings = list === undefined || o.lists === undefined ? [] : o.lists.bindingsOf(list);
+    // An item ref without a list (items.update, items.remove) may be any binding's.
+    if (list === undefined) o.lists?.stalls.recordUnlisted();
     if (list !== undefined && o.lists !== undefined && bindings.length > 0) {
       const stalls = o.lists.stalls.record(list);
       if (stalls >= 2)
@@ -234,6 +250,9 @@ export function helperStallHandler(o: {
 /** Stalls per list within a window (default 5 min, the restart window); clear() on a resume. */
 export class ListStalls {
   readonly #at = new Map<string, number[]>();
+  /** Every stall on a list since the start, clear() or not: a pass sees one during itself. */
+  readonly #total = new Map<string, number>();
+  #unlisted = 0;
   constructor(
     private readonly windowMs = 5 * 60_000,
     private readonly now: () => number = Date.now,
@@ -244,7 +263,18 @@ export class ListStalls {
     const t = this.now();
     const recent = [...(this.#at.get(list) ?? []).filter((x) => t - x < this.windowMs), t];
     this.#at.set(list, recent);
+    this.#total.set(list, (this.#total.get(list) ?? 0) + 1);
     return recent.length;
+  }
+
+  /** Records a stall that names no list (an item-ref operation): it may be any list's. */
+  recordUnlisted(): void {
+    this.#unlisted++;
+  }
+
+  /** How many stalls `list` had since the start, with every stall that named no list. */
+  total(list: string): number {
+    return (this.#total.get(list) ?? 0) + this.#unlisted;
   }
 
   clear(): void {
@@ -350,18 +380,25 @@ export async function machineProcess(o: {
       );
       return supervised;
     },
+    // "Reconnecting to Reminders…" goes to `C` now, not at its next poll: a first restart may be
+    // over between two (A§3.5, §7.2).
+    onRestarting: () => {
+      for (const c of controls) void c.tick();
+    },
     onRestart: () => {
       void reconnector.restarted();
     },
-    onUnavailable: (reason) => {
-      const bound = db
-        .prepare("SELECT id FROM bindings WHERE state IN ('pending_dry_run','active')")
-        .all() as { id: string }[];
-      for (const b of bound)
-        if (holds.set(b.id, "helper_unavailable", { reason }))
-          journal.append("error", "helper.unavailable", { bindingId: b.id, params: { reason } });
-    },
+    onUnavailable: (reason) => holdUnavailable(reason),
   });
+  /** The helper does not answer: every binding held (a [Try again] before it failed, A§7.2). */
+  const holdUnavailable = (reason: string) => {
+    const bound = db
+      .prepare("SELECT id FROM bindings WHERE state IN ('pending_dry_run','active')")
+      .all() as { id: string }[];
+    for (const b of bound)
+      if (holds.set(b.id, "helper_unavailable", { reason }))
+        journal.append("error", "helper.unavailable", { bindingId: b.id, params: { reason } });
+  };
   let opened: Awaited<ReturnType<typeof installationPorts>> | undefined;
   let process: BridgeProcess | undefined;
   const reconnector = helperReconnector({
@@ -372,6 +409,9 @@ export async function machineProcess(o: {
     },
     after: async () => process?.passAll(),
     journal,
+    // [Try again] (A§7.2): the helper answers — the try did not fail; it did not start — it did.
+    resumed: () => new TryAgain(db).recovered("", "helper_unavailable"),
+    resumeFailed: (e) => holdUnavailable(`the helper did not start again: ${errorCode(e)}`),
   });
   let stopRefresh: (() => void) | undefined;
   const controls: ControlClient[] = [];
@@ -404,6 +444,12 @@ export async function machineProcess(o: {
       stopped: () => stopState(paths.home) !== undefined,
       ...(o.shuttingDown === undefined ? {} : { shuttingDown: o.shuttingDown }),
       // resume --accept helper_unavailable: the supervisor gets a fresh budget (review PR 9b #28).
+      stallsOf: (binding) => {
+        const r = db.prepare("SELECT target_ref FROM bindings WHERE id = ?").get(binding) as
+          | { target_ref: string | null }
+          | undefined;
+        return r?.target_ref == null ? 0 : stalls.total(r.target_ref);
+      },
       onHoldsLifted: (reasons) => {
         if (reasons.has("helper_unavailable")) void reconnector.resume();
         // A person looked at the list: its stalls start counting again from zero.
@@ -425,9 +471,6 @@ export async function machineProcess(o: {
         db,
         installation: p.id,
         port: p.control,
-        ops: {
-          "retry-helper": retryHelperOp(db, (id) => started.pass(id)),
-        },
         service: () => ({
           instance: config.bridgeInstanceId,
           kind: "reminders",
@@ -439,7 +482,24 @@ export async function machineProcess(o: {
           cert: { state: gate.decision.state, manifestSeq: 0, certTestMode: false },
           capacity: { sections: sections(), max: 8, devicesFree: Math.max(0, 8 - sections()) },
         }),
-        status: () => ({ state: "running" }),
+        // The global status (A§3.5, UX П4): Safe Mode stops every binding; the helper restarting
+        // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons; its budget
+        // spent, "Reminders isn't responding" with [Try again] (the bindings' retry-helper).
+        status: () =>
+          new Runs(db).safeMode() !== undefined
+            ? { state: "stopped", message: "safe_mode" }
+            : supervisor.state === "restarting"
+              ? { state: "reconnecting" }
+              : supervisor.state === "unavailable"
+                ? { state: "unavailable", message: "helper_unavailable" }
+                : { state: "running" },
+        ops: {
+          "retry-helper": retryHelperOp({
+            db,
+            pass: (b, before) => process?.passInBackground(b, before),
+            lifted: (reason) => process?.holdLifted(reason),
+          }),
+        },
         questions: new Questions(db),
         onQuestion: (e) => {
           for (const l of questionListeners) l(e);
