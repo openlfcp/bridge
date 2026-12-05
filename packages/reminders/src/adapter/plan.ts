@@ -72,6 +72,7 @@ import {
 import {
   type StatusAction,
   type StatusInput,
+  type StatusKind,
   type StatusRowId,
   statusKind,
   statusRow,
@@ -521,20 +522,33 @@ export function plan(view: PassView): Plan {
         unlocked && (field === "status" || field === "due") ? undefined : bases?.get(field);
       if (field === "status") {
         // The status group: its own table (§4.4, r3 P2-2).
-        const input: StatusInput = {
-          pL: pL.status,
-          sL: statusKind(task.status),
-          pA: pA.status,
-          ...(base === undefined
-            ? {}
+        // A refused write the replica still shows is not delivered (A§7.2): Apple's change is
+        // planned against the value the write was planned on, as if LFCP still showed it.
+        const was = base?.appleProj as StatusProjection | undefined;
+        const resend =
+          base?.refused === true &&
+          sameProjection(field, pL.status, base.lfcpProj) &&
+          !sameProjection(field, pA.status, base.appleProj);
+        const wasKind: StatusKind = was?.closed === true ? "done" : "open";
+        const input: StatusInput =
+          resend && was !== undefined
+            ? { pL: was, sL: wasKind, pA: pA.status, base: { lfcp: was, sL: wasKind, apple: was } }
             : {
-                base: {
-                  lfcp: base.lfcpProj as StatusProjection,
-                  sL: statusKind(typeof base.lfcpShadow === "string" ? base.lfcpShadow : "todo"),
-                  apple: base.appleProj as StatusProjection,
-                },
-              }),
-        };
+                pL: pL.status,
+                sL: statusKind(task.status),
+                pA: pA.status,
+                ...(base === undefined
+                  ? {}
+                  : {
+                      base: {
+                        lfcp: base.lfcpProj as StatusProjection,
+                        sL: statusKind(
+                          typeof base.lfcpShadow === "string" ? base.lfcpShadow : "todo",
+                        ),
+                        apple: base.appleProj as StatusProjection,
+                      },
+                    }),
+              };
         const row = statusRow(input);
         const act = inverse(task, item, pL.status, row.action(input));
         const extra = { row: row.id, ...(row.appleOverruled ? { appleValueLost: true } : {}) };

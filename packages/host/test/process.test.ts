@@ -722,14 +722,15 @@ describe("a partly-synced Try again (A§7.2)", () => {
   /**
    * A title edit in Apple the server refused: one partly-synced field. `keepOptimistic`: the
    * replica keeps the refused value (the client's terminal NACK), else it shows LFCP's again.
+   * `complete`: the refused edit completes the reminder instead.
    */
-  async function refusedTitle(keepOptimistic = false) {
+  async function refusedTitle(keepOptimistic = false, complete = false) {
     b = await bridge();
     const task = await b.task("Original title");
     await b.sync();
     const reminder = b.reminders().find((r) => r.title === "Original title");
     if (reminder === undefined) throw new Error("no reminder");
-    b.person.edit(reminder.ref, { title: "From Apple" });
+    b.person.edit(reminder.ref, complete ? { completed: true } : { title: "From Apple" });
     const [refused] = (await b.sync()).prepared;
     if (refused === undefined) throw new Error("no intent");
     const receipt = await receiptOf(b.storage, b.R, refused.operationId);
@@ -864,6 +865,24 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
       { resolution: "retried" },
     ]);
+  });
+
+  it("a refused completion the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true, true);
+    expect(b.now(task.id).status).toBe("done");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).status).toBe("done");
   });
 
   it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
