@@ -655,7 +655,7 @@ export class BridgeProcess {
     for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
     this.#holdsSeen = holds;
     if (lifted.size > 0) this.#o.onHoldsLifted?.(lifted);
-    void this.passAll();
+    this.#passAllInBackground();
   }
 
   /**
@@ -669,6 +669,8 @@ export class BridgeProcess {
     const lifted = new Set<string>([reason]);
     for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
     this.#holdsSeen = holds;
+    // Seen: the next look does not take the same lift for another command.
+    this.#controlSeen = this.#controlState();
     this.#o.onHoldsLifted?.(lifted);
     this.#passAllInBackground();
   }

@@ -593,6 +593,31 @@ describe("review PR 9b", () => {
     expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
   });
 
+  it("a Try again is handled once: the next look at the control state passes no more", async () => {
+    b = await bridge();
+    new Holds(b.db).set("b", "helper_stall");
+    const proc = processOf({ controlEveryMs: 50 });
+    await proc.start();
+    await quiet(proc);
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    // A pass after this one would time out on the ownership lookup.
+    const find = b.t.find.bind(b.t);
+    let reads = 0;
+    b.t.find = async () => {
+      reads++;
+      throw new Error("eventkit_timeout");
+    };
+    try {
+      await sleep(150);
+      await proc.idle();
+    } finally {
+      b.t.find = find;
+    }
+    expect(reads).toBe(0);
+  });
+
   it("a Try again delivers with it a hold support lifted since the last look at the control state", async () => {
     b = await bridge();
     const lifted: string[] = [];
