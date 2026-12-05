@@ -22,6 +22,7 @@
 // (retryRefused) stays reopened when the batch reports more evidence later.
 
 import { randomUUID } from "node:crypto";
+import { type Field, sameProjection } from "@openlfcp/bridge-reminders/adapter";
 import type { BatchStatus } from "@openlfcp/client";
 import { toHex } from "@openlfcp/core";
 import type { BridgeDatabase } from "../db/database.js";
@@ -248,8 +249,10 @@ function rejected(
  * refused changes by the generation rule. A field this refused intent still finalized gets its
  * `lfcp_rejected` / `lfcp_partial` conflict resolved and its Apple base set back to the LFCP
  * value the refused write was planned on (else the LFCP base), so the planner sees the Apple
- * change again even when the replica still shows the refused value (and a newer LFCP edit is a
- * conflict there, as on any pass). A field finalized by a newer intent keeps its base and its
+ * change again even when the replica still shows the refused value. When the replica showed
+ * something else at the rejection (a newer LFCP edit), its LFCP base goes back to that planned
+ * value too: the write is reconsidered against its original basis, and the newer LFCP edit is a
+ * conflict there (B14) rather than an unchanged side. A field finalized by a newer intent keeps its base and its
  * conflict; other conflicts (unknown_outcome, …) are left alone. The refused intent keeps its
  * bases, so it stays partly-synced until a newer write or decision takes them over
  * (settleRetried). Returns how many fields are retried.
@@ -275,12 +278,46 @@ export function retryRefused(
           WHERE c.intent_id = ? AND c.resolved_at IS NULL
             AND c.kind IN ('lfcp_rejected', 'lfcp_partial')`,
       );
-      const rebase = db.prepare(
+      const rebaseApple = db.prepare(
         `UPDATE bases SET apple_proj_json = coalesce(
              (SELECT basis_json -> ('$.pL.' || bases.field) FROM intents WHERE id = bases.intent_id),
              lfcp_proj_json), updated_at = ?
            WHERE binding_id = ? AND task_id = ? AND field = ?`,
       );
+      const basisOf = db.prepare(
+        `SELECT s.lfcp_proj_json, i.basis_json FROM bases s JOIN intents i ON i.id = s.intent_id
+          WHERE s.binding_id = ? AND s.task_id = ? AND s.field = ?`,
+      );
+      const rebaseLfcp = db.prepare(
+        `UPDATE bases SET lfcp_proj_json = ?, lfcp_shadow_json = ?
+           WHERE binding_id = ? AND task_id = ? AND field = ?`,
+      );
+      const rebase = (task: string, field: string) => {
+        const r = basisOf.get(binding, task, field) as
+          | { lfcp_proj_json: string | null; basis_json: string }
+          | undefined;
+        rebaseApple.run(iso, binding, task, field);
+        if (r === undefined) return;
+        const basis = JSON.parse(r.basis_json) as {
+          pL?: Record<string, unknown>;
+          pA?: Record<string, unknown>;
+          shadow?: Record<string, unknown>;
+        };
+        if (basis.pL === undefined || !Object.hasOwn(basis.pL, field)) return;
+        // The replica showed the refused value at the rejection: its LFCP base stays (resend).
+        const lfcpBase =
+          r.lfcp_proj_json === null ? null : (JSON.parse(r.lfcp_proj_json) as unknown);
+        if (sameProjection(field as Field, lfcpBase, basis.pA?.[field] ?? null)) return;
+        // Anything else (a newer LFCP edit): the write's own basis, so that edit is a change.
+        const shadow = field === "status" || field === "priority" ? basis.shadow?.[field] : null;
+        rebaseLfcp.run(
+          JSON.stringify(basis.pL[field] ?? null),
+          JSON.stringify(shadow ?? null),
+          binding,
+          task,
+          field,
+        );
+      };
       const resolve = db.prepare(
         "UPDATE conflicts SET resolved_at = ?, resolution = 'retried' WHERE id = ?",
       );
@@ -289,7 +326,7 @@ export function retryRefused(
         const fields = conflicts.all(i.id) as { id: string; task_id: string; field: string }[];
         if (fields.length === 0) continue;
         for (const c of fields) {
-          rebase.run(iso, binding, c.task_id, c.field);
+          rebase(c.task_id, c.field);
           resolve.run(iso, c.id);
           retried++;
         }

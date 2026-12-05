@@ -722,9 +722,10 @@ describe("a partly-synced Try again (A§7.2)", () => {
   /**
    * A title edit in Apple the server refused: one partly-synced field. `keepOptimistic`: the
    * replica keeps the refused value (the client's terminal NACK), else it shows LFCP's again.
-   * `complete`: the refused edit completes the reminder instead.
+   * `complete`: the refused edit completes the reminder instead. `lfcpTitle`: a newer LFCP edit
+   * the replica shows by the time the rejection is reported.
    */
-  async function refusedTitle(keepOptimistic = false, complete = false) {
+  async function refusedTitle(keepOptimistic = false, complete = false, lfcpTitle?: string) {
     b = await bridge();
     const task = await b.task("Original title");
     await b.sync();
@@ -735,7 +736,8 @@ describe("a partly-synced Try again (A§7.2)", () => {
     if (refused === undefined) throw new Error("no intent");
     const receipt = await receiptOf(b.storage, b.R, refused.operationId);
     if (receipt === undefined) throw new Error("no receipt");
-    if (!keepOptimistic) await b.edit(setTitle(b.now(task.id), "Original title"));
+    if (lfcpTitle !== undefined) await b.edit(setTitle(b.now(task.id), lfcpTitle));
+    else if (!keepOptimistic) await b.edit(setTitle(b.now(task.id), "Original title"));
     deliver(
       b.db,
       {
@@ -845,6 +847,15 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(new Holds(b.db).has("b", "guard_count_drop")).toBe(true);
     expect(b.now(task.id).title).toBe("Original title");
     expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a newer LFCP edit made before the rejection wins over the refused change (B14)", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(false, false, "New LFCP title");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("New LFCP title");
+    expect(b.reminders().map((r) => r.title)).toContain("New LFCP title");
+    expect(partlySynced(b.db, "b")).toBe(0);
   });
 
   it("a refused change the replica still shows is sent again", async () => {
