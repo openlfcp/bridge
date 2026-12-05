@@ -172,7 +172,8 @@ function rejected(
        AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
   );
   const retriedConflict = db.prepare(
-    `SELECT 1 FROM conflicts WHERE intent_id = ? AND field = ? AND resolution = 'retried'
+    `SELECT id FROM conflicts WHERE intent_id = ? AND field = ?
+       AND resolution IN ('retried', 'try_again')
        AND kind IN ('lfcp_rejected', 'lfcp_partial')`,
   );
   const conflicted: string[] = [];
@@ -187,9 +188,12 @@ function rejected(
       recordedOnly.push(field);
       continue;
     }
-    if (retriedConflict.get(intent.id, field) !== undefined) {
-      // A person's [Try again] already reopened it (retryRefused): the next pass sends the
-      // change again, and more evidence of this batch neither holds the field nor moves its base.
+    const reopened = retriedConflict.get(intent.id, field) as { id: string } | undefined;
+    if (reopened !== undefined) {
+      // A person's [Try again] already reopened it (retryRefused; `try_again` is what an earlier
+      // bridge wrote): the next pass sends the change again, and more evidence of this batch
+      // neither holds the field nor moves its base; the classification follows the evidence.
+      db.prepare("UPDATE conflicts SET kind = ? WHERE id = ?").run(kind, reopened.id);
       retried.push(field);
       continue;
     }
@@ -244,6 +248,26 @@ function rejected(
   return partial ? "partial" : "refused";
 }
 
+const REFUSED_UNRESOLVED = `SELECT id, kind FROM intents WHERE binding_id = ? AND direction = 'to_lfcp'
+     AND state = 'refused' AND id NOT IN (SELECT intent_id FROM intent_resolutions)`;
+
+const RETRIED_CONFLICTS = `SELECT c.id, c.task_id, c.field FROM conflicts c
+     JOIN bases s ON s.binding_id = c.binding_id AND s.task_id = c.task_id
+       AND s.field = c.field AND s.intent_id = c.intent_id
+    WHERE c.intent_id = ? AND c.resolved_at IS NULL
+      AND c.kind IN ('lfcp_rejected', 'lfcp_partial')`;
+
+/**
+ * The ids of the conflicts a [Try again] asked now would reopen (retryRefused): planned when the
+ * request is admitted, so a refusal that comes later is left for its own [Try again].
+ */
+export function retryCandidates(db: BridgeDatabase, binding: string): string[] {
+  const conflicts = db.prepare(RETRIED_CONFLICTS);
+  return (db.prepare(REFUSED_UNRESOLVED).all(binding) as { id: string }[])
+    .flatMap((i) => (conflicts.all(i.id) as { id: string }[]).map((c) => c.id))
+    .sort();
+}
+
 /**
  * A person's [Try again] on a partly-synced binding (A§7.2): the next pass reconsiders the
  * refused changes by the generation rule. A field this refused intent still finalized gets its
@@ -255,29 +279,25 @@ function rejected(
  * conflict there (B14) rather than an unchanged side. A field finalized by a newer intent keeps its base and its
  * conflict; other conflicts (unknown_outcome, …) are left alone. The refused intent keeps its
  * bases, so it stays partly-synced until a newer write or decision takes them over
- * (settleRetried). Returns how many fields are retried.
+ * (settleRetried). `only` limits it to the conflicts a [Try again] was admitted with
+ * (retryCandidates); a refusal that came later waits for its own. Returns how many fields are
+ * retried.
  */
 export function retryRefused(
   db: BridgeDatabase,
   binding: string,
   now: () => number = Date.now,
+  only?: readonly string[],
 ): number {
   const iso = new Date(now()).toISOString();
+  const admitted = only === undefined ? undefined : new Set(only);
   return db
     .transaction((): number => {
-      const intents = db
-        .prepare(
-          `SELECT id, kind FROM intents WHERE binding_id = ? AND direction = 'to_lfcp'
-             AND state = 'refused' AND id NOT IN (SELECT intent_id FROM intent_resolutions)`,
-        )
-        .all(binding) as { id: string; kind: string }[];
-      const conflicts = db.prepare(
-        `SELECT c.id, c.task_id, c.field FROM conflicts c
-           JOIN bases s ON s.binding_id = c.binding_id AND s.task_id = c.task_id
-             AND s.field = c.field AND s.intent_id = c.intent_id
-          WHERE c.intent_id = ? AND c.resolved_at IS NULL
-            AND c.kind IN ('lfcp_rejected', 'lfcp_partial')`,
-      );
+      const intents = db.prepare(REFUSED_UNRESOLVED).all(binding) as {
+        id: string;
+        kind: string;
+      }[];
+      const conflicts = db.prepare(RETRIED_CONFLICTS);
       const rebaseApple = db.prepare(
         `UPDATE bases SET apple_proj_json = coalesce(
              (SELECT basis_json -> ('$.pL.' || bases.field) FROM intents WHERE id = bases.intent_id),
@@ -329,7 +349,9 @@ export function retryRefused(
       );
       let retried = 0;
       for (const i of intents) {
-        const fields = conflicts.all(i.id) as { id: string; task_id: string; field: string }[];
+        const fields = (
+          conflicts.all(i.id) as { id: string; task_id: string; field: string }[]
+        ).filter((c) => admitted === undefined || admitted.has(c.id));
         if (fields.length === 0) continue;
         for (const c of fields) {
           rebase(c.task_id, c.field);
@@ -361,7 +383,8 @@ export function settleRetried(
        SELECT i.id, 'retried', ? FROM intents i
         WHERE i.binding_id = ? AND i.direction = 'to_lfcp' AND i.state = 'refused'
           AND i.id NOT IN (SELECT intent_id FROM intent_resolutions)
-          AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id AND c.resolution = 'retried')
+          AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
+                        AND c.resolution IN ('retried', 'try_again'))
           AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id AND c.resolved_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
             AND s.task_id = i.task_id AND s.intent_id = i.id)`,

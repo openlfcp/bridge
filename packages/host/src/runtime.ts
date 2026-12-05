@@ -13,6 +13,7 @@ import { openNodeInstallation } from "@openlfcp/storage-node";
 import type { ShellCode } from "./app/serve.js";
 import { type BootstrapTransport, LIST_PREFIX, VERIFY_PREFIX } from "./bootstrap.js";
 import { type BridgeConfig, type BridgePaths, bridgePaths, loadConfig } from "./config.js";
+import type { QuestionEvent } from "./control/client.js";
 import { type BridgeDatabase, openBridgeDatabase } from "./db/database.js";
 import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
@@ -37,6 +38,13 @@ export interface RunningProcess {
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */
   connected?(): boolean | undefined;
+  /**
+   * The menu's answer to a question (IPC `answer`, E-042): the same control_exec admission as an
+   * answer in `C`. The outcome of its row.
+   */
+  answer?(questionId: string, choice: string): Promise<{ state: string; code?: string }>;
+  /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
+  onQuestion?(listener: (e: QuestionEvent) => void): () => void;
 }
 
 export interface Runtime {

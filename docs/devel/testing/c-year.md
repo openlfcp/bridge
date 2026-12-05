@@ -21,7 +21,7 @@ questions a week per binding.
 
 | Measure | How | Budget (A§3.5) |
 |---|---|---|
-| History of `C` on the server | the stored bytes of `C`'s Data Units and Snapshots: `SUM(length(bytes))` over `data_units` and `snapshots` of `C` in the server's `server.sqlite3`, the server stopped | ≤ 32 MiB (0.6) |
+| History of `C` on the server | the stored bytes of `C`'s Data Units and only the latest Snapshot per (resource, publisher), as the server retains: `SUM(length(bytes))` over `data_units` and the latest row of `snapshots` per publisher of `C` in the server's `server.sqlite3`, the server stopped | ≤ 32 MiB (0.6) |
 | Cold connection | `c-year-cold.mjs`, its own process: a new personal device of the root, nothing stored — the chain, the DEKs, `C`'s units, the latest Snapshot loaded with admission, the tail — until it reads the last status | ≤ 10 s |
 | Peak memory | that process's `maxRSS`, run with `--max-old-space-size=200 --max-semi-space-size=4` | ≤ 350 MiB (0.6) |
 | Admission of the whole history | in the cold client: the Snapshot's load, every change admitted against the unit that carries it (SERVICE-CONTROL-PROFILE-01 §2.5), and the tail's merge | ≤ 5 s |
@@ -45,7 +45,10 @@ replay of every unit it holds (a restart with no profile state) is in the figure
 Over budget fails the run: a release blocker (A§3.5, T§3). Every measure above fails it, the nightly
 job included; there is no report-only mode. Admission, the cold connection and its memory depend on
 sdk-ts (validating `ServiceControl` at admission), so until the bridge pins an sdk-ts that meets them
-on a one-year history, the nightly year fails.
+on a one-year history, the nightly year fails. The history-bytes, cold-connection and admission budgets
+pass on a recorded year (12,553,416 B, 8.4 s, 2.8 s); the peak memory of the cold client (435,982,336 B
+measured against the 350 MiB budget, which stays) is the one known failure, until the sdk-ts follow-up
+that lowers it lands and is re-pinned.
 
 The answer to the history budget is less writing, never fewer
 `control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and a

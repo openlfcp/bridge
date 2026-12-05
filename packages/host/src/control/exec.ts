@@ -152,6 +152,17 @@ export class ControlExec {
     return r === undefined ? undefined : row(r);
   }
 
+  /** The answer to `questionId` the host accepted (A§3.4 step 4: the first wins), if any. */
+  answerTo(questionId: string): ExecRow | undefined {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM control_exec WHERE kind = 'answer' AND question_id = ?
+           AND state NOT IN ('rejected','stale','cancelled') ORDER BY received_at, id LIMIT 1`,
+      )
+      .get(questionId) as Raw | undefined;
+    return r === undefined ? undefined : row(r);
+  }
+
   /** The rows not final yet, oldest first (recovery, the next pass). */
   open(): ExecRow[] {
     return (

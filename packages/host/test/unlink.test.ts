@@ -12,7 +12,8 @@ import {
   unassign,
 } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
-import { Holds, type Intent } from "../src/index.js";
+import { snapshot as anomalySnapshot } from "../src/db/acceptances.js";
+import { Holds, type Intent, Questions } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -383,6 +384,214 @@ describe("review PR 12", () => {
     expect(b.db.prepare("SELECT state FROM links WHERE state <> 'linked'").all()).toEqual([]);
   });
 
+  it("A§7.1: an accepted count drop changed below the threshold is asked again after its rechecks", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 4, then accepted.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    expect(holds.accept("b", "guard_count_drop")).toBe(true);
+    // 9 back, one newly missing: no drop, but not the anomaly accepted — held again.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(1) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    expect(b.db.prepare("SELECT state, outcome FROM acceptances").all()).toEqual([
+      { state: "void", outcome: "changed" },
+    ]);
+    const questions = new Questions(b.db);
+    expect(questions.of("b")).toEqual([]);
+    // Complete passes below the threshold recheck it: the Apple side's 3 rechecks ask it.
+    for (let k = 0; k < 3; k++) await b.sync();
+    expect(questions.of("b")).toMatchObject([{ kind: "count-drop-apple" }]);
+  });
+
+  it("A§7.2: a count drop rechecked on the Apple side only is asked on that side, by its rules", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    // Held on both sides (10 → 4); the recheck sees all 10 Tasks and still 4 reminders.
+    const gone = (
+      b.db.prepare("SELECT task_id FROM links ORDER BY task_id LIMIT 6").all() as {
+        task_id: string;
+      }[]
+    ).map((r) => r.task_id);
+    const items = gone.flatMap((taskId) =>
+      (["apple", "lfcp"] as const).map((direction) => ({
+        taskId,
+        field: "linked",
+        direction,
+        cause: "count_drop",
+        before: "linked",
+      })),
+    );
+    const holds = new Holds(b.db);
+    holds.set("b", "guard_count_drop", {
+      apple: 4,
+      appleBefore: 10,
+      lfcp: 4,
+      lfcpBefore: 10,
+      anomaly: anomalySnapshot("b", "guard_count_drop", "set", items),
+    });
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held" });
+    expect(holds.of("b")[0]?.detail).toMatchObject({ apple: 4, appleBefore: 10, rechecks: 1 });
+    expect(holds.of("b")[0]?.detail).not.toHaveProperty("lfcp");
+    const questions = new Questions(b.db);
+    // Not the LFCP side's one recheck: the Apple side waits for 3.
+    expect(questions.of("b")).toEqual([]);
+    await b.sync();
+    await b.sync();
+    expect(questions.of("b")).toMatchObject([
+      { kind: "count-drop-apple", counts: { apple: 4, appleBefore: 10 } },
+    ]);
+  });
+
+  it("A§7.2: a count drop is asked and accepted as its confirming reads saw it, not its first read", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 3: seven reminders missing on the first read.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 3) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    type Detail = { anomaly: { anomalyId: string; items: { taskId: string }[] } };
+    const anomaly = () =>
+      (holds.of("b")[0]?.detail as Detail | undefined)?.anomaly ?? { anomalyId: "", items: [] };
+    const first = anomaly();
+    expect(first.items).toHaveLength(7);
+    // One comes back before the confirmation: the confirming reads see six missing (10 → 4).
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const back = (
+      b.db.prepare("SELECT task_id FROM links WHERE rem_title_snapshot = ?").get(all[3]?.title) as {
+        task_id: string;
+      }
+    ).task_id;
+    expect(first.items.map((i) => i.taskId)).toContain(back);
+    expect(anomaly().anomalyId).toBe(first.anomalyId);
+    expect(anomaly().items).toHaveLength(6);
+    expect(anomaly().items.map((i) => i.taskId)).not.toContain(back);
+    expect(new Questions(b.db).of("b")).toMatchObject([
+      { kind: "count-drop-apple", anomalyId: first.anomalyId, counts: { apple: 4 } },
+    ]);
+    expect(holds.accept("b", "guard_count_drop")).toBe(true);
+    expect((await b.sync()).applied.kind).toBe("applied");
+    expect(b.db.prepare("SELECT state, outcome FROM acceptances").all()).toEqual([
+      { state: "consumed", outcome: "consumed" },
+    ]);
+  });
+
+  it("A§7.2: a count drop partly back below the threshold is asked with its confirming reads' counts", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 3, then the confirming reads see 6 (below the threshold): four still missing.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 3) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 6) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    const detail = holds.of("b")[0]?.detail as { anomaly: { items: unknown[] } } | undefined;
+    expect(detail?.anomaly.items).toHaveLength(4);
+    expect(new Questions(b.db).of("b")).toMatchObject([
+      { kind: "count-drop-apple", counts: { apple: 6, appleBefore: 10 } },
+    ]);
+  });
+
+  it("A§7.2: a count drop whose LFCP side is back is asked about the reminders still missing", async () => {
+    b = await bridge({ filter: "mine" });
+    const tasks = [];
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) tasks.push(await b.task(t));
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    // Six Tasks leave the filter: held (10 → 4).
+    for (const t of tasks.slice(0, 6)) await b.edit(unassign(b.now(t.id), b.root));
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    // All six back, four reminders deleted: LFCP counts 10 again, Reminders 6.
+    for (const t of tasks.slice(0, 6)) await b.edit(assign(b.now(t.id), b.root));
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(4) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    expect(holds.of("b")[0]?.detail).not.toHaveProperty("lfcp");
+    const [q] = new Questions(b.db).of("b");
+    expect(q).toMatchObject({ kind: "count-drop-apple", counts: { apple: 6, appleBefore: 10 } });
+    expect(q?.items).toHaveLength(4);
+  });
+
+  it("A§7.2: a held count drop crossing the threshold again keeps its pre-drop count", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    const keep = (n: number) => {
+      b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(10 - n) });
+    };
+    // Reminders 10 → 3: held; back to 6, then down to 2 — a new crossing from 6.
+    keep(3);
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    keep(6);
+    await b.sync();
+    keep(2);
+    expect((await b.sync()).applied).toMatchObject({
+      kind: "held",
+      holds: expect.arrayContaining(["guard_count_drop"]),
+    });
+    const holds = new Holds(b.db);
+    const detail = holds.of("b").find((h) => h.reason === "guard_count_drop")?.detail;
+    expect(detail).toMatchObject({ apple: 2, appleBefore: 10 });
+  });
+
+  it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    const rechecks = () =>
+      (holds.of("b")[0]?.detail as { rechecks?: number } | undefined)?.rechecks ?? 0;
+    // The missing reminders' global finds come back incomplete: still unconfirmed (B4).
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, scope) => ({ ...(await find(q, scope)), complete: false });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    expect(rechecks()).toBe(0);
+    expect(new Questions(b.db).of("b")).toEqual([]);
+    // Complete finds confirm it.
+    b.t.find = find;
+    await b.sync();
+    expect(rechecks()).toBe(1);
+  });
+
   it("#16 return_find's moved_out counts toward the unlink limit (strict: more than one)", async () => {
     b = await bridge({ strict: true });
     const a = await b.task("A");
@@ -475,5 +684,58 @@ describe("review PR 12 r2", () => {
     b.db.prepare("DELETE FROM binding_holds WHERE reason = 'guard_mass_unlink'").run();
     expect((await b.sync()).applied.kind).toBe("applied");
     expect(b.link((tasks[3] as { id: string }).id)?.state).toBe("out_of_filter");
+  });
+
+  it("E-042 an incomplete read does not show the anomaly gone: the hold stays", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D"]) await b.task(t);
+    await b.sync();
+    for (const r of b.reminders()) b.person.delete(r.ref);
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    // The global find reads incomplete: the deletions are unknown, not gone.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, s) => ({ ...(await find(q, s)), complete: false });
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    expect(b.db.prepare("SELECT reason FROM binding_holds").all()).toEqual([
+      { reason: "guard_mass_unlink" },
+    ]);
+    expect(b.db.prepare("SELECT 1 FROM journal WHERE key = 'hold.vanished'").all()).toHaveLength(0);
+  });
+
+  it("E-042 an answered anomaly is not vanished by an incomplete read: the acceptance waits", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D"]) await b.task(t);
+    await b.sync();
+    for (const r of b.reminders()) b.person.delete(r.ref);
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    new Holds(b.db).accept("b", "guard_mass_unlink");
+    const state = () => b.db.prepare("SELECT state, outcome FROM acceptances").all();
+    // The global find reads incomplete: the deletions are unknown, the answer stays pending.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, s) => ({ ...(await find(q, s)), complete: false });
+    await b.sync();
+    expect(state()).toEqual([{ state: "pending", outcome: null }]);
+    // A complete read: the accepted deletions are consumed.
+    b.t.find = find;
+    expect((await b.sync()).applied.kind).toBe("applied");
+    expect(state()).toEqual([{ state: "consumed", outcome: "consumed" }]);
+    expect(b.db.prepare("SELECT reason FROM binding_holds").all()).toEqual([]);
+  });
+
+  it("E-042 a hold whose anomaly went away is lifted: resolved by itself", async () => {
+    b = await bridge({ filter: "mine" });
+    const tasks = [];
+    for (let k = 0; k < 4; k++) tasks.push(await b.task(`T${k}`));
+    await b.sync();
+    for (const task of tasks) await b.edit(unassign(b.now(task.id), b.root));
+    expect((await b.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
+    // All four come back: nothing of the anomaly is left, the guard does not fire.
+    for (const task of tasks) await b.edit(assign(b.now(task.id), b.root));
+    expect((await b.sync()).applied.kind).toBe("applied");
+    expect(b.db.prepare("SELECT reason FROM binding_holds").all()).toEqual([]);
+    expect(
+      b.db.prepare("SELECT params_json FROM journal WHERE key = 'hold.vanished'").all(),
+    ).toHaveLength(1);
+    for (const task of tasks) expect(b.link(task.id)?.state).toBe("linked");
   });
 });

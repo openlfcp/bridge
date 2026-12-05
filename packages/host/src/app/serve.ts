@@ -9,9 +9,12 @@
 // | shutdown{reason} | at once, even while the run process starts: no new effect (the process's |
 // |                  | own stop gate), what is in flight finishes, exit 0. Never STOP — update, |
 // |                  | quit and logout continue at the next start (A§6.3)                      |
-// | openURL{url}     | accepted; the handoff itself is E-031. The URL is never logged          |
+// | openURL{url}     | lfcp-bridge://connect: the base connection (src/app/connect.ts), not     |
+// |                  | awaited; its progress comes as pairing/callback events. Never logged     |
 // | export{path}     | the diagnostics zip (src/diag/export.ts) at path: absolute, .zip         |
-// | answer, remove   | not_implemented until E-042, E-034                                      |
+// | answer{questionId,choice} | the run process's answer (E-042): the same control_exec      |
+// |                  | admission as an answer in `C`; ok with its state, or failed{code}       |
+// | remove           | not_implemented until E-034                                             |
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -58,6 +61,17 @@ export interface ShellCode {
 /** How long the host waits for the shell's codeIdentity (its checks read the whole bundle). */
 export const CODE_CHECK_WAIT_MS = 60_000;
 
+/** The base connection (src/app/connect.ts, BaseConnect). */
+export interface Connector {
+  open(url: string): Promise<unknown>;
+  /** Periodic: tccGranted — the run process's transport works. */
+  tick(tccGranted: boolean): Promise<void>;
+  /** At the start: what was under way is shown again. */
+  resume(): void;
+}
+
+export const CONNECT_TICK_MS = 5000;
+
 /** Runs one support command (commands.ts) with the run process of the moment, if any. */
 export type SupportRun = (
   argv: readonly string[],
@@ -89,6 +103,12 @@ export interface AppHostOptions {
   /** Export diagnostics… (A§11): writes the zip at path; without it export is not_implemented. */
   readonly exportDiagnostics?: (path: string) => void;
   readonly codeCheckWaitMs?: number;
+  /**
+   * The base connection, given the events' writer and `restart` (the run process again: a new
+   * base installation opens its C there).
+   */
+  readonly connect?: (emit: (e: Event) => void, restart: () => Promise<void>) => Connector;
+  readonly connectTickMs?: number;
 }
 
 /** A safe detail for a failed command: the error's code, never its message (paths, values). */
@@ -102,6 +122,8 @@ export class AppHost {
   readonly #splitter: LineSplitter;
   #process: RunProcess | undefined;
   #starting: Promise<void> | undefined;
+  /** A restart's stop of the run process in progress: the shutdown waits for it too. */
+  #stopping: Promise<void> | undefined;
   #state: HostState = "starting";
   #reason: string | undefined;
   #queue: Promise<void> = Promise.resolve();
@@ -110,12 +132,18 @@ export class AppHost {
   #ending: EndReason | undefined;
   #codeSeq = 0;
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
+  readonly #connect: Connector | undefined;
+  #connectTimer: ReturnType<typeof setInterval> | undefined;
   #ended!: (r: EndReason) => void;
   /** Resolves when the host has shut down in time (the process exits with 0 then). */
   readonly ended: Promise<EndReason>;
 
   constructor(o: AppHostOptions) {
     this.#o = o;
+    this.#connect = o.connect?.(
+      (e) => this.#emit(e),
+      () => this.#restartProcess(),
+    );
     this.ended = new Promise((r) => {
       this.#ended = r;
     });
@@ -150,7 +178,44 @@ export class AppHost {
   async begin(): Promise<void> {
     this.#emit({ type: "hello", version: this.#o.version, pid: this.#o.pid });
     this.#status();
+    if (this.#connect !== undefined) {
+      this.#connect.resume();
+      this.#connectTimer = setInterval(
+        () => void this.#connectTick(),
+        this.#o.connectTickMs ?? CONNECT_TICK_MS,
+      );
+    }
     await this.#startProcess();
+    void this.#connectTick();
+  }
+
+  #connectTick(): Promise<void> {
+    if (this.#connect === undefined || this.#ending !== undefined) return Promise.resolve();
+    const granted = this.#process?.transport?.status().state === "ok";
+    return this.#connect.tick(granted).catch((e: unknown) => {
+      this.#o.log(`app: connect failed: ${failure(e)}`);
+    });
+  }
+
+  /** The run process stopped and started again, in the queue (a new base installation). */
+  #restartProcess(): Promise<void> {
+    return this.#enqueue(async () => {
+      await this.#starting;
+      if (this.#ending !== undefined) return;
+      const p = this.#process;
+      this.#process = undefined;
+      const stopping = (async () => {
+        try {
+          await p?.stop("restart: connected");
+        } catch (e) {
+          this.#o.log(`app: run process stopped with an error: ${failure(e)}`);
+        }
+      })();
+      this.#stopping = stopping;
+      await stopping;
+      if (this.#stopping === stopping) this.#stopping = undefined;
+      await this.#startProcess();
+    });
   }
 
   /** The shell's code checks: a codeCheck event, answered by codeIdentity (or the deadline). */
@@ -270,6 +335,7 @@ export class AppHost {
           return;
         }
         this.#process = p;
+        p.onQuestion?.((q) => this.#emit({ type: "question", ...q }));
         this.#o.log("app: run process started");
         this.#settle();
       } catch (e) {
@@ -343,11 +409,14 @@ export class AppHost {
           this.#status();
         }
         return;
-      case "openURL":
-        // The handoff (pairing, E-031) reads it; until then it is only acknowledged.
-        this.#o.log("app: openURL received");
-        this.#ok(id, { handled: false });
+      case "openURL": {
+        const connect = this.#connect !== undefined && c.url.startsWith("lfcp-bridge://connect");
+        this.#o.log(`app: openURL received${connect ? " (connect)" : ""}`);
+        // Not awaited: the request goes to the server (BaseConnect serializes its own steps).
+        if (connect) void this.#connect?.open(c.url).catch(() => undefined);
+        this.#ok(id, { handled: connect });
         return;
+      }
       case "export":
         if (this.#o.exportDiagnostics === undefined) {
           this.#fail(id, "not_implemented", c.cmd);
@@ -366,7 +435,22 @@ export class AppHost {
         // Taken before the queue (the constructor); a late one is only acknowledged.
         this.#ok(id);
         return;
-      case "answer":
+      case "answer": {
+        const p = this.#process;
+        if (p?.answer === undefined) {
+          this.#fail(id, "not_implemented", c.cmd);
+          return;
+        }
+        // Not behind the queue's wait: the admission is synchronous in the run process.
+        p.answer(c.questionId, c.choice).then(
+          (r) =>
+            r.state === "rejected" || r.state === "stale" || r.state === "failed"
+              ? this.#fail(id, "failed", r.code ?? r.state)
+              : this.#ok(id, { state: r.state }),
+          (e) => this.#fail(id, "failed", failure(e)),
+        );
+        return;
+      }
       case "remove":
         this.#fail(id, "not_implemented", c.cmd);
         return;
@@ -380,6 +464,7 @@ export class AppHost {
   #shutdown(why: EndReason): void {
     if (this.#ending !== undefined) return;
     this.#ending = why;
+    if (this.#connectTimer !== undefined) clearInterval(this.#connectTimer);
     this.#state = "stopping";
     this.#reason = why;
     this.#status();
@@ -390,7 +475,9 @@ export class AppHost {
     }, this.#o.shutdownWaitMs ?? SHUTDOWN_WAIT_MS);
     void (async () => {
       // A start in progress is waited for (it cannot be cancelled midway); its effects are already
-      // held by the shuttingDown signal given to it. What it brought is stopped after it.
+      // held by the shuttingDown signal given to it. What it brought is stopped after it. A
+      // restart's stop in progress is waited for too (the process it stops is no longer #process).
+      await this.#stopping;
       await this.#starting;
       const p = this.#process;
       this.#process = undefined;
@@ -433,6 +520,7 @@ export async function serveApp(o: {
   readonly shutdownWaitMs?: number;
   readonly exit?: (code: number) => void;
   readonly exportDiagnostics?: AppHostOptions["exportDiagnostics"];
+  readonly connect?: AppHostOptions["connect"];
   /** support.sock (src/app/support.ts) and its commands. */
   readonly support?: {
     readonly path: string;
@@ -458,6 +546,7 @@ export async function serveApp(o: {
     ...(o.exit === undefined ? {} : { exit: o.exit }),
     ...(o.support === undefined ? {} : { support: o.support.run }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
+    ...(o.connect === undefined ? {} : { connect: o.connect }),
   });
   // Not fatal: the menu works without it; support sees the log line.
   const server =

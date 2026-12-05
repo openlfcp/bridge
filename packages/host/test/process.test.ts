@@ -12,12 +12,14 @@ import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/
 import { afterEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
+import { snapshot } from "../src/db/acceptances.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
 import { deliver } from "../src/lfcp/delivery.js";
 import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
 import { currentLfcp } from "../src/reconcile/handler.js";
+import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
@@ -44,6 +46,7 @@ function processOf(
     onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
     stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
+    timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
   } = {},
 ) {
   b.db
@@ -85,6 +88,7 @@ function processOf(
     controlEveryMs: o.controlEveryMs ?? 60_000,
     ...(o.onHoldsLifted === undefined ? {} : { onHoldsLifted: o.onHoldsLifted }),
     ...(o.stallsOf === undefined ? {} : { stallsOf: o.stallsOf }),
+    ...(o.timers === undefined ? {} : { timers: o.timers }),
   });
   return p;
 }
@@ -766,7 +770,8 @@ describe("a partly-synced Try again (A§7.2)", () => {
   it("Reminders not answering: the refused change stays partly-synced until a pass sends it", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle();
     b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
-    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    // The pass is skipped: the request stays open and is run again (C's repeatable code).
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
     await proc.idle();
     expect(partlySynced(b.db, "b")).toBe(1);
     // Reminders back: the pass it runs reconsiders the refused change and sends it.
@@ -973,13 +978,16 @@ describe("a partly-synced Try again (A§7.2)", () => {
     };
     const inFlight = proc.pass("b");
     await read;
+    let asked: ReturnType<typeof tryAgainNow> | undefined;
     try {
-      // The person reverts the edit in Reminders, then asks to try again.
+      // The person reverts the edit in Reminders, then asks to try again; the op waits for the
+      // binding's pass, which waits for the read in flight.
       b.person.edit(reminder.ref, { title: "Original title" });
-      expect(await tryAgainNow()).toEqual({ state: "applied" });
+      asked = tryAgainNow();
     } finally {
       release();
     }
+    expect(await asked).toEqual({ state: "applied" });
     await inFlight;
     await quiet(proc);
     b.t.snapshot = snapshot;
@@ -1359,4 +1367,132 @@ describe("shutdown{update} under the app during the start (A§6.3): the signal r
       p = undefined; // stopped by the host
       rmSync(home, { recursive: true, force: true });
     });
+});
+
+describe("background passes that reject (svc-16)", () => {
+  /** Runs `trigger` with every pass rejecting; no unhandled rejection, pass.failed journaled. */
+  async function rejects(
+    trigger: (proc: BridgeProcess) => void | Promise<void>,
+    intervals?: (() => void)[],
+    opts: { host?: NonNullable<Parameters<typeof processOf>[0]>["host"]; real?: boolean } = {},
+  ) {
+    b = await bridge();
+    await b.task("Buy milk");
+    const timers = intervals
+      ? {
+          setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+          clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout),
+          setInterval: (fn: () => void) => {
+            intervals.push(fn);
+            return intervals.length;
+          },
+          clearInterval: () => {},
+        }
+      : undefined;
+    const proc = processOf({
+      ...(timers === undefined ? {} : { timers }),
+      ...(opts.host === undefined ? {} : { host: opts.host }),
+    });
+    await proc.start();
+    await quiet(proc);
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const stalled = () =>
+        Promise.reject(Object.assign(new Error("stalled"), { code: "eventkit_timeout" }));
+      // real: the pass itself runs and its ownership lookup (the transport's find) rejects.
+      if (opts.real === true) b.t.find = stalled;
+      else proc.pass = stalled;
+      await trigger(proc);
+      await new Promise((x) => setTimeout(x, 60));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(seen).toEqual([]);
+    const n = (
+      b.db.prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'").get() as {
+        n: number;
+      }
+    ).n;
+    expect(n).toBeGreaterThan(0);
+  }
+
+  it("the debounced trigger", () => rejects((proc) => proc.schedule("b")));
+  it("wake", () => rejects(() => b.t.emitSystem("wake")));
+  it("the full-pass interval", async () => {
+    const intervals: (() => void)[] = [];
+    await rejects(() => intervals[0]?.(), intervals);
+  });
+  it("a resource rebuild", async () => {
+    let rebuilt: ((e: { resource: typeof b.R }) => void) | undefined;
+    await rejects(() => rebuilt?.({ resource: b.R }), undefined, {
+      host: (key: PropertyKey) =>
+        key === "onRebuilt"
+          ? (l: typeof rebuilt) => {
+              rebuilt = l;
+              return () => {};
+            }
+          : undefined,
+    });
+    expect(rebuilt).toBeDefined();
+  });
+  it("a queued rerun", async () => {
+    await rejects(
+      (proc) => {
+        void proc.pass("b").catch(() => {});
+        void proc.pass("b").catch(() => {});
+      },
+      undefined,
+      { real: true },
+    );
+  });
+  it("a control change", async () => {
+    const intervals: (() => void)[] = [];
+    await rejects(() => {
+      bumpControl(b.db);
+      intervals[1]?.();
+    }, intervals);
+  });
+  it("a count drop's recheck", async () => {
+    const rechecks: (() => void)[] = [];
+    b = await bridge();
+    await b.task("Buy milk");
+    const proc = processOf({
+      timers: {
+        setTimeout: (fn: () => void, ms: number) => {
+          if (ms !== RECHECK_MS) return setTimeout(fn, ms);
+          rechecks.push(fn);
+          return rechecks.length;
+        },
+        clearTimeout: (h: unknown) => clearTimeout(h as NodeJS.Timeout),
+        setInterval: () => 0,
+        clearInterval: () => {},
+      },
+    });
+    await proc.start();
+    await quiet(proc);
+    // A held count drop: its pass schedules the recheck.
+    new Holds(b.db).set("b", "guard_count_drop", {
+      anomaly: snapshot("b", "guard_count_drop", "opaque"),
+    });
+    expect(await proc.pass("b")).toMatchObject({ kind: "held" });
+    expect(rechecks).toHaveLength(1);
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // The recheck's ownership lookup times out on a stalled helper.
+      b.t.find = () =>
+        Promise.reject(Object.assign(new Error("stalled"), { code: "eventkit_timeout" }));
+      rechecks[0]?.();
+      await new Promise((x) => setTimeout(x, 60));
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+    expect(seen).toEqual([]);
+    expect(b.db.prepare("SELECT binding_id FROM journal WHERE key = 'pass.failed'").all()).toEqual([
+      { binding_id: "b" },
+    ]);
+  });
 });

@@ -241,7 +241,8 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(await run(true)).toEqual({ state: "applied" });
     expect(passes).toEqual([]);
     holds().set("b", "helper_stall");
-    expect(await run(false)).toEqual({ state: "failed", code: "not_permitted" });
+    // Cancelled since its admission (A§3.3).
+    expect(await run(false)).toEqual({ state: "stale", code: "stale_generation" });
     expect(holds().has("b", "helper_stall")).toBe(true);
     expect(await run(true)).toEqual({ state: "applied" });
     holds().set("b", "helper_stall");

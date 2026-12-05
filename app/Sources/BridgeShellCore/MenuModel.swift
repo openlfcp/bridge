@@ -39,7 +39,7 @@ public struct ShellState: Equatable {
       var open = questions[b] ?? []
       if resolved { open.remove(q) } else { open.insert(q) }
       questions[b] = open.isEmpty ? nil : open
-    case .hello, .reply, .codeCheck, .unknown:
+    case .hello, .reply, .codeCheck, .pairing, .callback, .unknown:
       break
     }
   }
@@ -86,7 +86,7 @@ public enum IconState: String, Sendable {
 public enum MenuModel {
   /// Actions that work in this build; the rest are shown disabled until their task.
   public static let working: Set<MenuAction> = [
-    .pause, .resume, .toggleStartAtLogin, .openLoginItems, .quit,
+    .pause, .resume, .pasteLink, .toggleStartAtLogin, .openLoginItems, .quit,
   ]
 
   public static func headline(_ s: ShellState) -> String {

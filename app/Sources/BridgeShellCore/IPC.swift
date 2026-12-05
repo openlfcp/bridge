@@ -101,6 +101,10 @@ public enum HostEvent: Equatable, Sendable {
   case reply(id: String?, ok: Bool, errorCode: String?)
   /// The write gate asks for the code checks of A§9.1 (3)–(5); paths are bundle-relative Mach-O.
   case codeCheck(id: String, paths: [String])
+  /// The base connection (A§4.1): state code (with code), waiting, connected, failed (with reason).
+  case pairing(state: String, code: String?, reason: String?)
+  /// An obsidian://openlfcp-bridge callback for the shell to open (no secrets).
+  case callback(url: String)
   /// A v1 line of a type (or a status state) this shell does not know: a newer host.
   case unknown(type: String)
 
@@ -136,6 +140,12 @@ public enum HostEvent: Equatable, Sendable {
     case "codeCheck":
       guard let id = str("id"), let paths = o["paths"] as? [String] else { return nil }
       return .codeCheck(id: id, paths: paths)
+    case "pairing":
+      guard let state = str("state") else { return nil }
+      return .pairing(state: state, code: str("code"), reason: str("reason"))
+    case "callback":
+      guard let url = str("url") else { return nil }
+      return .callback(url: url)
     case "reply":
       guard let ok = o["ok"] as? Bool else { return nil }
       let error = o["error"] as? [String: Any]

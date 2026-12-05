@@ -179,6 +179,8 @@ export class BridgeProcess {
   /** Orders the `#before` requests against the reads of the passes. */
   #seq = 0;
   readonly #scheduled = new Map<string, { handle: unknown; first: number }>();
+  /** The rechecks of a held count drop (A§7.2), one waiting per binding. */
+  readonly #rechecks = new Map<string, unknown>();
   /** The pass triggers: off first at stop. */
   #triggers: (() => void)[] = [];
   /** Delivery and access: on from before the SDK starts until after it stopped (§5.2, §5.9). */
@@ -313,7 +315,7 @@ export class BridgeProcess {
     this.#ready = true;
     await this.passAll();
     this.#interval = this.#timers.setInterval(
-      () => void this.passAll(),
+      () => this.#background(this.passAll()),
       this.#o.fullEveryMs ?? 15 * 60_000,
     );
     this.#controlSeen = this.#controlState();
@@ -337,6 +339,8 @@ export class BridgeProcess {
     if (this.#control !== undefined) this.#timers.clearInterval(this.#control);
     for (const sc of this.#scheduled.values()) this.#timers.clearTimeout(sc.handle);
     this.#scheduled.clear();
+    for (const h of this.#rechecks.values()) this.#timers.clearTimeout(h);
+    this.#rechecks.clear();
     this.#again.clear();
     this.#before.clear();
     const errors: unknown[] = [];
@@ -390,8 +394,9 @@ export class BridgeProcess {
     ).finally(() => {
       this.#running.delete(bindingId);
       // The follow-up pass is nobody's to await: its failure is journaled, not left to end the host.
-      if (this.#again.delete(bindingId) && !this.#stopping)
-        this.pass(bindingId).catch((e: unknown) => this.#passFailed(e));
+      if (this.#again.delete(bindingId) && !this.#stopping) {
+        this.#background(this.pass(bindingId), bindingId);
+      }
     });
     this.#running.set(bindingId, p);
     return p;
@@ -403,9 +408,12 @@ export class BridgeProcess {
    * skipped, failed or dry before that leaves its work for the next one. A pass whose read began
    * before the request does not run it: its snapshot may predate what the person saw.
    */
-  passInBackground(bindingId: string, before?: () => void): void {
+  passInBackground(bindingId: string, before?: () => void): Promise<PassOutcome | undefined> {
     if (before !== undefined) this.#before.set(bindingId, { run: before, at: ++this.#seq });
-    this.pass(bindingId).catch((e: unknown) => this.#passFailed(e));
+    const p = this.pass(bindingId);
+    this.#background(p, bindingId);
+    // Its outcome for a caller that waits (a skipped pass is asked again); never its failure.
+    return p.catch(() => undefined);
   }
 
   /** A trigger: the binding's pass after debounceMs of quiet, at most maxDelayMs after the first. */
@@ -421,7 +429,7 @@ export class BridgeProcess {
     );
     const handle = this.#timers.setTimeout(() => {
       this.#scheduled.delete(bindingId);
-      void this.pass(bindingId);
+      this.#background(this.pass(bindingId), bindingId);
     }, wait);
     this.#scheduled.set(bindingId, { handle, first });
   }
@@ -492,10 +500,13 @@ export class BridgeProcess {
     const applied = await this.#links.apply(b.id, r.plan, {
       executor: this.#executor,
       guards: r.guards,
+      countDrop: r.countDrop,
       runId: r.runId,
+      complete: r.complete,
     });
     if (applied.kind === "held") {
       this.#stallFree(b.id, stalls);
+      if (applied.holds.includes("guard_count_drop")) this.#recheck(b.id);
       return { kind: "held", runId: r.runId, holds: applied.holds };
     }
     const recorded = recordDecisions(this.#o.db, r.plan, this.#now);
@@ -598,7 +609,8 @@ export class BridgeProcess {
           if (e.origin !== "local") for (const b of ofResource(r)) this.schedule(b.id);
         }),
         h.onRebuilt((e) => {
-          if (this.#ready) for (const b of ofResource(e.resource)) void this.pass(b.id);
+          if (this.#ready)
+            for (const b of ofResource(e.resource)) this.#background(this.pass(b.id), b.id);
         }),
         // LIVE again: conclusions from LFCP absence are possible now.
         h.onLiveChange((c) => {
@@ -613,7 +625,7 @@ export class BridgeProcess {
         for (const b of this.#bindings()) this.schedule(b.id);
       }),
       t.onSystem((e) => {
-        if (e === "wake") void this.#wake();
+        if (e === "wake") this.#background(this.#wake());
         else if (e === "access_changed") for (const b of this.#bindings()) this.schedule(b.id);
       }),
     );
@@ -658,7 +670,7 @@ export class BridgeProcess {
   #lookAtControl(): void {
     if (this.#stopping) return;
     // Q12 (E-047): the one automatic try out of Safe Mode, an hour after it came on.
-    if (this.#runs.autoExit()) this.#passAllInBackground();
+    if (this.#runs.autoExit()) this.#background(this.passAll());
     const now = this.#controlState();
     if (now === this.#controlSeen) return;
     this.#controlSeen = now;
@@ -667,7 +679,7 @@ export class BridgeProcess {
     for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
     this.#holdsSeen = holds;
     if (lifted.size > 0) this.#o.onHoldsLifted?.(lifted);
-    this.#passAllInBackground();
+    this.#background(this.passAll());
   }
 
   /**
@@ -684,29 +696,59 @@ export class BridgeProcess {
     // Seen: the next look does not take the same lift for another command.
     this.#controlSeen = this.#controlState();
     this.#o.onHoldsLifted?.(lifted);
-    this.#passAllInBackground();
+    this.#background(this.passAll());
   }
 
   /**
-   * A full pass nobody awaits (a [Try again], Safe Mode's auto exit): its failure — the ownership
-   * lookup timing out on a stalled helper — is journaled, not left to end the host. The stall
-   * handler sets the hold back, which counts the try as failed (A§7.2).
+   * A pass nobody awaits (a timer, a trigger, wake, a [Try again], Safe Mode's auto exit): its rejection (an ownership lookup timing out
+   * on a stalled helper) is journaled as pass.failed and the host keeps running; an unhandled
+   * rejection would end it. The stall handler sets the hold back, which counts a try as failed.
    */
-  #passAllInBackground(): void {
-    this.passAll().catch((e: unknown) => this.#passFailed(e));
+  #background(p: Promise<unknown>, bindingId?: string): void {
+    p.catch((e: unknown) => {
+      try {
+        this.#journal.append("error", "pass.failed", {
+          ...(bindingId === undefined ? {} : { bindingId }),
+          params: { code: errorCode(e) },
+        });
+      } catch {
+        // The journal itself is gone (the database closed in stop): nothing left to tell.
+      }
+    });
   }
 
-  #passFailed(e: unknown): void {
-    this.#journal.append("error", "pass.failed", { params: { code: errorCode(e) } });
+  /**
+   * A§7.2: a held count drop is looked at again every RECHECK_MS (three times in its first 30
+   * minutes); its question waits for those rechecks (Questions.of).
+   */
+  #recheck(bindingId: string): void {
+    if (this.#stopping || this.#rechecks.has(bindingId)) return;
+    const handle = this.#timers.setTimeout(() => {
+      this.#rechecks.delete(bindingId);
+      this.#background(this.pass(bindingId), bindingId);
+    }, RECHECK_MS);
+    this.#rechecks.set(bindingId, handle);
   }
 
   /** wake (§2.2, §5.3, §6.5): ownership unchecked until checked again; the network back; a full pass. */
   async #wake(): Promise<void> {
+    // A count drop seen before the sleep is asked only after a recheck after it (A§7.2).
+    markWake(this.#o.db, this.#now());
     this.#ownership.reset();
     for (const i of this.#installations.values()) i.host.networkBack();
     await this.#ownership.checkAll();
     await this.passAll();
   }
+}
+
+/** The interval of a held count drop's rechecks (A§7.2: up to 3 in 30 minutes). */
+export const RECHECK_MS = 10 * 60_000;
+
+/** The host saw a wake at `now` (meta `last_wake_at`, Questions.of). */
+export function markWake(db: BridgeDatabase, now: number): void {
+  db.prepare(
+    "INSERT INTO meta (key, value) VALUES ('last_wake_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+  ).run(new Date(now).toISOString());
 }
 
 /**

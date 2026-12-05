@@ -13,6 +13,9 @@
 //                  {"v":1,"type":"question",…} · {"v":1,"type":"needsAttention",…}
 //                  {"v":1,"type":"reply","id":"7","ok":true}  /  "ok":false,"error":{"code":…}
 //                  {"v":1,"type":"codeCheck","id":"c1","paths":[…]}: the write gate asks the shell
+//                  {"v":1,"type":"pairing","state":"code","code":"k7qm-…"}: the base connection
+//                  (A§4.1): code · waiting{reason} · connected · failed{reason}
+//                  {"v":1,"type":"callback","url":"obsidian://openlfcp-bridge?…"}: the shell opens it
 //
 // This file is pure: parsing and encoding only. src/app/serve.ts runs it.
 
@@ -57,7 +60,7 @@ export type ErrorCode =
   | "unknown_command"
   /** A known cmd with a missing or wrong field. */
   | "bad_arguments"
-  /** Known, not built yet (answer: E-042, remove: E-034). */
+  /** Known, not built yet (remove: E-034; answer without a run process that answers). */
   | "not_implemented"
   /** The host is shutting down: nothing new starts. */
   | "shutting_down"
@@ -113,6 +116,22 @@ export type Event =
       readonly type: "codeCheck";
       readonly id: string;
       readonly paths: readonly string[];
+    }
+  | {
+      /**
+       * The base connection (A§4.1, src/app/connect.ts): `code` — the window «Your code: … Confirm
+       * it in Obsidian.»; `waiting` — the server is not reachable, asked again; `connected`;
+       * `failed` — reason: rejected, expired, invalid_link, refused, already_connected, other_account.
+       */
+      readonly type: "pairing";
+      readonly state: "code" | "waiting" | "connected" | "failed";
+      readonly code?: string;
+      readonly reason?: string;
+    }
+  | {
+      /** `obsidian://openlfcp-bridge?…` (A§4.1): no secrets; the shell opens it in Obsidian. */
+      readonly type: "callback";
+      readonly url: string;
     }
   | {
       readonly type: "reply";

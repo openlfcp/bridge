@@ -186,6 +186,55 @@ export class Holds {
       .run(`hold_accepted_at:${binding}:${reason}`, at);
   }
 
+  /**
+   * A pass with a complete read saw the anomaly of `reason` still there (A§7.2: the rechecks of a
+   * count drop before it is asked): its detail counts them (`rechecks`) and keeps the last
+   * (`checkedAt`). `sides`, the count drop this pass measured (`<side>`, `<side>Before`), replaces
+   * the sides held: the question is about the side still affected. `anomaly`, the set this read
+   * measured, replaces a held `set` snapshot whose items differ: the question and its acceptance
+   * are about the confirmed set, not the first read's. It keeps its anomalyId — a published
+   * question of the old hash is replaced (ControlClient), an answer to it is refused.
+   * False when the hold is not set.
+   */
+  recheck(
+    binding: string,
+    reason: HoldReason,
+    sides?: Readonly<Record<string, number>>,
+    anomaly?: AnomalySnapshot,
+  ): boolean {
+    check(reason);
+    return this.db
+      .transaction(() => {
+        const r = this.db
+          .prepare("SELECT detail_json FROM binding_holds WHERE binding_id = ? AND reason = ?")
+          .get(binding, reason) as { detail_json: string | null } | undefined;
+        if (r === undefined) return false;
+        const d = (r.detail_json === null ? {} : JSON.parse(r.detail_json)) as Record<
+          string,
+          unknown
+        >;
+        if (sides !== undefined && Object.keys(sides).length > 0) {
+          for (const k of ["apple", "appleBefore", "lfcp", "lfcpBefore"]) delete d[k];
+          Object.assign(d, sides);
+        }
+        const held = anomalyOf(d);
+        if (
+          held?.kind === "set" &&
+          anomaly?.kind === "set" &&
+          anomaly.items.length > 0 &&
+          anomaly.effectSetHash !== held.effectSetHash
+        )
+          d.anomaly = { ...anomaly, anomalyId: held.anomalyId, generation: held.generation };
+        d.rechecks = (typeof d.rechecks === "number" ? d.rechecks : 0) + 1;
+        d.checkedAt = iso(this.now());
+        this.db
+          .prepare("UPDATE binding_holds SET detail_json = ? WHERE binding_id = ? AND reason = ?")
+          .run(JSON.stringify(d), binding, reason);
+        return true;
+      })
+      .immediate();
+  }
+
   /** The holds of `binding`, by reason. */
   of(binding: string): readonly Hold[] {
     const rows = this.db

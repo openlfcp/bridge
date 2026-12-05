@@ -28,7 +28,7 @@ The host runs them one at a time, in order.
 | `export` | `path` (absolute, `.zip`) | writes the diagnostics zip (`diag-schema v1`, A§11) there; `result.path`. A relative path or another extension: `bad_arguments`. The path is never logged |
 | `remove` | `bindingId`, `ack?` (bool) | `not_implemented` until E-034 |
 | `shutdown` | `reason`: `update` \| `quit` \| `logout` | at once, also while the run process starts: no new effect or retry starts (not even inside the pass in flight), what is in flight finishes, exit 0. **Never writes STOP**: syncing continues at the next start |
-| `openURL` | `url` (`lfcp-bridge:` only) | acknowledged (`result.handled: false`) until the handoff of E-031 |
+| `openURL` | `url` (`lfcp-bridge:` only) | `lfcp-bridge://connect?…#link=…` starts or resumes the base connection (architecture §4.1, `src/app/connect.ts`), `result.handled: true`; what follows comes as `pairing` and `callback` events. Another `lfcp-bridge:` URL: `result.handled: false` |
 | `codeIdentity` | `requestId` (a `codeCheck` id); `arch` (`arm64` \| `x86_64`), `valid` (bool), `detail?`, `shell` (cdhash), `nested: [{path, cdhash}]` — or `error` alone | the answer to `codeCheck`: taken at once, never behind the queue (a start waits for it). Cdhashes are 40 lowercase hex (`kSecCodeInfoUnique`) |
 
 No command waits for the run process to start. A command that fails while it runs (for example
@@ -52,6 +52,8 @@ repeats a field's value.
 | `question` | `questionId`, `bindingId`, `kind`, `resolved?` | a question opens or goes away (E-042) |
 | `needsAttention` | `bindingId`, `code` (architecture §7.3) or `null` | a binding starts or stops needing attention (E-043) |
 | `reply` | `id` (or `null` for an unreadable line), `ok`, `result?` / `error: {code, detail?}` | one per command line |
+| `pairing` | `state`: `code` (+ `code`) · `waiting` (+ `reason: network`) · `connected` · `failed` (+ `reason`: `rejected`, `expired`, `invalid_link`, `refused`, `already_connected`, `other_account`) | the base connection: the code window «Your code: … Confirm it in Obsidian.» → «Connected.»; `code` is sent again after a host restart while the request waits |
+| `callback` | `url` (`obsidian://openlfcp-bridge?…`) | the shell opens it: `request-ready`, `already-connected`, `other-account` (with `vault`, `attempt`; `already-connected` also `c`, the base's C), and `app-ready` (none) once, the first time the transport works (TCC granted). No secrets |
 | `codeCheck` | `id`, `paths` (bundle-relative Mach-O files of the host's slice) | the write gate (A§9.1 (3)–(5)): before the first start of the helper and before every restart. The shell answers with `codeIdentity`: `SecStaticCodeCheckValidity` (strict, nested code) of its bundle, its running cdhash, and the cdhash of each path for its arch (`app/Sources/BridgeShellCore/CodeCheck.swift`). No answer in 60 s → preview |
 
 `status.state`: `starting` (before the run process), `running`, `paused` (STOP is set),
@@ -72,3 +74,7 @@ repeats a field's value.
   wait (at most 8). A host that exits before its `hello`, or whose stdin refuses the line, does not
   take them: the next host gets them after its `hello`.
 - The shell drops any host line longer than 65 536 bytes, however the pipe split it.
+- `pairing` events show the code window (`app/Sources/BridgeShellCore/Connect.swift`); the shell
+  opens a `callback` only when it starts with `obsidian://openlfcp-bridge?`. The menu's
+  "Paste connection link…" takes the clipboard's `lfcp-bridge://connect?…#link=…` and hands it over
+  as an opened URL.
