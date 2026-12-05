@@ -171,8 +171,13 @@ export class BridgeProcess {
   readonly #installations: ReadonlyMap<string, InstallationPorts>;
   readonly #running = new Map<string, Promise<PassOutcome>>();
   readonly #again = new Set<string>();
-  /** Work a pass does once it reads Reminders (a partly-synced Try again's reconsidered changes). */
-  readonly #before = new Map<string, () => void>();
+  /**
+   * Work an applying pass does once it reads Reminders (a partly-synced Try again's reconsidered
+   * changes), with the request's order: only a pass whose read starts after it may run it.
+   */
+  readonly #before = new Map<string, { readonly run: () => void; readonly at: number }>();
+  /** Orders the `#before` requests against the reads of the passes. */
+  #seq = 0;
   readonly #scheduled = new Map<string, { handle: unknown; first: number }>();
   /** The pass triggers: off first at stop. */
   #triggers: (() => void)[] = [];
@@ -394,11 +399,12 @@ export class BridgeProcess {
 
   /**
    * A pass nobody awaits (a control op): its failure is journaled, not left to end the host.
-   * `before` runs in the binding's next pass once it has read the list, so a pass skipped or
-   * failed before that leaves its work for the next one.
+   * `before` runs in the binding's next applying pass once it has read the list, so a pass
+   * skipped, failed or dry before that leaves its work for the next one. A pass whose read began
+   * before the request does not run it: its snapshot may predate what the person saw.
    */
   passInBackground(bindingId: string, before?: () => void): void {
-    if (before !== undefined) this.#before.set(bindingId, before);
+    if (before !== undefined) this.#before.set(bindingId, { run: before, at: ++this.#seq });
     this.pass(bindingId).catch((e: unknown) => this.#passFailed(e));
   }
 
@@ -462,12 +468,14 @@ export class BridgeProcess {
       timeZone: this.#timeZone(),
       now: this.#now,
     });
-    // Once the list is read: a snapshot that fails leaves the work for the next pass (A§7.2).
+    // Once the list is read: a snapshot that fails, or a dry pass, leaves the work for the next
+    // pass (A§7.2); a request made after this read began waits for a read of its own.
+    const readAt = ++this.#seq;
     const r = await pass.plan(b.id, apply ? "apply" : "dry", () => {
       const before = this.#before.get(b.id);
-      if (before === undefined) return;
+      if (!apply || before === undefined || before.at > readAt) return;
       this.#before.delete(b.id);
-      before();
+      before.run();
     });
     if (r.kind !== "planned") return { kind: "refused", runId: r.runId, reason: r.reason };
     if (!apply) {

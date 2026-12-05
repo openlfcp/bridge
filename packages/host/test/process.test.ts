@@ -788,6 +788,61 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(b.now(task.id).title).toBe("From Apple");
   });
 
+  it("a dry pass leaves the refused change partly-synced and its base with the refused intent", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.db.prepare("UPDATE bindings SET verification = 0").run();
+    const owner = () =>
+      b.db
+        .prepare(
+          "SELECT intent_id FROM bases WHERE binding_id = 'b' AND task_id = ? AND field = 'title'",
+        )
+        .get(task.id);
+    const refusedOwner = owner();
+    expect(refusedOwner).toMatchObject({ intent_id: expect.any(String) });
+    const dry = runsOf("dry");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    expect(runsOf("dry")).toBe(dry + 1);
+    expect(owner()).toEqual(refusedOwner);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a Try again during a list read waits for a read that starts after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const reminder = b.reminders().find((r) => r.title === "From Apple");
+    if (reminder === undefined) throw new Error("no reminder");
+    const snapshot = b.t.snapshot.bind(b.t);
+    let captured = () => {};
+    const read = new Promise<void>((r) => (captured = r));
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    // The first read captures the Apple edit, then waits; every later read times out.
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      if (++reads !== 1) throw new Error("eventkit_timeout");
+      const stale = await snapshot(...a);
+      captured();
+      await gate;
+      return stale;
+    };
+    const inFlight = proc.pass("b");
+    await read;
+    try {
+      // The person reverts the edit in Reminders, then asks to try again.
+      b.person.edit(reminder.ref, { title: "Original title" });
+      expect(await tryAgainNow()).toEqual({ state: "applied" });
+    } finally {
+      release();
+    }
+    await inFlight;
+    await quiet(proc);
+    b.t.snapshot = snapshot;
+    expect(reads).toBeGreaterThan(1);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
   it("an ownership lookup that times out is journaled, not unhandled; the change stays partly-synced", async () => {
     const { proc, tryAgainNow } = await refusedTitle();
     const find = b.t.find.bind(b.t);
