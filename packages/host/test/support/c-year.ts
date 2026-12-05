@@ -255,7 +255,9 @@ export function historyBytes(
     const id = Buffer.from(toHex(C), "hex");
     const units = (
       db
-        .prepare("SELECT COALESCE(SUM(length(bytes)), 0) AS n FROM data_units WHERE resource_id = ?")
+        .prepare(
+          "SELECT COALESCE(SUM(length(bytes)), 0) AS n FROM data_units WHERE resource_id = ?",
+        )
         .get(id) as { n: number }
     ).n;
     // The server keeps only the latest Snapshot per (resource, publisher), ordered by
