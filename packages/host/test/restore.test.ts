@@ -210,11 +210,11 @@ describe("a Restore answer is finished only by its writes (review E-041b r1)", {
     b.person.edit(reminder("T7").ref, { title: "T7 renamed" });
     await b.e.run(last.id);
     await b.sync();
-    // The decision ended with one item unrestored: the answer ended changed, not consumed.
+    // The decision ended with one item unrestored: the answer ended incomplete, not consumed.
     expect(items()[last.taskId]).toBe("changed");
     expect(decisions()).toEqual(["prefer_lfcp_status:done"]);
     expect(reminder("T7 renamed").completed).toBe(true);
-    expect(questions.settled("A1")).toBe("changed");
+    expect(questions.settled("A1")).toBe("incomplete");
   });
 });
 

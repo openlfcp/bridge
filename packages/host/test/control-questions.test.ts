@@ -161,9 +161,10 @@ describe("E-042: questions in C, answers through control_exec", () => {
     await settle(one.cc);
     const exec = new ControlExec(db);
     const fromC = exec.get("a1");
-    expect(fromC).toMatchObject({ kind: "answer", state: "applied", choice: "accept" });
+    // Not final while its acceptance waits for the next pass (A§3.4, profile §10).
+    expect(fromC).toMatchObject({ kind: "answer", state: "executing", choice: "accept" });
     expect(fromC?.author).toBe(principalRef(root));
-    expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
+    expect(one.c.s.events.a1).toMatchObject({ state: "executing" });
     expect(holds.has("b1", "guard_mass_unlink")).toBe(false);
     expect(db.prepare("SELECT answer_id, state FROM acceptances").all() as unknown[]).toEqual([
       { answer_id: "a1", state: "pending" },
@@ -172,6 +173,8 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(one.c.s.questions[one.qid]?.resolved).toBeUndefined();
     consume();
     await settle(one.cc);
+    expect(exec.get("a1")?.state).toBe("applied");
+    expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
     expect(one.c.s.questions[one.qid]?.resolved).toMatchObject({
       answerId: "a1",
       choice: "accept",
@@ -180,7 +183,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
     // The same anomaly asked again, answered from the menu: the same admission and handler.
     const two = await setup();
     expect(two.qid).not.toBe(one.qid);
-    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "applied" });
+    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "executing" });
     consume();
     await settle(two.cc);
     const fromMenu = exec.answerTo(two.qid);
@@ -207,7 +210,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
 
   it("the inverse button from the menu: the authorization and the decision with the answer", async () => {
     const { cc, qid } = await setup();
-    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "executing" });
     const row = new ControlExec(db).answerTo(qid);
     expect(db.prepare("SELECT kind FROM decisions").all()).toEqual([{ kind: "recreate" }]);
     expect(db.prepare("SELECT answer_id FROM authorizations").all()).toEqual([
@@ -308,10 +311,10 @@ describe("E-042: questions in C, answers through control_exec", () => {
       at: "x",
     };
     await settle(one.cc);
-    expect(one.c.s.events.a1).toMatchObject({ state: "applied" });
+    expect(one.c.s.events.a1).toMatchObject({ state: "executing" });
     expect(holds.of("b1")).toEqual([]);
     const two = await drop();
-    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "applied" });
+    expect(await two.cc.answer(two.qid, "accept")).toEqual({ state: "executing" });
     expect(holds.of("b1")).toEqual([]);
   });
 
@@ -351,12 +354,17 @@ describe("E-042: questions in C, answers through control_exec", () => {
     holds.recheck("b1", "guard_count_drop");
     await cc.tick();
     const { qid } = asked(c);
-    expect(await cc.answer(qid, "accept")).toEqual({ state: "applied" });
+    expect(await cc.answer(qid, "accept")).toEqual({ state: "executing" });
     // The next pass sees another set, below the threshold (Limits.admit): void{changed}, held
     // again; the new question waits for its recheck — the old one stays open meanwhile.
     db.prepare("UPDATE acceptances SET state = 'void', outcome = 'changed', ended_at = 'x'").run();
     holds.set("b1", "guard_count_drop", { anomaly: drop(["t3"]) });
     await settle(cc);
+    // Its answer did not take effect: failed{snapshot_changed}, not applied.
+    expect(new ControlExec(db).answerTo(qid)).toMatchObject({
+      state: "failed",
+      code: "snapshot_changed",
+    });
     expect(Object.keys(c.s.questions)).toEqual([qid]);
     expect(c.s.questions[qid]?.superseded).toBeUndefined();
     holds.recheck("b1", "guard_count_drop");
@@ -409,12 +417,12 @@ describe("E-042: questions in C, answers through control_exec", () => {
       counts: { apple: 4, appleBefore: 10 },
     });
     expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
-    expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "applied" });
+    expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "executing" });
   });
 
   it("a Restore answer: its question is resolved once the decision's writes are done, not at the authorization's consumption", async () => {
     const { c, cc, qid } = await setup();
-    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "executing" });
     // The preparation consumed the authorization; the replacement reminders are not written yet.
     db.prepare(
       "UPDATE authorizations SET state = 'consumed', outcome = 'consumed', ended_at = 'x'",
@@ -422,14 +430,16 @@ describe("E-042: questions in C, answers through control_exec", () => {
     await settle(cc);
     expect(c.s.questions[qid]?.resolved).toBeUndefined();
     expect(c.s.questions[qid]?.superseded).toBeUndefined();
+    expect(new ControlExec(db).answerTo(qid)?.state).toBe("executing");
     db.prepare("UPDATE decisions SET state = 'done', ended_at = 'x'").run();
     await settle(cc);
+    expect(new ControlExec(db).answerTo(qid)?.state).toBe("applied");
     expect(c.s.questions[qid]?.resolved).toMatchObject({ choice: "recreate" });
   });
 
-  it("a Restore answer: a decision item changed before its write is not a resolved question", async () => {
+  it("a Restore answer: a decision item changed before its write is published incomplete, not resolved or vanished", async () => {
     const { c, cc, qid } = await setup();
-    expect(await cc.answer(qid, "recreate")).toEqual({ state: "applied" });
+    expect(await cc.answer(qid, "recreate")).toEqual({ state: "executing" });
     db.prepare(
       "UPDATE authorizations SET state = 'consumed', outcome = 'consumed', ended_at = 'x'",
     ).run();
@@ -442,7 +452,10 @@ describe("E-042: questions in C, answers through control_exec", () => {
     ).run();
     db.prepare("UPDATE decisions SET state = 'done', ended_at = 'x'").run();
     await settle(cc);
+    const row = new ControlExec(db).answerTo(qid);
+    expect(row).toMatchObject({ state: "failed", code: "snapshot_changed" });
     expect(c.s.questions[qid]?.resolved).toBeUndefined();
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: "answered" });
   });
 
   it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
@@ -478,7 +491,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
     consume();
     await settle(cc);
     expect(events.filter((e) => e.type === "reply")).toEqual([
-      { v: 1, type: "reply", id: "1", ok: true, result: { state: "applied" } },
+      { v: 1, type: "reply", id: "1", ok: true, result: { state: "executing" } },
       {
         v: 1,
         type: "reply",
@@ -512,12 +525,16 @@ describe("E-042: questions in C, answers through control_exec", () => {
 
   it("an accepted answer whose anomaly then went away: Resolved by itself, not the choice", async () => {
     const { c, cc, qid } = await setup();
-    expect(await cc.answer(qid, "accept")).toEqual({ state: "applied" });
+    expect(await cc.answer(qid, "accept")).toEqual({ state: "executing" });
     await settle(cc);
     expect(c.s.questions[qid]?.resolved).toBeUndefined();
     // The items came back before the next pass: the acceptance ends void{vanished}.
     consume("vanished");
     await settle(cc);
+    expect(new ControlExec(db).answerTo(qid)).toMatchObject({
+      state: "failed",
+      code: "snapshot_changed",
+    });
     expect(c.s.questions[qid]?.resolved).toBeUndefined();
     expect(c.s.questions[qid]?.superseded).toEqual({ by: "vanished" });
   });
@@ -553,9 +570,10 @@ describe("E-042: questions in C, answers through control_exec", () => {
       status: () => ({ state: "running" }),
     });
     await settle(again);
-    expect(exec.get("m1")?.state).toBe("applied");
+    expect(exec.get("m1")?.state).toBe("executing");
     consume();
     await settle(again);
+    expect(exec.get("m1")?.state).toBe("applied");
     expect(c.s.questions[qid]?.resolved).toMatchObject({ answerId: "m1", choice: "accept" });
   });
 

@@ -310,9 +310,12 @@ export class Questions {
 
   /**
    * How the acceptance or authorization an answer made ended (A§7.1): `pending` while a pass has
-   * not looked, else its outcome; `undefined` when the answer made none.
+   * not looked, else its outcome — `incomplete`, a Restore that left an item unrestored;
+   * `undefined` when the answer made none.
    */
-  settled(answerId: string): "pending" | "consumed" | "vanished" | "changed" | undefined {
+  settled(
+    answerId: string,
+  ): "pending" | "consumed" | "vanished" | "changed" | "incomplete" | undefined {
     const rows = ["acceptances", "authorizations"].flatMap(
       (t) =>
         this.db.prepare(`SELECT state, outcome FROM ${t} WHERE answer_id = ?`).all(answerId) as {
@@ -335,7 +338,8 @@ export class Questions {
             WHERE d.answer_id = ? AND i.state = 'changed' LIMIT 1`,
         )
         .get(answerId) !== undefined;
-    if (unrestored || rows.some((r) => r.outcome === "changed")) return "changed";
+    if (unrestored) return "incomplete";
+    if (rows.some((r) => r.outcome === "changed")) return "changed";
     return rows.every((r) => r.outcome === "vanished") ? "vanished" : "consumed";
   }
 
@@ -376,7 +380,15 @@ export class Questions {
         holds.accept(binding, q.reason, o);
         return [];
       },
-      run: async () => ({ state: "applied" }),
+      // Final only once its effects are: the pass consuming the acceptance or authorization, a
+      // Restore's decision done (A§3.4, SERVICE-CONTROL-PROFILE-01 §10).
+      run: async ({ row }) => {
+        const ended = this.settled(row.id);
+        if (ended === "pending") return { wait: true };
+        return ended === undefined || ended === "consumed"
+          ? { state: "applied" }
+          : { state: "failed", code: "snapshot_changed" };
+      },
     };
   }
 }

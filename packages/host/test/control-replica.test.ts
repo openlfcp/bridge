@@ -142,8 +142,9 @@ describe("E-042 L2: questions and answers through a profile-validating C", () =>
       },
     ]);
     await settle();
-    expect(new ControlExec(rig.db).get(aid)).toMatchObject({ state: "applied" });
-    expect(c.port.state()?.events[aid]).toMatchObject({ state: "applied" });
+    // Not final while its acceptance waits for the next pass (A§3.4, profile §10).
+    expect(new ControlExec(rig.db).get(aid)).toMatchObject({ state: "executing" });
+    expect(c.port.state()?.events[aid]).toMatchObject({ state: "executing" });
 
     // From the menu over IPC: the same admission; the first accepted answer won.
     dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-l2-"));
@@ -195,6 +196,11 @@ describe("E-042 L2: questions and answers through a profile-validating C", () =>
     const after = c.port.state()?.questions[qid];
     expect(after?.resolved).toBeUndefined();
     expect(after?.superseded).toEqual({ by: "vanished" });
+    // The answer did not take effect: its final event says so, not applied.
+    expect(c.port.state()?.events[aid]).toMatchObject({
+      state: "failed",
+      code: "snapshot_changed",
+    });
     for (const t of tasks) expect(rig.link(t.id)?.state).toBe("linked");
     expect(rejected).toEqual([]);
   });

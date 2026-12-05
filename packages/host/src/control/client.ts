@@ -55,10 +55,15 @@ export interface ControlPort {
   onChanged?(listener: () => void): () => void;
 }
 
-/** A handler's outcome: final, or a repeatable code (the event stays `executing`, A§3.3). */
+/**
+ * A handler's outcome: final, a repeatable code (the event stays `executing`, A§3.3), or `wait` —
+ * its effects are carried out by the next passes; the row stays `executing` and is looked at again
+ * by the next tick.
+ */
 export type OpOutcome =
   | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
-  | { readonly repeat: "network" | "helper_unavailable" | "server_429" };
+  | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
+  | { readonly wait: true };
 
 type Entry = ServiceControlRequest | ServiceControlAnswer;
 type Refusal = { state: "rejected" | "stale" | "failed"; code: string } | undefined;
@@ -464,12 +469,16 @@ export class ControlClient {
     if (entry === undefined || h === undefined) return;
     const effect = () =>
       this.#exec.beforeEffect(row.id, this.#o.port.state()?.cancels[row.id] !== undefined) === "go";
+    let waiting = false;
     const p = h
       .run({ row, entry, effect })
       .then((out) => {
         if ("repeat" in out) {
           this.#repeat.set(row.id, out.repeat);
           this.#backoff(row.id);
+        } else if ("wait" in out) {
+          waiting = true;
+          if (this.#exec.get(row.id)?.state === "accepted") this.#exec.advance(row.id, "executing");
         } else {
           this.#repeat.delete(row.id);
           this.#retry.delete(row.id);
@@ -482,7 +491,9 @@ export class ControlClient {
       })
       .finally(() => {
         this.#running.delete(row.id);
-        if (!this.#stopped) void this.tick();
+        // A waiting row asks for no tick of its own: the next one (the interval, a change of `C`)
+        // looks at it again.
+        if (!this.#stopped && !waiting) void this.tick();
       });
     this.#running.set(row.id, p);
   }
@@ -615,10 +626,18 @@ export class ControlClient {
       if (q.resolved !== undefined || q.superseded !== undefined) continue;
       if (live.has(key(q.binding, q.anomalyId, q.kind))) continue;
       // An answer accepted here ends it by its acceptance's outcome: consumed resolves it
-      // (#events); vanished is "Resolved by itself"; changed is asked again.
+      // (#events); vanished is "Resolved by itself"; changed is asked again; an incomplete
+      // Restore is answered.
       const row = this.#exec.answerTo(qid);
-      const ended = row?.state === "applied" ? board.settled(row.id) : undefined;
-      if (row !== undefined && ended !== "vanished" && ended !== "changed") continue;
+      const ended =
+        row?.state === "applied" || row?.state === "failed" ? board.settled(row.id) : undefined;
+      if (
+        row !== undefined &&
+        ended !== "vanished" &&
+        ended !== "changed" &&
+        ended !== "incomplete"
+      )
+        continue;
       const reason = reasonOfKind(q.kind) ?? "";
       const again = asked.find(
         ([id, o]) =>
@@ -635,15 +654,18 @@ export class ControlClient {
       // So does one whose count drop moved to the other side, until that side's question is asked.
       if (
         replacement === undefined &&
-        ((ended === "changed" && held.has(`${q.binding}\u0000${reason}`)) ||
+        (((ended === "changed" || ended === "incomplete") &&
+          held.has(`${q.binding}\u0000${reason}`)) ||
           (row === undefined && anomalies.has(`${q.binding}\u0000${q.anomalyId}`)))
       )
         continue;
+      // A Restore carried out with an item left unrestored is answered, its event failed: not
+      // "Resolved by itself", which only a confirmed disappearance of the anomaly is.
       const by =
         ended === "vanished"
           ? "vanished"
           : (replacement ??
-            (ended === undefined && board.answeredElsewhere(q.anomalyId)
+            (ended === "incomplete" || (ended === undefined && board.answeredElsewhere(q.anomalyId))
               ? "answered"
               : "vanished"));
       out.push({ intent: "question.supersede", qid, by });
