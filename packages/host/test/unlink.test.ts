@@ -492,6 +492,27 @@ describe("review PR 12", () => {
     ]);
   });
 
+  it("A§7.2: a count drop partly back below the threshold is asked with its confirming reads' counts", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 3, then the confirming reads see 6 (below the threshold): four still missing.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 3) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 6) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    const detail = holds.of("b")[0]?.detail as { anomaly: { items: unknown[] } } | undefined;
+    expect(detail?.anomaly.items).toHaveLength(4);
+    expect(new Questions(b.db).of("b")).toMatchObject([
+      { kind: "count-drop-apple", counts: { apple: 6, appleBefore: 10 } },
+    ]);
+  });
+
   it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
     b = await bridge();
     for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);

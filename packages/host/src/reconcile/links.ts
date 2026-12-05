@@ -213,8 +213,20 @@ export class LinkApplier {
       // A count drop held again below the threshold (an answer's anomaly changed, A§7.1) or only
       // partly back is still there on this complete read: it is rechecked too, so its question
       // can be asked (the recheck above counts the passes the guard still fires).
-      if (complete && extra.length === 0 && left.includes("guard_count_drop"))
-        holds.recheck(bindingId, "guard_count_drop", undefined, confirmed());
+      // Its counts are this read's too, beside its snapshot: the held sides' `<side>` re-measured,
+      // `<side>Before` kept.
+      if (complete && extra.length === 0 && left.includes("guard_count_drop")) {
+        const held = (standing.find((h) => h.reason === "guard_count_drop")?.detail ??
+          {}) as Record<string, unknown>;
+        const measured = { apple: plan.counts.linkedApple, lfcp: plan.counts.linkedLfcp };
+        const sides: Record<string, number> = {};
+        for (const s of ["apple", "lfcp"] as const) {
+          const before = held[`${s}Before`];
+          if (typeof before === "number")
+            Object.assign(sides, { [s]: measured[s], [`${s}Before`]: before });
+        }
+        holds.recheck(bindingId, "guard_count_drop", sides, confirmed());
+      }
       if (left.length > 0) return { kind: "held", holds: left };
     }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an
