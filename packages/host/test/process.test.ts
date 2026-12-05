@@ -858,6 +858,47 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(partlySynced(b.db, "b")).toBe(0);
   });
 
+  it("a refused import the replica still shows is sent again", async () => {
+    b = await bridge();
+    await b.sync();
+    b.person.create(b.list.id, "From Apple");
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined || refused.kind !== "create_task") throw new Error("no import");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({ db: b.db, pass: (x, before) => proc.passInBackground(x, before) });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(
+      b.db.prepare("SELECT kind, state FROM intents WHERE direction = 'to_lfcp' ORDER BY id").all(),
+    ).toEqual([
+      { kind: "create_task", state: "refused" },
+      { kind: "update_task", state: "finalized" },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
+  });
+
   it("a refused change the replica still shows is sent again", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle(true);
     expect(b.now(task.id).title).toBe("From Apple");

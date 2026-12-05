@@ -267,10 +267,10 @@ export function retryRefused(
     .transaction((): number => {
       const intents = db
         .prepare(
-          `SELECT id FROM intents WHERE binding_id = ? AND direction = 'to_lfcp' AND state = 'refused'
-             AND id NOT IN (SELECT intent_id FROM intent_resolutions)`,
+          `SELECT id, kind FROM intents WHERE binding_id = ? AND direction = 'to_lfcp'
+             AND state = 'refused' AND id NOT IN (SELECT intent_id FROM intent_resolutions)`,
         )
-        .all(binding) as { id: string }[];
+        .all(binding) as { id: string; kind: string }[];
       const conflicts = db.prepare(
         `SELECT c.id, c.task_id, c.field FROM conflicts c
            JOIN bases s ON s.binding_id = c.binding_id AND s.task_id = c.task_id
@@ -321,6 +321,12 @@ export function retryRefused(
       const resolve = db.prepare(
         "UPDATE conflicts SET resolved_at = ?, resolution = 'retried' WHERE id = ?",
       );
+      // An import's status is not a change of it (the Task starts open): its base is released so
+      // the fields sent again settle the import once they finalize (settleRetried).
+      const releaseStatus = db.prepare(
+        `UPDATE bases SET intent_id = NULL, updated_at = ?
+           WHERE binding_id = ? AND task_id = ? AND field = 'status' AND intent_id = ?`,
+      );
       let retried = 0;
       for (const i of intents) {
         const fields = conflicts.all(i.id) as { id: string; task_id: string; field: string }[];
@@ -330,6 +336,9 @@ export function retryRefused(
           resolve.run(iso, c.id);
           retried++;
         }
+        if (i.kind === "create_task")
+          for (const task of new Set(fields.map((c) => c.task_id)))
+            releaseStatus.run(iso, binding, task, i.id);
       }
       settleRetried(db, binding, now);
       return retried;

@@ -86,8 +86,10 @@ export interface FieldBase {
   /**
    * The last write of this field to LFCP was refused and a [Try again] reopened it (A§7.2): the
    * replica may still show the refused value, so an Apple change equal to it is sent again.
+   * `"create"`: the refused write was the import that made the Task: the replica holds it, so
+   * its fields are sent again even with no change on either side.
    */
-  readonly refused?: boolean;
+  readonly refused?: boolean | "create";
 }
 
 /** One Task of a Restore answer, and the state it was answered in (the authorization's `from`). */
@@ -576,7 +578,9 @@ export function plan(view: PassView): Plan {
       }
       const dL = !sameProjection(field, pL[field], base.lfcpProj);
       const dA = !sameProjection(field, pA[field], base.appleProj);
-      if (!dL && !dA) {
+      // A refused import the replica still shows: its fields are delivered again (A§7.2).
+      const reimport = base.refused === "create" && !dL;
+      if (!dL && !dA && !reimport) {
         if (
           field === "priority" &&
           base.lfcpShadow !== undefined &&
@@ -586,10 +590,10 @@ export function plan(view: PassView): Plan {
         continue;
       }
       // A refused write the replica still shows is not delivered: equal sides prove nothing.
-      const resend = base.refused === true && !dL && dA;
+      const resend = (base.refused === true && !dL && dA) || reimport;
       if (same && !resend) decide(field, "bases");
       else if (dL && !dA) writeApple(field, appleWrite(field, pL, item, view.timeZone));
-      else if (!dL && dA) writeLfcp(field, lfcpWrite(field, task.id, pA, values));
+      else if (!dL && (dA || reimport)) writeLfcp(field, lfcpWrite(field, task.id, pA, values));
       else writeApple(field, appleWrite(field, pL, item, view.timeZone), { appleValueLost: true });
     }
     if (toApple.length > 0)

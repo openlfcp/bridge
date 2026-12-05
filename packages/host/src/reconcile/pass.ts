@@ -235,7 +235,7 @@ export class Pass {
     for (const r of db
       .prepare(
         `SELECT s.task_id, s.field, s.lfcp_proj_json, s.lfcp_shadow_json, s.apple_proj_json,
-           i.state = 'refused' AS refused
+           i.state = 'refused' AS refused, i.kind = 'create_task' AS created
            FROM bases s LEFT JOIN intents i ON i.id = s.intent_id WHERE s.binding_id = ?`,
       )
       .all(b.id) as {
@@ -245,6 +245,7 @@ export class Pass {
       lfcp_shadow_json: string | null;
       apple_proj_json: string | null;
       refused: number | null;
+      created: number | null;
     }[]) {
       const m = bases.get(r.task_id) ?? new Map<Field, FieldBase>();
       bases.set(r.task_id, m);
@@ -253,7 +254,7 @@ export class Pass {
         lfcpProj: parse(r.lfcp_proj_json) ?? null,
         appleProj: parse(r.apple_proj_json) ?? null,
         ...(shadow === undefined ? {} : { lfcpShadow: shadow }),
-        ...(r.refused === 1 ? { refused: true } : {}),
+        ...(r.refused === 1 ? { refused: r.created === 1 ? "create" : true } : {}),
       });
     }
     const open = new Set(
