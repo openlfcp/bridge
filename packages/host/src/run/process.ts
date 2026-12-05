@@ -474,6 +474,9 @@ export class BridgeProcess {
     const r = await pass.plan(b.id, apply ? "apply" : "dry", () => {
       const before = this.#before.get(b.id);
       if (!apply || before === undefined || before.at > readAt) return;
+      // A standing hold stops this pass before it delivers anything (LinkApplier): the work
+      // stays for the pass after the hold is accepted, or the refusal would vanish undelivered.
+      if (this.#holds.of(b.id).some((h) => h.reason !== "import_ambiguous")) return;
       this.#before.delete(b.id);
       before.run();
     });

@@ -808,6 +808,22 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(partlySynced(b.db, "b")).toBe(1);
   });
 
+  it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    new Holds(b.db).set("b", "guard_backlog");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The hold gone: the next pass reconsiders the refused change and sends it.
+    new Holds(b.db).lift("b", "guard_backlog");
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
   it("a Try again during a list read waits for a read that starts after it", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle();
     const reminder = b.reminders().find((r) => r.title === "From Apple");
