@@ -453,6 +453,31 @@ describe("review PR 12", () => {
     ]);
   });
 
+  it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    const rechecks = () =>
+      (holds.of("b")[0]?.detail as { rechecks?: number } | undefined)?.rechecks ?? 0;
+    // The missing reminders' global finds come back incomplete: still unconfirmed (B4).
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, scope) => ({ ...(await find(q, scope)), complete: false });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    expect(rechecks()).toBe(0);
+    expect(new Questions(b.db).of("b")).toEqual([]);
+    // Complete finds confirm it.
+    b.t.find = find;
+    await b.sync();
+    expect(rechecks()).toBe(1);
+  });
+
   it("#16 return_find's moved_out counts toward the unlink limit (strict: more than one)", async () => {
     b = await bridge({ strict: true });
     const a = await b.task("A");

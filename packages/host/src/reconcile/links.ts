@@ -126,17 +126,16 @@ export class LinkApplier {
     // Only guards' holds with a `set` snapshot can see their anomaly gone (A§7.2 "Resolved by
     // itself", below); any other stops the pass here, before the global finds.
     const standing = holds.of(bindingId).filter((h) => h.reason !== "import_ambiguous");
-    // A held count drop this pass measured again on full reads (no reminder or Task waiting: the
-    // list complete, LFCP live and rebuilt) is confirmed once more; its question waits for the
-    // rechecks of A§7.2 (Questions.of).
-    if (
+    // A held count drop this pass measures again is confirmed once more only on full reads (below,
+    // after the global finds); its question waits for the rechecks of A§7.2 (Questions.of).
+    const recheckDrop =
       standing.some((h) => h.reason === "guard_count_drop") &&
       o.guards?.includes("guard_count_drop") === true &&
-      plan.waiting.length === 0
-    )
-      holds.recheck(bindingId, "guard_count_drop", o.countDrop);
-    if (standing.some((h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set"))
-      return { kind: "held", holds: standing.map((h) => h.reason) };
+      plan.waiting.length === 0;
+    const opaque = standing.some(
+      (h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set",
+    );
+    if (opaque && !recheckDrop) return { kind: "held", holds: standing.map((h) => h.reason) };
 
     // 1. Global finds, nothing changed yet.
     const located = new Map<string, Located>();
@@ -191,6 +190,10 @@ export class LinkApplier {
       o.complete !== false &&
       plan.waiting.length === 0 &&
       ![...located.values()].some((l) => l.kind === "unknown");
+    // The confirmation of a held count drop: the list complete, LFCP live and rebuilt, every
+    // global find complete (A§7.2).
+    if (recheckDrop && complete) holds.recheck(bindingId, "guard_count_drop", o.countDrop);
+    if (opaque) return { kind: "held", holds: standing.map((h) => h.reason) };
     const planned = {
       intents: plan.intents,
       unlinks,
