@@ -808,6 +808,41 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(partlySynced(b.db, "b")).toBe(1);
   });
 
+  it("an incomplete list read leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => ({
+      ...(await snapshot(...a)),
+      complete: false,
+      items: [],
+    });
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a pass a new guard holds leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      const current = await snapshot(...a);
+      return { ...current, items: current.items.filter((i) => i.title !== "From Apple") };
+    };
+    b.db
+      .prepare(
+        "UPDATE runs SET stats_json = json_set(stats_json, '$.linkedApple', 100) WHERE kind = 'apply'",
+      )
+      .run();
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(new Holds(b.db).has("b", "guard_count_drop")).toBe(true);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
   it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle();
     new Holds(b.db).set("b", "guard_backlog");

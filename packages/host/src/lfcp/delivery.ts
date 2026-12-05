@@ -249,8 +249,9 @@ function rejected(
  * `lfcp_rejected` / `lfcp_partial` conflict resolved and its Apple base set back to the LFCP
  * one, so the planner sees the Apple change again (and a newer LFCP edit is a conflict there,
  * as on any pass). A field finalized by a newer intent keeps its base and its conflict; other
- * conflicts (unknown_outcome, …) are left alone. An intent with no conflict left is resolved
- * `retried`: a new refusal is a new intent. Returns how many fields are retried.
+ * conflicts (unknown_outcome, …) are left alone. The refused intent keeps its bases, so it
+ * stays partly-synced until a newer write or decision takes them over (settleRetried). Returns
+ * how many fields are retried.
  */
 export function retryRefused(
   db: BridgeDatabase,
@@ -280,12 +281,6 @@ export function retryRefused(
       const resolve = db.prepare(
         "UPDATE conflicts SET resolved_at = ?, resolution = 'retried' WHERE id = ?",
       );
-      const stillOpen = db.prepare(
-        "SELECT 1 FROM conflicts WHERE intent_id = ? AND resolved_at IS NULL",
-      );
-      const resolveIntent = db.prepare(
-        "INSERT OR IGNORE INTO intent_resolutions (intent_id, resolution, resolved_at) VALUES (?, 'retried', ?)",
-      );
       let retried = 0;
       for (const i of intents) {
         const fields = conflicts.all(i.id) as { id: string; task_id: string; field: string }[];
@@ -295,9 +290,31 @@ export function retryRefused(
           resolve.run(iso, c.id);
           retried++;
         }
-        if (stillOpen.get(i.id) === undefined) resolveIntent.run(i.id, iso);
       }
+      settleRetried(db, binding, now);
       return retried;
     })
     .immediate();
+}
+
+/**
+ * A refused intent a [Try again] reopened is resolved `retried` once it finalizes no base any
+ * more (a newer write or decision took its fields over) and has no open conflict: until then
+ * its refusal stays partly-synced, undelivered (A§7.2). A new refusal is a new intent.
+ */
+export function settleRetried(
+  db: BridgeDatabase,
+  binding: string,
+  now: () => number = Date.now,
+): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO intent_resolutions (intent_id, resolution, resolved_at)
+       SELECT i.id, 'retried', ? FROM intents i
+        WHERE i.binding_id = ? AND i.direction = 'to_lfcp' AND i.state = 'refused'
+          AND i.id NOT IN (SELECT intent_id FROM intent_resolutions)
+          AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id AND c.resolution = 'retried')
+          AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id AND c.resolved_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
+            AND s.task_id = i.task_id AND s.intent_id = i.id)`,
+  ).run(new Date(now()).toISOString(), binding);
 }

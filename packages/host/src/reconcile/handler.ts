@@ -39,7 +39,7 @@ import type { BridgeDatabase } from "../db/database.js";
 import { Journal } from "../db/journal.js";
 import type { IntentHandler } from "../executor/executor.js";
 import type { Intent } from "../executor/intents.js";
-import type { CurrentLfcp } from "../lfcp/delivery.js";
+import { type CurrentLfcp, settleRetried } from "../lfcp/delivery.js";
 
 const NEW_REMINDER: Partial<Projections> = {
   due: null,
@@ -76,27 +76,28 @@ export function bridgeHandler(o: HandlerOptions): IntentHandler {
     i: Intent,
     field: Field,
     v: { lfcp: unknown; shadow: unknown; apple: unknown; native: unknown },
-  ) =>
-    db
-      .prepare(
-        `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, lfcp_shadow_json, apple_proj_json,
+  ) => {
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, lfcp_shadow_json, apple_proj_json,
            apple_native_json, intent_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (binding_id, task_id, field) DO UPDATE SET lfcp_proj_json = excluded.lfcp_proj_json,
            lfcp_shadow_json = excluded.lfcp_shadow_json, apple_proj_json = excluded.apple_proj_json,
            apple_native_json = excluded.apple_native_json, intent_id = excluded.intent_id,
            updated_at = excluded.updated_at`,
-      )
-      .run(
-        i.bindingId,
-        i.taskId,
-        field,
-        JSON.stringify(v.lfcp ?? null),
-        JSON.stringify(v.shadow ?? null),
-        JSON.stringify(v.apple ?? null),
-        JSON.stringify(v.native ?? null),
-        i.id,
-        new Date(now()).toISOString(),
-      );
+    ).run(
+      i.bindingId,
+      i.taskId,
+      field,
+      JSON.stringify(v.lfcp ?? null),
+      JSON.stringify(v.shadow ?? null),
+      JSON.stringify(v.apple ?? null),
+      JSON.stringify(v.native ?? null),
+      i.id,
+      new Date(now()).toISOString(),
+    );
+    // The field taken over: a refused intent a [Try again] reopened may be done (A§7.2).
+    settleRetried(db, i.bindingId, now);
+  };
 
   return {
     prepared(i, db) {
