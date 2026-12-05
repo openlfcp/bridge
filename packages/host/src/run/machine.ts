@@ -55,6 +55,7 @@ import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
 import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
+import { retryHelperOp } from "./retry-op.js";
 
 /** The ports of every active installation; close() closes their storage. */
 export async function installationPorts(
@@ -424,6 +425,9 @@ export async function machineProcess(o: {
         db,
         installation: p.id,
         port: p.control,
+        ops: {
+          "retry-helper": retryHelperOp(db, (id) => started.pass(id)),
+        },
         service: () => ({
           instance: config.bridgeInstanceId,
           kind: "reminders",

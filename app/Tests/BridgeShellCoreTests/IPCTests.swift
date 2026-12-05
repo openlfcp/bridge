@@ -71,6 +71,15 @@ final class IPCTests: XCTestCase {
       HostEvent.parse(#"{"v":1,"type":"needsAttention","bindingId":"b","code":null}"#),
       .needsAttention(bindingId: "b", code: nil))
     XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"pairing","state":"code","code":"ABCD-1234"}"#),
+      .pairing(state: "code", code: "ABCD-1234", reason: nil))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"pairing","state":"failed","reason":"other_account"}"#),
+      .pairing(state: "failed", code: nil, reason: "other_account"))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"callback","url":"obsidian://openlfcp-bridge?event=app-ready"}"#),
+      .callback(url: "obsidian://openlfcp-bridge?event=app-ready"))
+    XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"reply","id":"3","ok":true,"result":{"handled":false}}"#),
       .reply(id: "3", ok: true, errorCode: nil))
     XCTAssertEqual(

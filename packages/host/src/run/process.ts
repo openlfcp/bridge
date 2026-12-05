@@ -22,6 +22,7 @@ import type { ControlPort } from "../control/client.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
+import { errorCode } from "../diag/errors.js";
 import { Executor, type Gates, type Outcome } from "../executor/executor.js";
 import { Runs } from "../executor/safe-mode.js";
 import { type AccessChange, applyAccessHolds } from "../lfcp/access.js";
@@ -301,7 +302,7 @@ export class BridgeProcess {
     this.#ready = true;
     await this.passAll();
     this.#interval = this.#timers.setInterval(
-      () => void this.passAll(),
+      () => this.#background(this.passAll()),
       this.#o.fullEveryMs ?? 15 * 60_000,
     );
     this.#controlSeen = this.#controlState();
@@ -378,7 +379,9 @@ export class BridgeProcess {
       gate === undefined ? this.#passNow(bindingId) : gate.then(() => this.#passNow(bindingId))
     ).finally(() => {
       this.#running.delete(bindingId);
-      if (this.#again.delete(bindingId) && !this.#stopping) void this.pass(bindingId);
+      if (this.#again.delete(bindingId) && !this.#stopping) {
+        this.#background(this.pass(bindingId), bindingId);
+      }
     });
     this.#running.set(bindingId, p);
     return p;
@@ -397,7 +400,7 @@ export class BridgeProcess {
     );
     const handle = this.#timers.setTimeout(() => {
       this.#scheduled.delete(bindingId);
-      void this.pass(bindingId);
+      this.#background(this.pass(bindingId), bindingId);
     }, wait);
     this.#scheduled.set(bindingId, { handle, first });
   }
@@ -551,7 +554,8 @@ export class BridgeProcess {
           if (e.origin !== "local") for (const b of ofResource(r)) this.schedule(b.id);
         }),
         h.onRebuilt((e) => {
-          if (this.#ready) for (const b of ofResource(e.resource)) void this.pass(b.id);
+          if (this.#ready)
+            for (const b of ofResource(e.resource)) this.#background(this.pass(b.id), b.id);
         }),
         // LIVE again: conclusions from LFCP absence are possible now.
         h.onLiveChange((c) => {
@@ -566,7 +570,7 @@ export class BridgeProcess {
         for (const b of this.#bindings()) this.schedule(b.id);
       }),
       t.onSystem((e) => {
-        if (e === "wake") void this.#wake();
+        if (e === "wake") this.#background(this.#wake());
         else if (e === "access_changed") for (const b of this.#bindings()) this.schedule(b.id);
       }),
     );
@@ -618,7 +622,25 @@ export class BridgeProcess {
     for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
     this.#holdsSeen = holds;
     if (lifted.size > 0) this.#o.onHoldsLifted?.(lifted);
-    void this.passAll();
+    this.#background(this.passAll());
+  }
+
+  /**
+   * A pass nobody awaits (a timer, a trigger, wake): its rejection (an ownership lookup timing out
+   * on a stalled helper) is journaled as pass.failed and the host keeps running; an unhandled
+   * rejection would end it.
+   */
+  #background(p: Promise<unknown>, bindingId?: string): void {
+    p.catch((e: unknown) => {
+      try {
+        this.#journal.append("error", "pass.failed", {
+          ...(bindingId === undefined ? {} : { bindingId }),
+          params: { code: errorCode(e) },
+        });
+      } catch {
+        // The journal itself is gone (the database closed in stop): nothing left to tell.
+      }
+    });
   }
 
   /**

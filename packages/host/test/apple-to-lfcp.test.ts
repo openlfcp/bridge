@@ -18,6 +18,7 @@ import { createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type BridgeDatabase,
+  bindingStatus,
   bridgeHandler,
   currentLfcp,
   deliver,
@@ -26,9 +27,11 @@ import {
   offlineTestPort,
   openBridgeDatabase,
   Pass,
+  retryRejected,
   SectionHost,
   transportStateKV,
 } from "../src/index.js";
+import { retryHelperOp } from "../src/run/retry-op.js";
 import { installation, memory, offline, ownedSection } from "./support/lfcp.js";
 
 const me = installation();
@@ -350,6 +353,198 @@ describe("generation (§5.9, r3 P2-3)", () => {
     expect(db.prepare("SELECT field, kind FROM conflicts").all()).toEqual([
       { field: "title", kind: "lfcp_rejected" },
     ]);
+  });
+});
+
+describe("Try again on a partly-synced binding (A§7.2)", () => {
+  async function rejectedTitle() {
+    const task = await linked("A");
+    person().edit(reminderRef(), { title: "B" });
+    const i1 = (await sync()).prepared[0] as Intent;
+    const receipt = await receiptOf(storage, R, i1.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    const rejected = {
+      operationId: i1.operationId,
+      status: "rejected",
+      unitIds: receipt.unitIds,
+      acceptedUnitIds: [],
+      affectedNodeIds: [task.id],
+      rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+    } as BatchStatus;
+    expect(deliver(db, rejected, { current: currentLfcp(() => host.replica(R)) })).toBe("refused");
+    return { task, i1 };
+  }
+
+  it("rejection, reminder edited again, retry: one new to_lfcp intent; without retry the field stays held", async () => {
+    const { task, i1 } = await rejectedTitle();
+    person().edit(reminderRef(), { title: "C" });
+    expect((await sync()).prepared).toEqual([]);
+    // The request path: the op handler resolves the conflict and runs the binding's pass.
+    let again: Awaited<ReturnType<typeof sync>> | undefined;
+    const op = retryHelperOp(db, async () => {
+      again = await sync();
+    });
+    expect(op.check?.({} as never, "b")).toBeUndefined();
+    expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    expect(effectIds).toHaveLength(1);
+    expect(
+      await op.run({
+        row: { binding: "b", effectIds } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
+    ).toEqual({
+      state: "applied",
+    });
+    expect(db.prepare("SELECT kind, resolution FROM conflicts").all()).toEqual([
+      { kind: "lfcp_rejected", resolution: "try_again" },
+    ]);
+    if (again === undefined) throw new Error("no pass");
+    expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
+    expect((again.prepared[0] as Intent).id).not.toBe(i1.id);
+    expect(again.outcomes).toEqual([{ kind: "finalized" }]);
+    expect(lfcpNow(task.id).title).toBe("C");
+  });
+
+  it("a request covers the failures of its admission only; a denied effect changes nothing", async () => {
+    const { task } = await rejectedTitle();
+    let passes = 0;
+    const op = retryHelperOp(db, async () => {
+      passes++;
+      return { kind: "applied" };
+    });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    // A newer failure arrives after admission: not covered by this request.
+    db.prepare(
+      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
+       VALUES ('newer', 'b', ?, 'notes', 'lfcp_rejected', 'N', '2026-11-10T00:00:00.000Z')`,
+    ).run(task.id);
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       VALUES ('b', ?, 'notes', 'null', 'null', 'N', '2026-11-10T00:00:00.000Z')
+       ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = 'N'`,
+    ).run(task.id);
+    const row = { binding: "b", effectIds } as never;
+    expect(await op.run({ row, entry: {} as never, effect: () => false })).toMatchObject({
+      state: "stale",
+    });
+    expect(passes).toBe(0);
+    expect(
+      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
+    ).toEqual({ n: 2 });
+    await op.run({ row, entry: {} as never, effect: () => true });
+    await op.run({ row, entry: {} as never, effect: () => true });
+    expect(db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL").all()).toEqual([
+      { id: "newer" },
+    ]);
+  });
+
+  it("Try again clears the refused intent from the binding status; an unrelated refusal still counts", async () => {
+    const { task, i1 } = await rejectedTitle();
+    db.prepare(
+      `INSERT INTO intents (id, binding_id, task_id, installation_id, direction, kind, fields_json,
+         basis_json, payload_json, operation_id, state, state_reason, created_at)
+       SELECT 'OTHER', binding_id, 'other-task', installation_id, direction, kind, '[]', '{}', '{}',
+              'brg1:OTHER', 'refused', 'lfcp_rejected', created_at FROM intents WHERE id = ?`,
+    ).run(i1.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(2);
+    person().edit(reminderRef(), { title: "C" });
+    let again: Awaited<ReturnType<typeof sync>> | undefined;
+    const op = retryHelperOp(db, async () => {
+      again = await sync();
+    });
+    const effectIds = op.plan?.({} as never, "b") ?? [];
+    await op.run({
+      row: { binding: "b", effectIds } as never,
+      entry: {} as never,
+      effect: () => true,
+    });
+    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
+      { intent_id: i1.id, resolution: "try_again" },
+    ]);
+    // The replacement's accepted receipt reaches delivery; only the unrelated refusal counts.
+    const replacement = (
+      again ??
+      (() => {
+        throw new Error("no pass");
+      })()
+    ).prepared[0] as Intent;
+    const receipt = await receiptOf(storage, R, replacement.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      db,
+      {
+        operationId: replacement.operationId,
+        status: "accepted",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: receipt.unitIds,
+        affectedNodeIds: [task.id],
+      } as BatchStatus,
+      { current: currentLfcp(() => host.replica(R)) },
+    );
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    db.prepare("DELETE FROM intents WHERE id = 'OTHER'").run();
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
+    // The evidence stays; the replacement is delivered.
+    expect(
+      db.prepare("SELECT state, state_reason, batch_status FROM intents WHERE id = ?").get(i1.id),
+    ).toEqual({ state: "refused", state_reason: "lfcp_rejected", batch_status: "rejected" });
+    expect(lfcpNow(task.id).title).toBe("C");
+    expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
+  });
+
+  it("a pass that was skipped keeps the request open", async () => {
+    await rejectedTitle();
+    const op = retryHelperOp(db, async () => ({ kind: "skipped", reason: "transport_not_ready" }));
+    expect(
+      await op.run({
+        row: { binding: "b", effectIds: [] } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
+    ).toEqual({ repeat: "helper_unavailable" });
+  });
+
+  it("a late report of the same rejected batch does not hold the retried field again", async () => {
+    const { task, i1 } = await rejectedTitle();
+    expect(retryRejected(db, "b")).toBe(1);
+    const receipt = await receiptOf(storage, R, i1.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    const late = {
+      operationId: i1.operationId,
+      status: "rejected",
+      unitIds: receipt.unitIds,
+      acceptedUnitIds: [receipt.unitIds[0]],
+      affectedNodeIds: [task.id],
+      rejection: { code: "AUTHORIZATION_FAILED", unitIds: [] },
+    } as BatchStatus;
+    deliver(db, late, { current: currentLfcp(() => host.replica(R)) });
+    expect(
+      db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
+    ).toEqual({
+      n: 0,
+    });
+  });
+
+  it("keeps unrelated conflicts and fields of a later generation held", async () => {
+    const { task } = await rejectedTitle();
+    const ins = db.prepare(
+      `INSERT INTO conflicts (id, binding_id, task_id, field, kind, intent_id, created_at)
+       VALUES (?, 'b', ?, ?, ?, ?, '2026-11-10T00:00:00.000Z')`,
+    );
+    ins.run("other", task.id, "due", "unknown_outcome", "X");
+    // A rejection whose field a newer intent finalized since: not this generation.
+    ins.run("later", task.id, "notes", "lfcp_partial", "OLD");
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       VALUES ('b', ?, 'notes', 'null', 'null', 'NEWER', '2026-11-10T00:00:00.000Z')
+       ON CONFLICT (binding_id, task_id, field) DO UPDATE SET intent_id = 'NEWER'`,
+    ).run(task.id);
+    expect(retryRejected(db, "b")).toBe(1);
+    expect(
+      db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL ORDER BY id").all(),
+    ).toEqual([{ id: "later" }, { id: "other" }]);
   });
 });
 
