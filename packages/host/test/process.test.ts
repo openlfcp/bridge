@@ -719,8 +719,11 @@ describe("review PR 9b", () => {
 });
 
 describe("a partly-synced Try again (A§7.2)", () => {
-  /** A title edit in Apple the server refused: one partly-synced field. */
-  async function refusedTitle() {
+  /**
+   * A title edit in Apple the server refused: one partly-synced field. `keepOptimistic`: the
+   * replica keeps the refused value (the client's terminal NACK), else it shows LFCP's again.
+   */
+  async function refusedTitle(keepOptimistic = false) {
     b = await bridge();
     const task = await b.task("Original title");
     await b.sync();
@@ -731,7 +734,7 @@ describe("a partly-synced Try again (A§7.2)", () => {
     if (refused === undefined) throw new Error("no intent");
     const receipt = await receiptOf(b.storage, b.R, refused.operationId);
     if (receipt === undefined) throw new Error("no receipt");
-    await b.edit(setTitle(b.now(task.id), "Original title"));
+    if (!keepOptimistic) await b.edit(setTitle(b.now(task.id), "Original title"));
     deliver(
       b.db,
       {
@@ -841,6 +844,26 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(new Holds(b.db).has("b", "guard_count_drop")).toBe(true);
     expect(b.now(task.id).title).toBe("Original title");
     expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a refused change the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true);
+    expect(b.now(task.id).title).toBe("From Apple");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
   });
 
   it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {

@@ -82,6 +82,11 @@ export interface FieldBase {
   readonly lfcpProj: unknown;
   readonly appleProj: unknown;
   readonly lfcpShadow?: unknown;
+  /**
+   * The last write of this field to LFCP was refused and a [Try again] reopened it (A§7.2): the
+   * replica may still show the refused value, so an Apple change equal to it is sent again.
+   */
+  readonly refused?: boolean;
 }
 
 /** One Task of a Restore answer, and the state it was answered in (the authorization's `from`). */
@@ -566,7 +571,9 @@ export function plan(view: PassView): Plan {
           decide(field, "shadow");
         continue;
       }
-      if (same) decide(field, "bases");
+      // A refused write the replica still shows is not delivered: equal sides prove nothing.
+      const resend = base.refused === true && !dL && dA;
+      if (same && !resend) decide(field, "bases");
       else if (dL && !dA) writeApple(field, appleWrite(field, pL, item, view.timeZone));
       else if (!dL && dA) writeLfcp(field, lfcpWrite(field, task.id, pA, values));
       else writeApple(field, appleWrite(field, pL, item, view.timeZone), { appleValueLost: true });

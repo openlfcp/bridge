@@ -247,11 +247,12 @@ function rejected(
  * A person's [Try again] on a partly-synced binding (A§7.2): the next pass reconsiders the
  * refused changes by the generation rule. A field this refused intent still finalized gets its
  * `lfcp_rejected` / `lfcp_partial` conflict resolved and its Apple base set back to the LFCP
- * one, so the planner sees the Apple change again (and a newer LFCP edit is a conflict there,
- * as on any pass). A field finalized by a newer intent keeps its base and its conflict; other
- * conflicts (unknown_outcome, …) are left alone. The refused intent keeps its bases, so it
- * stays partly-synced until a newer write or decision takes them over (settleRetried). Returns
- * how many fields are retried.
+ * value the refused write was planned on (else the LFCP base), so the planner sees the Apple
+ * change again even when the replica still shows the refused value (and a newer LFCP edit is a
+ * conflict there, as on any pass). A field finalized by a newer intent keeps its base and its
+ * conflict; other conflicts (unknown_outcome, …) are left alone. The refused intent keeps its
+ * bases, so it stays partly-synced until a newer write or decision takes them over
+ * (settleRetried). Returns how many fields are retried.
  */
 export function retryRefused(
   db: BridgeDatabase,
@@ -275,7 +276,9 @@ export function retryRefused(
             AND c.kind IN ('lfcp_rejected', 'lfcp_partial')`,
       );
       const rebase = db.prepare(
-        `UPDATE bases SET apple_proj_json = lfcp_proj_json, updated_at = ?
+        `UPDATE bases SET apple_proj_json = coalesce(
+             (SELECT basis_json -> ('$.pL.' || bases.field) FROM intents WHERE id = bases.intent_id),
+             lfcp_proj_json), updated_at = ?
            WHERE binding_id = ? AND task_id = ? AND field = ?`,
       );
       const resolve = db.prepare(
