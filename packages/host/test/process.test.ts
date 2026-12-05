@@ -11,10 +11,13 @@ import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
-import { tryAgain } from "../src/control/retry-helper.js";
+import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
+import { deliver } from "../src/lfcp/delivery.js";
+import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
+import { currentLfcp } from "../src/reconcile/handler.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
@@ -687,6 +690,77 @@ describe("review PR 9b", () => {
     b.t.apply = apply;
     expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
     expect(recovered()).not.toBeNull();
+  });
+});
+
+describe("a partly-synced Try again (A§7.2)", () => {
+  /** A title edit in Apple the server refused: one partly-synced field. */
+  async function refusedTitle() {
+    b = await bridge();
+    const task = await b.task("Original title");
+    await b.sync();
+    const reminder = b.reminders().find((r) => r.title === "Original title");
+    if (reminder === undefined) throw new Error("no reminder");
+    b.person.edit(reminder.ref, { title: "From Apple" });
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined) throw new Error("no intent");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    await b.edit(setTitle(b.now(task.id), "Original title"));
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({
+      db: b.db,
+      pass: (x, before) => proc.passInBackground(x, before),
+    });
+    const tryAgainNow = () =>
+      op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
+    return { task, proc, tryAgainNow };
+  }
+
+  it("Reminders not answering: the refused change stays partly-synced until a pass sends it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // Reminders back: the pass it runs reconsiders the refused change and sends it.
+    b.t.setStatus({ state: "ok" });
+    for (let i = 0; i < 300 && partlySynced(b.db, "b") > 0; i++) await sleep(10);
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("an ownership lookup that times out is journaled, not unhandled; the change stays partly-synced", async () => {
+    const { proc, tryAgainNow } = await refusedTitle();
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+    expect(partlySynced(b.db, "b")).toBe(1);
   });
 });
 

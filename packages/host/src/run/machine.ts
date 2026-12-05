@@ -491,7 +491,7 @@ export async function machineProcess(o: {
         ops: {
           "retry-helper": retryHelperOp({
             db,
-            pass: (b) => void process?.pass(b),
+            pass: (b, before) => process?.passInBackground(b, before),
             lifted: (reason) => process?.holdLifted(reason),
           }),
         },

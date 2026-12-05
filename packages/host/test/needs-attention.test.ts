@@ -580,7 +580,13 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     if (before.kind !== "planned") throw new Error(before.kind);
     expect(before.plan.decisions.find((d) => d.field === "title")?.decision).toBe("held");
     let retried: ReturnType<typeof b.sync> | undefined;
-    const op = retryHelperOp({ db: b.db, pass: () => (retried = b.sync()) });
+    const op = retryHelperOp({
+      db: b.db,
+      pass: (_, before) => {
+        before();
+        retried = b.sync();
+      },
+    });
     expect(
       await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
     ).toEqual({ state: "applied" });
