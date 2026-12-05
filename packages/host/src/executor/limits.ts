@@ -338,6 +338,11 @@ export class Limits {
     return { holds, counts };
   }
 
+  /** What `reason` holds in `planned` now (a count drop's confirming read, Holds.recheck). */
+  anomaly(bindingId: string, reason: HoldReason, planned: PlannedWork): AnomalySnapshot {
+    return this.#snapshot(bindingId, reason, planned);
+  }
+
   /** What `reason` holds in `planned` now: its items (A§7.1), or `opaque` when the plan gives none. */
   #snapshot(bindingId: string, reason: HoldReason, planned: PlannedWork): AnomalySnapshot {
     const items: AnomalyItem[] = [];

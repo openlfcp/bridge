@@ -192,8 +192,6 @@ export class LinkApplier {
       ![...located.values()].some((l) => l.kind === "unknown");
     // The confirmation of a held count drop: the list complete, LFCP live and rebuilt, every
     // global find complete (A§7.2).
-    if (recheckDrop && complete) holds.recheck(bindingId, "guard_count_drop", o.countDrop);
-    if (opaque) return { kind: "held", holds: standing.map((h) => h.reason) };
     const planned = {
       intents: plan.intents,
       unlinks,
@@ -201,6 +199,13 @@ export class LinkApplier {
       complete,
       ...(o.countDrop === undefined ? {} : { countDrop: o.countDrop }),
     };
+    // Each confirming read also re-measures what the drop holds: the question and its acceptance
+    // list the links still uncounted, not the ones back since the first read.
+    const confirmed = () =>
+      new Limits(db, undefined, this.#now).anomaly(bindingId, "guard_count_drop", planned);
+    if (recheckDrop && complete)
+      holds.recheck(bindingId, "guard_count_drop", o.countDrop, confirmed());
+    if (opaque) return { kind: "held", holds: standing.map((h) => h.reason) };
     if (standing.length > 0) {
       // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
       const gone = new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra);
@@ -209,7 +214,7 @@ export class LinkApplier {
       // partly back is still there on this complete read: it is rechecked too, so its question
       // can be asked (the recheck above counts the passes the guard still fires).
       if (complete && extra.length === 0 && left.includes("guard_count_drop"))
-        holds.recheck(bindingId, "guard_count_drop");
+        holds.recheck(bindingId, "guard_count_drop", undefined, confirmed());
       if (left.length > 0) return { kind: "held", holds: left };
     }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an

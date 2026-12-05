@@ -420,6 +420,63 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "executing" });
   });
 
+  it("a count drop whose confirming read changed its set: the published question is refused, then replaced", async () => {
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    const drop = (taskIds: string[]) =>
+      snapshot(
+        "b1",
+        "guard_count_drop",
+        "set",
+        taskIds.map((taskId) => ({
+          taskId,
+          field: "linked",
+          direction: "lfcp",
+          cause: "count_drop",
+          before: "linked",
+        })),
+      );
+    const first = drop(["t1", "t2", "t3"]);
+    holds.set("b1", "guard_count_drop", { lfcp: 4, lfcpBefore: 10, anomaly: first });
+    holds.recheck("b1", "guard_count_drop");
+    await cc.tick();
+    const { qid, q } = asked(c);
+    expect(q.snapshotHash).toBe(first.effectSetHash);
+    // The next confirming read sees t1 back: the confirmed set is t2, t3 — the same anomaly.
+    const confirmed = drop(["t2", "t3"]);
+    holds.recheck("b1", "guard_count_drop", undefined, confirmed);
+    const held = holds.of("b1")[0]?.detail as { anomaly: { anomalyId: string; items: unknown[] } };
+    expect(held.anomaly).toMatchObject({
+      anomalyId: first.anomalyId,
+      effectSetHash: confirmed.effectSetHash,
+    });
+    expect(held.anomaly.items).toHaveLength(2);
+    // An answer to the question of the first read does not accept the confirmed set.
+    c.s.answers.a1 = { qid, snapshotHash: q.snapshotHash, choice: "accept", at: "x" };
+    await settle(cc);
+    expect(c.s.events.a1).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+    expect(holds.has("b1", "guard_count_drop")).toBe(true);
+    // Replaced by a question of the confirmed set, which an answer accepts.
+    const next = Object.keys(c.s.questions).find((k) => k !== qid);
+    expect(next).toBeDefined();
+    expect(c.s.questions[next ?? ""]).toMatchObject({
+      anomalyId: first.anomalyId,
+      snapshotHash: confirmed.effectSetHash,
+    });
+    expect(c.s.questions[qid]?.superseded).toEqual({ by: next });
+    expect(await cc.answer(next ?? "", "accept")).toEqual({ state: "executing" });
+    expect(db.prepare("SELECT effect_set_hash AS h FROM acceptances").all()).toEqual([
+      { h: confirmed.effectSetHash },
+    ]);
+  });
+
   it("a Restore answer: its question is resolved once the decision's writes are done, not at the authorization's consumption", async () => {
     const { c, cc, qid } = await setup();
     expect(await cc.answer(qid, "recreate")).toEqual({ state: "executing" });

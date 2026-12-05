@@ -453,6 +453,45 @@ describe("review PR 12", () => {
     ]);
   });
 
+  it("A§7.2: a count drop is asked and accepted as its confirming reads saw it, not its first read", async () => {
+    b = await bridge();
+    for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
+    await b.sync();
+    await b.sync();
+    const all = b.reminders(b.list.id);
+    const snapshot = b.t.snapshot.bind(b.t);
+    // 10 → 3: seven reminders missing on the first read.
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 3) });
+    expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const holds = new Holds(b.db);
+    type Detail = { anomaly: { anomalyId: string; items: { taskId: string }[] } };
+    const anomaly = () =>
+      (holds.of("b")[0]?.detail as Detail | undefined)?.anomaly ?? { anomalyId: "", items: [] };
+    const first = anomaly();
+    expect(first.items).toHaveLength(7);
+    // One comes back before the confirmation: the confirming reads see six missing (10 → 4).
+    b.t.snapshot = async (l) => ({ ...(await snapshot(l)), items: all.slice(0, 4) });
+    for (let k = 0; k < 3; k++)
+      expect((await b.sync()).applied).toMatchObject({ kind: "held", holds: ["guard_count_drop"] });
+    const back = (
+      b.db.prepare("SELECT task_id FROM links WHERE rem_title_snapshot = ?").get(all[3]?.title) as {
+        task_id: string;
+      }
+    ).task_id;
+    expect(first.items.map((i) => i.taskId)).toContain(back);
+    expect(anomaly().anomalyId).toBe(first.anomalyId);
+    expect(anomaly().items).toHaveLength(6);
+    expect(anomaly().items.map((i) => i.taskId)).not.toContain(back);
+    expect(new Questions(b.db).of("b")).toMatchObject([
+      { kind: "count-drop-apple", anomalyId: first.anomalyId, counts: { apple: 4 } },
+    ]);
+    expect(holds.accept("b", "guard_count_drop")).toBe(true);
+    expect((await b.sync()).applied.kind).toBe("applied");
+    expect(b.db.prepare("SELECT state, outcome FROM acceptances").all()).toEqual([
+      { state: "consumed", outcome: "consumed" },
+    ]);
+  });
+
   it("A§7.2: a held count drop's passes with incomplete global finds confirm nothing", async () => {
     b = await bridge();
     for (const t of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]) await b.task(t);
