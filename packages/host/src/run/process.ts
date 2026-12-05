@@ -651,7 +651,7 @@ export class BridgeProcess {
     if (this.#stopping || this.#rechecks.has(bindingId)) return;
     const handle = this.#timers.setTimeout(() => {
       this.#rechecks.delete(bindingId);
-      void this.pass(bindingId);
+      this.#background(this.pass(bindingId), bindingId);
     }, RECHECK_MS);
     this.#rechecks.set(bindingId, handle);
   }
