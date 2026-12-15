@@ -178,8 +178,11 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
-  /** A connection waiting for its slot in the budget: made on the first tick at or after it. */
-  #connectAt: number | null = null;
+  /**
+   * A connection waiting for its slot in the budget (a time on the budget's clock): made on the
+   * first tick at or after it.
+   */
+  #slot: number | null = null;
 
   constructor(options: SectionHostOptions) {
     this.#o = options;
@@ -199,10 +202,7 @@ export class SectionHost {
       secrets: options.secrets,
       outbound: new OutboundQueue({ storage, requestTimeout: OUTBOUND_REQUEST_TIMEOUT }),
       now: () => this.#timers.now(),
-      reconnect:
-        options.budget === undefined
-          ? this.#reconnect.policy
-          : options.budget.policy(this.#reconnect.policy),
+      reconnect: options.budget === undefined ? this.#reconnect.policy : (a) => this.#budgeted(a),
       ...(options.antiEntropyMs === undefined ? {} : { antiEntropyMs: options.antiEntropyMs }),
       webSocket: this.#probe.factory,
       upgradeProbe:
@@ -287,8 +287,12 @@ export class SectionHost {
    */
   networkBack(): void {
     this.#reconnect.restart();
-    if (!this.#stopped && this.#started && this.#client.connectionState === "DISCONNECTED")
+    if (!this.#stopped && this.#started && this.#client.connectionState === "DISCONNECTED") {
+      // A connection waiting out its backoff is planned again from now.
+      if (this.#slot !== null) this.#o.budget?.release(this.#slot);
+      this.#slot = null;
       this.#connect();
+    }
   }
 
   /** Write access to `resource` as the SDK's validated Control state says (§6 SDK-SECTIONS-INTEGRATION-01). */
@@ -313,18 +317,38 @@ export class SectionHost {
       .catch(() => undefined);
   }
 
-  /** Starts the session now, or on the first tick at its slot in the budget. */
-  #connect(): void {
-    if (this.#connectAt !== null) return;
-    const wait = this.#o.budget?.reserve() ?? 0;
-    if (wait <= 0) this.#client.start();
-    else this.#connectAt = this.#timers.now() + wait;
+  /**
+   * The SDK's reconnect policy with a budget. A lost connection is made again by this host at
+   * its slot (the SDK is told not to: null), so a 429 that comes meanwhile still holds it back.
+   * The SDK asks the same policy when a Resource is refused for a while on a live connection: no
+   * new connection, so no slot.
+   */
+  #budgeted(attempt: number): number | null {
+    const d = this.#reconnect.policy(attempt);
+    if (this.#client.connectionState !== "DISCONNECTED") return d;
+    if (d !== null && !this.#stopped) this.#connect(d);
+    return null;
   }
 
-  /** A connection whose slot has come is made. */
+  /** Starts the session now, or on the first tick at its slot in the budget. */
+  #connect(minDelay = 0): void {
+    const budget = this.#o.budget;
+    if (budget === undefined) {
+      this.#client.start();
+      return;
+    }
+    if (this.#slot !== null) return;
+    this.#slot = budget.plan(minDelay);
+    this.#due();
+  }
+
+  /** A connection whose slot has come is made, unless a 429 since moved its slot on. */
   #due(): void {
-    if (this.#connectAt === null || this.#stopped || this.#timers.now() < this.#connectAt) return;
-    this.#connectAt = null;
+    const budget = this.#o.budget;
+    if (budget === undefined || this.#slot === null || this.#stopped) return;
+    this.#slot = budget.due(this.#slot);
+    if (budget.now() < this.#slot) return;
+    this.#slot = null;
     this.#client.start();
   }
 
@@ -546,6 +570,9 @@ export class SectionHost {
     this.#stopped = true;
     this.#stopDriver?.();
     this.#stopDriver = null;
+    // A connection still waiting for its slot is not made: the slot goes back to the budget.
+    if (this.#slot !== null) this.#o.budget?.release(this.#slot);
+    this.#slot = null;
     const errors: unknown[] = [];
     try {
       await Promise.allSettled([...this.#opening.values()]);

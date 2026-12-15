@@ -1,7 +1,9 @@
 // The bridge's connection budget (A§5.2): at most 6 new connections in any minute, and after a
 // 429 a full-jitter backoff between 5 s and 5 min. A fake clock drives it.
 
+import type { WebSocketFactory, WebSocketLike } from "@openlfcp/client";
 import { describe, expect, it } from "vitest";
+import { SectionHost, type SectionHostTimers } from "../src/index.js";
 import {
   BUDGET_WINDOW_MS,
   ConnectionBudget,
@@ -10,6 +12,7 @@ import {
   JITTER_MIN_MS,
   NEW_PER_MINUTE,
 } from "../src/lfcp/budget.js";
+import { installation, memory } from "./support/lfcp.js";
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -87,11 +90,34 @@ describe("ConnectionBudget", () => {
     expect(b.planned).toEqual([c.now()]);
   });
 
-  it("notes a 429 seen by the upgrade probe", async () => {
-    const b = new ConnectionBudget({ random: () => 0 });
-    const probe = b.probe(async () => ({ status: 429 }) as never);
+  it("moves a slot planned before a 429 past its backoff, and gives the old one back", () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now, random: () => 1 });
+    const at = b.plan(1000);
+    b.rateLimited();
+    const moved = b.due(at);
+    expect(moved).toBe(c.now() + 10_000);
+    expect(b.planned).toEqual([moved]);
+    // A slot after the backoff stays.
+    expect(b.due(moved)).toBe(moved);
+    b.release(moved);
+    expect(b.planned).toEqual([]);
+  });
+
+  it("never waits less than the server's Retry-After", () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now, random: () => 0 });
+    b.rateLimited(90_000);
+    expect(b.reserve()).toBe(90_000);
+  });
+
+  it("notes a 429 seen by the upgrade probe, with its Retry-After", async () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now, random: () => 0 });
+    const probe = b.probe(async () => ({ status: 429, retryAfterMs: 20_000 }) as never);
     await probe("wss://server.test/", []);
     expect(b.refused).toBe(1);
+    expect(b.reserve()).toBe(20_000);
   });
 });
 
@@ -104,5 +130,92 @@ describe("fullJitter", () => {
       expect(top).toBeGreaterThan(JITTER_MIN_MS);
     }
     expect(fullJitter(10, () => 1)).toBe(JITTER_MAX_MS);
+  });
+});
+
+/** A fake clock that drives the hosts' sync drivers, letting their async work run each tick. */
+function driven(c: ReturnType<typeof clock>) {
+  const fns = new Set<() => void>();
+  const timers: SectionHostTimers = {
+    now: c.now,
+    setInterval: (fn) => {
+      fns.add(fn);
+      return fn;
+    },
+    clearInterval: (h) => fns.delete(h as () => void),
+  };
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
+  return {
+    timers,
+    settle,
+    async advance(ms: number, step = 100) {
+      for (let t = 0; t < ms; t += step) {
+        c.advance(step);
+        for (const fn of [...fns]) fn();
+        await settle();
+      }
+    },
+  };
+}
+
+/** Sockets that fail before they open; `opened` has the time of each. */
+function failing(c: ReturnType<typeof clock>, opened: number[]): WebSocketFactory {
+  return () => {
+    opened.push(c.now());
+    const ws: WebSocketLike = {
+      binaryType: "arraybuffer",
+      protocol: "",
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      send: () => undefined,
+      close: () => undefined,
+    };
+    setImmediate(() => ws.onerror?.({} as never));
+    return ws;
+  };
+}
+
+describe("SectionHost within a ConnectionBudget", () => {
+  it("does not reconnect inside the backoff of a 429 another host got after it planned", async () => {
+    const c = clock();
+    const d = driven(c);
+    const budget = new ConnectionBudget({ now: c.now, random: () => 1 });
+    const openedA: number[] = [];
+    const openedB: number[] = [];
+    const host = (opened: number[], refused: boolean) =>
+      new SectionHost({
+        url: "ws://127.0.0.1:9/v1/ws",
+        installation: installation(),
+        ...memory(),
+        timers: d.timers,
+        tickMs: 100,
+        reconnect: () => 1000,
+        budget,
+        webSocket: failing(c, opened),
+        upgradeProbe: async () => (refused ? ({ status: 429 } as never) : undefined),
+      });
+    const a = host(openedA, false);
+    const b = host(openedB, true);
+    const t0 = c.now();
+    a.start();
+    await d.settle();
+    // A failed without a 429: its reconnect is planned 1 s on. B is refused 500 ms in.
+    expect(openedA).toEqual([t0]);
+    await d.advance(500);
+    b.start();
+    await d.settle();
+    expect(openedB).toEqual([t0 + 500]);
+    expect(budget.refused).toBe(1);
+    // The 429's backoff (10 s, random 1) holds A's planned reconnect too.
+    await d.advance(12_000);
+    expect(openedA.length).toBeGreaterThan(1);
+    expect(openedA[1]).toBeGreaterThanOrEqual(t0 + 500 + 10_000);
+    await a.stop();
+    await b.stop();
+    expect(budget.planned.filter((s) => s > c.now())).toEqual([]);
   });
 });

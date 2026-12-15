@@ -7,7 +7,8 @@
 // Reservations, not counts: a connection made later (a reconnect after its backoff) holds its
 // slot at the time it is planned for, so the slots of a minute are never given out twice. The
 // window is a little longer than a minute: a planned connection is made on the next tick of its
-// sync driver, up to a second after its slot.
+// sync driver, up to a second after its slot. A 429 that comes after a slot was planned moves
+// the slot past its backoff when it is due (`due`): no connection is made inside the backoff.
 //
 // The identity flows (pairing, revocation status) reuse a session per Principal for a minute
 // (the SDK's keep-alive): a flow waits until the budget has room, and only a WebSocket actually
@@ -21,7 +22,6 @@ import {
   connectionNetwork,
   type IdentityNetwork,
   platformWebSocket,
-  type ReconnectPolicy,
   type UpgradeProbe,
   type WebSocketFactory,
 } from "@openlfcp/client";
@@ -48,7 +48,8 @@ export interface ConnectionBudgetOptions {
 }
 
 export class ConnectionBudget {
-  readonly #now: () => number;
+  /** The budget's clock (slots are times on it). */
+  readonly now: () => number;
   readonly #random: () => number;
   readonly #per: number;
   readonly #sleep: (ms: number) => Promise<void>;
@@ -60,7 +61,7 @@ export class ConnectionBudget {
   #quietUntil = 0;
 
   constructor(o: ConnectionBudgetOptions = {}) {
-    this.#now = o.now ?? Date.now;
+    this.now = o.now ?? Date.now;
     this.#random = o.random ?? Math.random;
     this.#per = o.perMinute ?? NEW_PER_MINUTE;
     this.#sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -77,20 +78,46 @@ export class ConnectionBudget {
     return this.#refused;
   }
 
+  /** No connection is made before this: the backoff of the last 429s (tests, diagnostics). */
+  get quietUntil(): number {
+    return this.#quietUntil;
+  }
+
   /**
    * Plans one new connection no sooner than `minDelay` from now, nor before the backoff of a
    * 429; returns the wait until its slot.
    */
   reserve(minDelay = 0): number {
+    return this.plan(minDelay) - this.now();
+  }
+
+  /** As `reserve`, returning the slot (a time on `now`). */
+  plan(minDelay = 0): number {
     const at = this.#earliest(minDelay);
     this.#add(at);
-    return at - this.#now();
+    return at;
+  }
+
+  /**
+   * The slot `at` planned before: itself, or, when a 429 came after it was planned and its
+   * backoff covers `at`, a new slot after the backoff (`at` is given back).
+   */
+  due(at: number): number {
+    if (at >= this.#quietUntil) return at;
+    this.release(at);
+    return this.plan();
+  }
+
+  /** A planned slot is not used (the connection was planned again, or is not needed). */
+  release(at: number): void {
+    const i = this.#slots.indexOf(at);
+    if (i >= 0) this.#slots.splice(i, 1);
   }
 
   /** Waits until a connection made now would be within the budget (nothing is taken). */
   async room(): Promise<void> {
     for (;;) {
-      const wait = this.#earliest(0) - this.#now();
+      const wait = this.#earliest(0) - this.now();
       if (wait <= 0) return;
       await this.#sleep(wait);
     }
@@ -99,15 +126,18 @@ export class ConnectionBudget {
   /** A WebSocket opened now outside the planned slots. */
   note(): void {
     this.#prune();
-    this.#add(this.#now());
+    this.#add(this.now());
   }
 
-  /** An upgrade was refused with 429: the next connections wait a jittered, growing backoff. */
-  rateLimited(): void {
+  /**
+   * An upgrade was refused with 429: the next connections wait a jittered, growing backoff, and
+   * never less than the server's Retry-After (I18).
+   */
+  rateLimited(retryAfterMs = 0): void {
     this.#refused++;
     this.#quietUntil = Math.max(
       this.#quietUntil,
-      this.#now() + fullJitter(this.#refused, this.#random),
+      this.now() + Math.max(fullJitter(this.#refused, this.#random), retryAfterMs),
     );
   }
 
@@ -116,19 +146,11 @@ export class ConnectionBudget {
     this.#refused = 0;
   }
 
-  /** The SDK's reconnect policy within the budget: its own delay, then the next slot. */
-  policy(base: ReconnectPolicy): ReconnectPolicy {
-    return (attempt) => {
-      const d = base(attempt);
-      return d === null ? null : this.reserve(d);
-    };
-  }
-
   /** The upgrade probe that tells the budget about a 429. */
   probe(inner: UpgradeProbe): UpgradeProbe {
     return async (url, protocols) => {
       const r = await inner(url, protocols);
-      if (r?.status === 429) this.rateLimited();
+      if (r?.status === 429) this.rateLimited(r.retryAfterMs);
       return r;
     };
   }
@@ -147,7 +169,7 @@ export class ConnectionBudget {
    */
   identityNetwork(o: { readonly webSocket?: WebSocketFactory } = {}): IdentityNetwork {
     const inner = connectionNetwork({
-      now: this.#now,
+      now: this.now,
       timeout: () => new Promise((r) => setTimeout(r, 30_000).unref()),
       keepAliveMs: DEFAULT_KEEP_ALIVE_MS,
       webSocket: this.webSocket(o.webSocket ?? platformWebSocket()),
@@ -165,7 +187,7 @@ export class ConnectionBudget {
   /** The earliest time from `minDelay` on, after a 429's backoff, a slot fits. */
   #earliest(minDelay: number): number {
     this.#prune();
-    const from = Math.max(this.#now() + Math.max(0, minDelay), this.#quietUntil);
+    const from = Math.max(this.now() + Math.max(0, minDelay), this.#quietUntil);
     const candidates = [from, ...this.#slots.map((s) => s + BUDGET_WINDOW_MS)]
       .filter((t) => t >= from)
       .sort((a, b) => a - b);
@@ -186,7 +208,7 @@ export class ConnectionBudget {
   }
 
   #prune(): void {
-    const old = this.#now() - BUDGET_WINDOW_MS;
+    const old = this.now() - BUDGET_WINDOW_MS;
     this.#slots = this.#slots.filter((s) => s > old);
   }
 }
