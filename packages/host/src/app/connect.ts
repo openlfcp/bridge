@@ -130,6 +130,8 @@ interface Handshake {
   readonly code?: string;
   /** A rival that reached ready asked (lifecycle uninstall) to be removed: its revocation is awaited (C's coordinator url). */
   readonly retiring?: string;
+  /** `lifecycle uninstall` is in the rival's C. */
+  readonly uninstalled?: boolean;
   /** A base was recorded meanwhile (another attempt's): this one only waits to be settled. */
   readonly lost?: boolean;
 }
@@ -161,6 +163,8 @@ export interface BaseConnectOptions {
   readonly now?: () => number;
   /** A new installation's id (default: base-<random>). */
   readonly newId?: () => string;
+  /** The `service` fields a rival's C gets before its removal (what the plugin reads as ready). */
+  readonly service?: () => Readonly<Record<string, unknown>>;
   /** The SectionHost's tick of a rival's removal (default 1 s). */
   readonly sectionTickMs?: number;
 }
@@ -416,8 +420,7 @@ export class BaseConnect {
     }
     const base = this.#base();
     const rival = base !== undefined && base.id !== h.installation;
-    let outcome: "connected" | "rejected" | "expired" | "consumed" | "waiting" | "unsettled" =
-      "waiting";
+    let outcome: "connected" | "rejected" | "consumed" | "waiting" | "unsettled" = "waiting";
     let rivals: Rivals | undefined;
     let retired = false;
     try {
@@ -438,22 +441,22 @@ export class BaseConnect {
           retired = await this.#retire(h, node);
           outcome = retired ? "rejected" : "consumed";
         } else {
+          // A current request the SDK journaled but we have not read back is a rival all the same.
+          const cur = this.#handshake();
+          if (
+            cur !== undefined &&
+            cur.installation !== h.installation &&
+            cur.operation === undefined
+          )
+            await this.#recover(cur);
           const principal = node.installation.signer.descriptor.principalId;
           rivals = this.#o.db.transaction(() => this.#record(h, toHex(principal)))();
           outcome = "connected";
         }
       } else if (r.kind === "approved") outcome = "consumed";
       else if (r.kind === "unknown" || r.kind === "unavailable") outcome = "unsettled";
-      else if (
-        r.kind === "waiting" &&
-        !superseded &&
-        !rival &&
-        this.#now() - h.createdAt > CONNECT_DEADLINE_MS
-      ) {
-        // Not consumed by the plugin's deadline: it revokes J; nothing is left here either. Only
-        // the SDK settles a kept attempt: it has no deadline of its own here.
-        outcome = "expired";
-      }
+      // A submitted request is settled only by the SDK (A§4.1: the deadline is the plugin's, J may
+      // still be consumed while its revocation is pending): `waiting` is never turned into expired.
     } finally {
       node.close();
     }
@@ -463,7 +466,7 @@ export class BaseConnect {
       this.#removeInstallation(h);
       return "rejected";
     }
-    if (outcome === "rejected" || outcome === "expired") {
+    if (outcome === "rejected") {
       this.#o.log(`connect: ${outcome}`);
       if (superseded || rival) {
         // Settled: the installation goes; the plugin has long moved to the newer attempt.
@@ -578,52 +581,79 @@ export class BaseConnect {
    */
   async #retire(h: Handshake, node: NodeInstallation): Promise<boolean> {
     const resource = fromHex(h.c) as ResourceId;
-    let url = h.retiring;
-    if (url === undefined) {
-      // After the revocation the paired list no longer shows C ready: the url is kept.
+    let r = h;
+    if (r.retiring === undefined) {
+      // After the revocation the paired list no longer shows C ready: the url is kept, and before
+      // anything is published, so that a stop in between still reaches the revocation check.
       const c = (await pairedResources(node)).find((p) => toHex(p.resource) === h.c && p.ready);
       if (c === undefined) return false;
-      url = c.url;
-      const host = new SectionHost({
-        url,
-        installation: node.installation,
-        storage: node.storage,
-        secrets: node.secrets,
-        tickMs: this.#o.sectionTickMs ?? 1000,
-      });
-      try {
-        const port = await host.openControl(resource);
-        host.start();
-        for (let i = 0; i < 100 && port.state() === undefined; i++)
-          await new Promise((ok) => setTimeout(ok, 100));
-        if (port.state() === undefined) return false;
-        const r = await port.commit(
-          [
-            {
-              intent: "lifecycle.put",
-              fields: {
-                op: "uninstall",
-                at: new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z"),
-              },
-            },
-          ],
-          `brg-c:${randomUUID()}`,
-        );
-        // Written (the host flushes its queue on its ticks): seen in C's own state, then it is done.
-        for (let i = 0; i < 100 && port.state()?.lifecycle === undefined; i++)
-          await new Promise((ok) => setTimeout(ok, 100));
-        if (r.kind === "rejected" || port.state()?.lifecycle === undefined) {
-          this.#o.log(`connect: a rival's removal waits (${r.kind})`);
-          return false;
-        }
-      } finally {
-        await host.stop();
-      }
-      this.#saveSuperseded({ ...h, retiring: url });
+      r = { ...h, retiring: c.url };
+      this.#saveSuperseded(r);
+    }
+    const url = r.retiring as string;
+    const proven = async () =>
+      (await revocationStatus({ ...node.flow, resource, url })).kind === "revocation-proven";
+    if (r.uninstalled !== true) {
+      if (await proven()) return true;
+      if (!(await this.#publishUninstall(node, resource, url))) return false;
+      this.#saveSuperseded({ ...r, uninstalled: true });
       this.#o.log("connect: a rival that was approved asks to be removed");
     }
-    const s = await revocationStatus({ ...node.flow, resource, url });
-    return s.kind === "revocation-proven";
+    return proven();
+  }
+
+  /**
+   * The service of the rival's own C first writes `service` (what the plugin reads as `ready`),
+   * then `lifecycle {op: uninstall}` (SERVICE-CONTROL §7.2). False when it did not get through.
+   */
+  async #publishUninstall(
+    node: NodeInstallation,
+    resource: ResourceId,
+    url: string,
+  ): Promise<boolean> {
+    const host = new SectionHost({
+      url,
+      installation: node.installation,
+      storage: node.storage,
+      secrets: node.secrets,
+      tickMs: this.#o.sectionTickMs ?? 1000,
+    });
+    const port = await host.openControl(resource);
+    const seen = async (done: (s: NonNullable<ReturnType<typeof port.state>>) => boolean) => {
+      for (let i = 0; i < 100; i++) {
+        const st = port.state();
+        if (st !== undefined && done(st)) return true;
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+      return false;
+    };
+    try {
+      host.start();
+      if (!(await seen(() => true))) return false;
+      const at = new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z");
+      if (port.state()?.service === undefined) {
+        const put = await port.commit(
+          [{ intent: "service.put", fields: this.#o.service?.() ?? {} }],
+          `brg-c:${randomUUID()}`,
+        );
+        if (put.kind === "rejected" || !(await seen((st) => st.service !== undefined))) {
+          this.#o.log(`connect: a rival's service waits (${put.kind})`);
+          return false;
+        }
+      }
+      const r = await port.commit(
+        [{ intent: "lifecycle.put", fields: { op: "uninstall", at } }],
+        `brg-c:${randomUUID()}`,
+      );
+      // Written (the host flushes its queue on its ticks): seen in C's own state, then it is done.
+      if (r.kind === "rejected" || !(await seen((st) => st.lifecycle !== undefined))) {
+        this.#o.log(`connect: a rival's removal waits (${r.kind})`);
+        return false;
+      }
+      return true;
+    } finally {
+      await host.stop();
+    }
   }
 
   #failed(reason: string): void {

@@ -3,7 +3,7 @@
 // (exit 2), and `status` lists it the same way.
 
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
@@ -387,6 +387,19 @@ async function serveAppCommand(
         emit,
         log: env.err,
         connected: restart,
+        // A rival's C gets the whole record: the run process is not there to write it.
+        service: () => ({
+          instance: rt.config.bridgeInstanceId,
+          kind: "reminders",
+          label: hostname(),
+          platform: "macos",
+          app: "",
+          protocol: { v: 1, ops: [], questionKinds: [] },
+          artifactSliceId: "",
+          macos: "",
+          cert: { state: "uncertified", manifestSeq: 0, certTestMode: false },
+          capacity: { sections: 0, max: 8, devicesFree: 8 },
+        }),
       }),
     io: env.app ?? {
       input: process.stdin,

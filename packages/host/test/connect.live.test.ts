@@ -465,6 +465,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     const events: Event[] = [];
     const connected: string[] = [];
     const ids = [`base-${tag}-old`, `base-${tag}-new`];
+    const clock = { skew: 0 };
     const bridge = new BaseConnect({
       db,
       installations,
@@ -472,6 +473,19 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       log: () => {},
       connected: (id) => void connected.push(id),
       newId: () => ids.shift() as string,
+      now: () => Date.now() + clock.skew,
+      service: () => ({
+        instance: "bridge-1",
+        kind: "reminders",
+        label: "test",
+        platform: "macos",
+        app: "",
+        protocol: { v: 1, ops: [], questionKinds: [] },
+        artifactSliceId: "",
+        macos: "",
+        cert: { state: "uncertified", manifestSeq: 0, certTestMode: false },
+        capacity: { sections: 0, max: 8, devicesFree: 8 },
+      }),
     });
     const older = await plugin(`root-${tag}`, url, "att-old");
     const newer = await plugin(`root-${tag}`, url, "att-new", older.root);
@@ -496,7 +510,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       }
       expect(until()).toBe(true);
     };
-    return { db, installations, events, connected, bridge, older, newer, meta, tick };
+    return { db, installations, events, connected, bridge, older, newer, meta, tick, clock };
   }
   const ids0 = (tag: string, w: "old" | "new") => `base-${tag}-${w}`;
 
@@ -573,6 +587,55 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     db.close();
   });
 
+  it("the host deadline does not end a submitted request: J still waiting after 36 minutes keeps both attempts", async () => {
+    const t = await superseded("late");
+    t.clock.skew = 36 * 60_000;
+    await t.bridge.tick(false);
+    expect(JSON.parse(t.meta("connect.handshake") ?? "{}")).toMatchObject({
+      attempt: "att-new",
+      installation: ids0("late", "new"),
+    });
+    expect(existsSync(join(t.installations, ids0("late", "new")))).toBe(true);
+    expect(existsSync(join(t.installations, ids0("late", "old")))).toBe(true);
+    expect(t.events.filter((e) => e.type === "pairing" && e.state === "failed")).toEqual([]);
+    await t.older.close();
+    await t.newer.close();
+    t.older.root.close();
+    t.db.close();
+  });
+
+  it("the older J wins while the newer request is journaled only in the SDK: the newer installation stays as a rival", async () => {
+    const t = await superseded("sdk");
+    const cur = JSON.parse(t.meta("connect.handshake") ?? "{}") as Record<string, unknown>;
+    delete cur.operation;
+    delete cur.code;
+    t.db
+      .prepare("UPDATE meta SET value = ? WHERE key = 'connect.handshake'")
+      .run(JSON.stringify(cur));
+    const review = await t.older.review(codeOf(t.events.slice(0, 2)));
+    const approved = await approvePairing({
+      ...t.older.root.flow,
+      review,
+      preset: "service",
+      scope: [t.older.C],
+      control: t.older.rootC.serviceControl,
+      approvalRecord: { role: "base", origin: "att-old" },
+    });
+    if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+      throw new Error(approved.kind);
+    if (approved.kind === "approval-record-pending") await t.older.finish(approved.operation);
+    await t.tick(() => t.connected.length > 0);
+    expect(t.connected).toEqual([ids0("sdk", "old")]);
+    expect(existsSync(join(t.installations, ids0("sdk", "new")))).toBe(true);
+    expect(JSON.parse(t.meta("connect.superseded") ?? "[]")).toEqual([
+      expect.objectContaining({ installation: ids0("sdk", "new"), lost: true }),
+    ]);
+    await t.older.close();
+    await t.newer.close();
+    t.older.root.close();
+    t.db.close();
+  });
+
   it("a superseded attempt approved after another became the base: it reaches ready, is removed, the base stays", async () => {
     const t = await superseded("rival");
     const { older, newer, db, events, installations } = t;
@@ -612,6 +675,8 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     await approve(older, review, "att-old");
     // Ready, the rival's service asks in its C to be removed (lifecycle uninstall); its keys stay.
     await t.tick(() => older.rootC.state()?.lifecycle !== undefined);
+    // The plugin-visible ready step (service) is published before the removal starts.
+    expect(older.rootC.state()?.service).toMatchObject({ kind: "reminders" });
     expect(older.rootC.state()?.lifecycle).toMatchObject({ op: "uninstall" });
     expect(existsSync(join(installations, ids0("rival", "old")))).toBe(true);
     expect(JSON.parse(t.meta("connect.superseded") ?? "[]")).toEqual([
