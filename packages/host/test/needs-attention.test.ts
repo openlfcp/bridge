@@ -211,11 +211,12 @@ describe("L0: [Try again] (A§7.2)", () => {
     ).toEqual({ n: 1 });
   });
 
-  it("the helper's failure shows on the binding before needs-attention", () => {
+  it("the helper's failure shows on the binding as a version-1 state with [Try again]", () => {
     holds().set("b", "helper_stall");
     holds().set("c", "helper_unavailable");
-    expect(shownState(db, "b", "active")).toBe("helper-stall");
-    expect(shownState(db, "c", "active")).toBe("helper-unavailable");
+    // SERVICE-CONTROL-PROFILE-01 §11: partly-synced, whose action is retry-helper.
+    expect(shownState(db, "b", "active")).toBe("partly-synced");
+    expect(shownState(db, "c", "active")).toBe("partly-synced");
     expect(needsAttention(db, "b")).toBeUndefined();
   });
 

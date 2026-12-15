@@ -81,15 +81,18 @@ export function partlySynced(db: BridgeDatabase, binding: string): number {
 }
 
 /**
- * The state `bindings[X].state` shows (A§6.1): needs-attention, then the helper's failure that
- * [Try again] is for (A§7.2: `helper-unavailable` — Reminders isn't responding — and
- * `helper-stall` — stuck on this binding's list), then partly-synced, over the stored one.
+ * The state `bindings[X].state` shows (A§6.1): needs-attention, then partly-synced, over the stored
+ * one. The helper's failures that [Try again] is for (A§7.2: helper_unavailable — Reminders isn't
+ * responding — and helper_stall — stuck on this binding's list) show as partly-synced too: it is
+ * the version-1 state whose action is [Try again] (`retry-helper`, which takes those holds first),
+ * where a state of their own would be unknown to a version-1 reader and lose the action
+ * (SERVICE-CONTROL-PROFILE-01 §11). `status` tells Reminders not responding apart.
  */
 export function shownState(db: BridgeDatabase, binding: string, stored: string): string {
   if (needsAttention(db, binding) !== undefined) return "needs-attention";
   const holds = new Holds(db);
-  if (holds.has(binding, "helper_unavailable")) return "helper-unavailable";
-  if (holds.has(binding, "helper_stall")) return "helper-stall";
+  if (holds.has(binding, "helper_unavailable") || holds.has(binding, "helper_stall"))
+    return "partly-synced";
   if (partlySynced(db, binding) > 0) return "partly-synced";
   return stored;
 }
