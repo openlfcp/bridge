@@ -510,7 +510,11 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
 
   it("a pass that was skipped keeps the request open", async () => {
     await rejectedTitle();
-    const op = opWith(async () => ({ kind: "skipped", reason: "transport_not_ready" }));
+    // A skipped pass never reads the list, so it never runs `before`.
+    const op = retryHelperOp({
+      db,
+      pass: async () => ({ kind: "skipped", reason: "transport_not_ready" }),
+    });
     expect(
       await op.run({
         row: { binding: "b", effectIds: [] } as never,
