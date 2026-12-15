@@ -147,6 +147,26 @@ describe("ConnectionBudget", () => {
     expect(b.reserve()).toBe(20_000);
   });
 
+  it("makes the upgrade probe only within the budget, and it takes a slot", async () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now, random: () => 0 });
+    let probes = 0;
+    const probe = b.probe(async () => {
+      probes++;
+      return { status: 429 } as never;
+    });
+    await probe("wss://server.test/", []);
+    expect([probes, b.planned]).toEqual([1, [c.now()]]);
+    // Inside the 429's backoff: no probe.
+    expect(await probe("wss://server.test/", [])).toBeUndefined();
+    expect(probes).toBe(1);
+    // After it, but with the minute's slots taken: no probe either.
+    c.advance(JITTER_MIN_MS);
+    while (b.planned.length < NEW_PER_MINUTE) b.note();
+    expect(await probe("wss://server.test/", [])).toBeUndefined();
+    expect(probes).toBe(1);
+  });
+
   it("gives the last slot to one of two identity flows that ask at once", async () => {
     const c = clock();
     const b = new ConnectionBudget({ now: c.now, sleep: () => new Promise(() => undefined) });

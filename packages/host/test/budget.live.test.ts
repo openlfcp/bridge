@@ -1,10 +1,11 @@
 // The connection budget in a 429 storm (A§5.2), against the Rust reference server with its
 // limit lowered below the bridge's: four sessions sharing one budget, each reconnecting fast,
 // open at most 6 new WebSockets in any minute; each 429 leaves a full-jitter backoff within
-// 5 s…5 min, and no WebSocket is opened inside it. Skipped without LFCP_SERVER_BIN; takes
-// about 90 s.
+// 5 s…5 min, and no WebSocket is opened inside it. The upgrade probes (a second upgrade after a
+// failed one) count as new connections too. Skipped without LFCP_SERVER_BIN; takes about 90 s.
 
 import { platformWebSocket } from "@openlfcp/client";
+import { nodeUpgradeProbe } from "@openlfcp/storage-node";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SectionHost } from "../src/index.js";
 import {
@@ -48,6 +49,7 @@ describe.skipIf(skip !== undefined)(
     it("keeps new connections within 6 a minute and waits out each 429", async () => {
       const url = (server as LiveServer).url;
       const budget = new Recorded();
+      /** Every upgrade request: the WebSockets and the probes. */
       const opened: number[] = [];
       const hosts = Array.from({ length: 4 }, () => {
         const m = memory();
@@ -61,6 +63,10 @@ describe.skipIf(skip !== undefined)(
           webSocket: (u, p) => {
             opened.push(Date.now());
             return platformWebSocket()(u, p);
+          },
+          upgradeProbe: (u, p) => {
+            opened.push(Date.now());
+            return nodeUpgradeProbe()(u, p);
           },
         });
       });

@@ -17,9 +17,9 @@
 // SDK opens the WebSocket synchronously), so two flows never share the last slot; only a
 // WebSocket actually opened takes a slot.
 //
-// The SDK's upgrade probe (asking why a WebSocket failed before it opened) is one more request
-// per failed attempt; it is not reserved, so in a 429 storm the server may see twice the budget —
-// still under its limit.
+// The SDK's upgrade probe (asking why a WebSocket failed before it opened) is one more upgrade
+// request, which the server may accept: it is made only when the budget has room and no 429
+// backoff is running, and takes a slot. Otherwise the failure is reported without the probe.
 
 import {
   connectionNetwork,
@@ -151,9 +151,14 @@ export class ConnectionBudget {
     this.#refused = 0;
   }
 
-  /** The upgrade probe that tells the budget about a 429. */
+  /**
+   * The upgrade probe within the budget: made only when a connection made now would be (it takes
+   * the slot), and it tells the budget about a 429. Otherwise nothing is learnt (undefined).
+   */
   probe(inner: UpgradeProbe): UpgradeProbe {
     return async (url, protocols) => {
+      if (this.#earliest(0) > this.now()) return undefined;
+      this.note();
       const r = await inner(url, protocols);
       if (r?.status === 429) this.rateLimited(r.retryAfterMs);
       return r;
