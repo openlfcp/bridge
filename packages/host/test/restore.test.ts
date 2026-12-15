@@ -5,7 +5,7 @@
 
 import { complete } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
-import { Authorizations, Holds, type Intent } from "../src/index.js";
+import { Authorizations, Holds, type Intent, Questions } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -40,8 +40,9 @@ const reminder = (title: string) => {
 const restore = (
   reason: Parameters<Holds["restore"]>[1],
   choice: Parameters<Holds["restore"]>[2],
+  answerId?: string,
 ) => {
-  const r = holds().restore("b", reason, choice);
+  const r = holds().restore("b", reason, choice, answerId === undefined ? {} : { answerId });
   if ("refused" in r) throw new Error(r.refused);
   return r;
 };
@@ -127,12 +128,12 @@ describe("a Restore answer is finished only by its writes (review E-041b r1)", {
   timeout: 30_000,
 }, () => {
   /** R3-1b up to the consuming pass, its 8 writes prepared but not run. */
-  async function prepared() {
+  async function prepared(answerId?: string) {
     b = await bridge();
     await linked(12);
     for (let k = 0; k < 8; k++) b.person.edit(reminder(`T${k}`).ref, { completed: true });
     await b.sync();
-    restore("guard_mass_status", "prefer_lfcp_status");
+    restore("guard_mass_status", "prefer_lfcp_status", answerId);
     const p = await b.pass.dryRun("b");
     if (p.kind !== "planned") throw new Error(p.kind);
     const applied = await b.links.apply("b", p.plan, { executor: b.e, guards: p.guards });
@@ -196,6 +197,24 @@ describe("a Restore answer is finished only by its writes (review E-041b r1)", {
       { key: "decision.item_changed" },
       { key: "decision.done" },
     ]);
+  });
+  it("a stale write leaves a reminder unrestored after the authorization is consumed: its question is not resolved", async () => {
+    const intents = await prepared("A1");
+    const questions = new Questions(b.db);
+    // The authorization is consumed with the preparation; the question waits for the writes.
+    expect(rows("authorizations")).toEqual([{ state: "consumed", outcome: "consumed" }]);
+    expect(questions.settled("A1")).toBe("pending");
+    for (const i of intents.slice(0, 7)) await b.e.run(i.id);
+    const last = intents[7] as Intent;
+    // The person edits the reminder (another rev): the waiting write is stale.
+    b.person.edit(reminder("T7").ref, { title: "T7 renamed" });
+    await b.e.run(last.id);
+    await b.sync();
+    // The decision ended with one item unrestored: the answer ended incomplete, not consumed.
+    expect(items()[last.taskId]).toBe("changed");
+    expect(decisions()).toEqual(["prefer_lfcp_status:done"]);
+    expect(reminder("T7 renamed").completed).toBe(true);
+    expect(questions.settled("A1")).toBe("incomplete");
   });
 });
 

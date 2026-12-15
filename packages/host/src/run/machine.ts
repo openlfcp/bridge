@@ -42,7 +42,8 @@ import { TRUSTED_MANIFEST_KEYS } from "../artifact/keys.js";
 import { refreshGate, WriteGate } from "../artifact/write-gate.js";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
-import { ControlClient } from "../control/client.js";
+import { ControlClient, type QuestionEvent } from "../control/client.js";
+import { Questions } from "../control/questions.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
@@ -55,6 +56,7 @@ import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
 import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
+import { retryHelperOp } from "./retry-op.js";
 
 /**
  * The ports of every active installation; close() closes their storage. Their sessions and
@@ -389,6 +391,7 @@ export async function machineProcess(o: {
   });
   let stopRefresh: (() => void) | undefined;
   const controls: ControlClient[] = [];
+  const questionListeners = new Set<(e: QuestionEvent) => void>();
   const release = async () => {
     await Promise.allSettled(controls.map((c) => c.stop()));
     stopRefresh?.();
@@ -438,6 +441,9 @@ export async function machineProcess(o: {
         db,
         installation: p.id,
         port: p.control,
+        ops: {
+          "retry-helper": retryHelperOp(db, (id) => started.pass(id)),
+        },
         service: () => ({
           instance: config.bridgeInstanceId,
           kind: "reminders",
@@ -450,6 +456,10 @@ export async function machineProcess(o: {
           capacity: { sections: sections(), max: 8, devicesFree: Math.max(0, 8 - sections()) },
         }),
         status: () => ({ state: "running" }),
+        questions: new Questions(db),
+        onQuestion: (e) => {
+          for (const l of questionListeners) l(e);
+        },
         onError: (e) =>
           journal.append("error", "control.failed", { params: { code: errorCode(e) } }),
       });
@@ -475,6 +485,18 @@ export async function machineProcess(o: {
     transport: running.transport,
     exclusive: (fn) => running.exclusive(fn),
     connected: () => running.connected(),
+    // The menu's answer goes to the `C` that asked the question (one per installation).
+    answer: async (qid, choice) =>
+      (await controls.find((c) => c.asked(qid))?.answer(qid, choice)) ?? {
+        state: "rejected",
+        code: "snapshot_changed",
+      },
+    onQuestion: (l) => {
+      questionListeners.add(l);
+      // The questions already open (asked before, or readable once `C` loaded) go first.
+      for (const e of controls.flatMap((c) => c.openQuestions())) l(e);
+      return () => questionListeners.delete(l);
+    },
     // The helper and the storage are released whatever stop() says (review PR 9b #26).
     async stop(reason = "exit") {
       try {
