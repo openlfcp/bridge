@@ -16,11 +16,17 @@
 // A newer link while the older J still waits supersedes the older attempt: its installation is
 // kept (keys intact, meta `connect.superseded`) and polled until completePairing settles it,
 // because the plugin's [Yes] may consume J at any moment (A§4.4: no cancel after the consume).
-// rejected/expired: its installation goes. approved (C ready): it becomes the base if none is
-// yet. At most one base per root (A§4.1 step 3): the attempt whose completePairing first returns
-// approved wins; every other attempt still in flight is answered as for that base
-// (already-connected{c}, another root: other-account) and its installation goes once its J is
-// settled.
+// rejected: its installation goes (there is no host-side expiry: the SDK settles J). approved (C
+// ready): it becomes the base if none is yet. At most one base per root (A§4.1 step 3): the attempt
+// whose completePairing first returns approved wins and is recorded together with the disposition
+// of every rival (one transaction); the rivals are answered as for that base (already-connected{c},
+// another root: other-account). A rival whose J is approved all the same is not rejected and its
+// keys are not deleted (A§4.4: no cancel after A1): it goes on to ready (A4), then its service writes
+// `lifecycle {op: uninstall}` in its C (SERVICE-CONTROL §7.2), the plugin revokes its Principal and
+// only then its installation goes; the base stays the only one.
+// A request whose answer was lost (the server unreachable) is looked up in the SDK's journal before
+// its attempt is superseded; a link of a kept attempt again takes that attempt up instead of
+// making a new installation.
 //
 // A restart between the request's ACK and the journaled operation: the operation is read back from
 // the SDK's journal in the installation (the same Principal) and the attempt goes on.
@@ -38,12 +44,15 @@ import {
   completePairing,
   OperationJournal,
   PairingLinkText,
+  pairedResources,
   requestPairing,
+  revocationStatus,
 } from "@openlfcp/client";
 import { fromHex, type ResourceId, toHex } from "@openlfcp/core";
 import { type NodeInstallation, openNodeInstallation } from "@openlfcp/storage-node";
 import { deviceFingerprint } from "@openlfcp/wire";
 import type { BridgeDatabase } from "../db/database.js";
+import { SectionHost } from "../lfcp/section-host.js";
 import type { Event } from "./ipc.js";
 
 /** A§4.1: the attempt's local deadline (the plugin's); the bridge waits a little longer. */
@@ -119,8 +128,16 @@ interface Handshake {
   readonly createdAt: number;
   readonly operation?: string;
   readonly code?: string;
+  /** A rival that reached ready asked (lifecycle uninstall) to be removed: its revocation is awaited (C's coordinator url). */
+  readonly retiring?: string;
   /** A base was recorded meanwhile (another attempt's): this one only waits to be settled. */
   readonly lost?: boolean;
+}
+
+/** The attempts in flight when a base is recorded (#record). */
+interface Rivals {
+  readonly current: Handshake | undefined;
+  readonly others: readonly Handshake[];
 }
 
 export type ConnectResult =
@@ -144,6 +161,8 @@ export interface BaseConnectOptions {
   readonly now?: () => number;
   /** A new installation's id (default: base-<random>). */
   readonly newId?: () => string;
+  /** The SectionHost's tick of a rival's removal (default 1 s). */
+  readonly sectionTickMs?: number;
 }
 
 export class BaseConnect {
@@ -186,23 +205,35 @@ export class BaseConnect {
         return event;
       }
       let h = await this.#current();
+      let kept: Handshake | undefined;
       if (h !== undefined && h.attempt !== l.attempt) {
         // A newer attempt: the older one ends here while it is not consumed (A§4.4). Consumed, it
         // goes on to ready (connected meanwhile, or between A1 and A4): the newer link is answered
         // as for that base. Not known (the server not reachable): nothing ends, ask again later.
+        // A request the server may have taken without telling us is looked up in the SDK's journal.
+        if (h.operation === undefined) h = (await this.#recover(h)) ?? h;
         const was = await this.#poll(h);
         if (was === "connected" || was === "consumed") return this.#answerBase(l, h);
         if (was === "unsettled") {
           this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
           return "waiting";
         }
+        // The same attempt's link again after a newer one: that attempt is taken up, not remade.
+        kept = this.#superseded().find((x) => x.attempt === l.attempt && x.lost !== true);
         if (was === "waiting" && h.operation !== undefined) {
           // J may be consumed at any moment: the older attempt stays, keys intact, and is polled.
-          this.#supersede(h);
+          this.#supersede(h, kept);
         } else {
           this.#discard(this.#handshake());
+          if (kept !== undefined) this.#supersede(undefined, kept);
         }
-        h = undefined;
+        h = kept;
+      } else if (h === undefined) {
+        kept = this.#superseded().find((x) => x.attempt === l.attempt && x.lost !== true);
+        if (kept !== undefined) {
+          this.#supersede(undefined, kept);
+          h = kept;
+        }
       }
       if (h === undefined) {
         h = {
@@ -251,6 +282,11 @@ export class BaseConnect {
       if (h === undefined) return;
       if (h.operation === undefined) {
         if (this.#now() - h.createdAt > CONNECT_DEADLINE_MS || this.#link?.attempt !== h.attempt) {
+          const found = await this.#recover(h);
+          if (found !== undefined) {
+            await this.#poll(found);
+            return;
+          }
           this.#discard(h);
           this.#failed("expired");
           return;
@@ -319,7 +355,18 @@ export class BaseConnect {
   async #current(): Promise<Handshake | undefined> {
     const h = this.#handshake();
     if (h === undefined || h.operation !== undefined || this.#link?.attempt === h.attempt) return h;
-    if (!existsSync(join(this.#o.installations, h.installation))) return h;
+    const found = await this.#recover(h);
+    if (found === undefined) return h;
+    this.#requested(found);
+    return found;
+  }
+
+  /**
+   * The request the SDK journaled in `h`'s installation (the server took it, the answer did not
+   * reach us), if any: the operation is saved into the handshake.
+   */
+  async #recover(h: Handshake): Promise<Handshake | undefined> {
+    if (!existsSync(join(this.#o.installations, h.installation))) return undefined;
     const node = await this.#node(h);
     let found: Handshake | undefined;
     try {
@@ -334,16 +381,18 @@ export class BaseConnect {
     } finally {
       node.close();
     }
-    if (found === undefined) return h;
+    if (found === undefined) return undefined;
     this.#o.log("connect: the journaled request is taken up");
-    this.#save(found);
-    this.#requested(found);
+    if (this.#handshake()?.installation === h.installation) this.#save(found);
+    else this.#saveSuperseded(found);
     return found;
   }
 
   /**
    * completePairing once: connected (C ready), rejected, consumed (approved, C not ready yet:
-   * A§4.4 goes on), waiting (J active), or unsettled (not known now).
+   * A§4.4 goes on), waiting (J active), or unsettled (not known now). `superseded`: an attempt
+   * kept after a newer link. A rival of the base (another attempt is recorded) that is approved
+   * goes on to ready and then retires its Principal and its installation; `consumed` until then.
    */
   async #poll(
     h: Handshake,
@@ -351,8 +400,26 @@ export class BaseConnect {
   ): Promise<"connected" | "rejected" | "consumed" | "waiting" | "unsettled"> {
     if (h.operation === undefined) return "waiting";
     const node = await this.#node(h);
+    if (h.retiring !== undefined) {
+      // Already asked to be removed: completePairing no longer shows C ready; only the revocation.
+      let gone = false;
+      try {
+        gone = await this.#retire(h, node);
+      } finally {
+        node.close();
+      }
+      if (!gone) return "consumed";
+      this.#o.log("connect: a rival that was approved is removed");
+      this.#dropSuperseded(h);
+      this.#removeInstallation(h);
+      return "rejected";
+    }
+    const base = this.#base();
+    const rival = base !== undefined && base.id !== h.installation;
     let outcome: "connected" | "rejected" | "expired" | "consumed" | "waiting" | "unsettled" =
       "waiting";
+    let rivals: Rivals | undefined;
+    let retired = false;
     try {
       const r = await completePairing({
         ...node.flow,
@@ -360,45 +427,45 @@ export class BaseConnect {
         storeResources: true,
       });
       if (r.kind === "rejected") outcome = "rejected";
-      else if (h.lost === true && r.kind === "approved") outcome = "rejected";
       else if (
         r.kind === "approved" &&
         r.certificate !== null &&
         r.candidates.some((x) => toHex(x.resource) === h.c && x.status === "ready")
       ) {
-        const principal = node.installation.signer.descriptor.principalId;
-        this.#o.db.transaction(() => {
-          this.#o.db
-            .prepare(
-              `INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT (id) DO NOTHING`,
-            )
-            .run(
-              h.installation,
-              join(this.#o.installations, h.installation),
-              toHex(principal),
-              h.root,
-              BASE_LABEL,
-              new Date(this.#now()).toISOString(),
-            );
-          this.#setMeta("connect.base", h.installation);
-          this.#setMeta("connect.base.c", h.c);
-          if (superseded) this.#dropSuperseded(h);
-          else this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
-        })();
-        outcome = "connected";
+        if (rival) {
+          // A4 is done: the rival is not the base. Its keys were never discarded; now it goes
+          // through the removal path (self-retire), and only then its installation.
+          retired = await this.#retire(h, node);
+          outcome = retired ? "rejected" : "consumed";
+        } else {
+          const principal = node.installation.signer.descriptor.principalId;
+          rivals = this.#o.db.transaction(() => this.#record(h, toHex(principal)))();
+          outcome = "connected";
+        }
       } else if (r.kind === "approved") outcome = "consumed";
       else if (r.kind === "unknown" || r.kind === "unavailable") outcome = "unsettled";
-      else if (r.kind === "waiting" && this.#now() - h.createdAt > CONNECT_DEADLINE_MS) {
-        // Not consumed by the plugin's deadline: it revokes J; nothing is left here either.
+      else if (
+        r.kind === "waiting" &&
+        !superseded &&
+        !rival &&
+        this.#now() - h.createdAt > CONNECT_DEADLINE_MS
+      ) {
+        // Not consumed by the plugin's deadline: it revokes J; nothing is left here either. Only
+        // the SDK settles a kept attempt: it has no deadline of its own here.
         outcome = "expired";
       }
     } finally {
       node.close();
     }
+    if (retired) {
+      this.#o.log("connect: a rival that was approved is removed");
+      this.#dropSuperseded(h);
+      this.#removeInstallation(h);
+      return "rejected";
+    }
     if (outcome === "rejected" || outcome === "expired") {
       this.#o.log(`connect: ${outcome}`);
-      if (superseded) {
+      if (superseded || rival) {
         // Settled: the installation goes; the plugin has long moved to the newer attempt.
         this.#dropSuperseded(h);
         this.#removeInstallation(h);
@@ -408,60 +475,79 @@ export class BaseConnect {
       }
       return "rejected";
     }
-    if (outcome === "connected") {
+    if (outcome === "connected" && rivals !== undefined) {
       this.#o.log("connect: connected");
-      this.#answerRivals(h);
+      this.#answerRivals(h, rivals);
       this.#o.emit({ type: "pairing", state: "connected" });
       await this.#o.connected?.(h.installation);
     }
     return outcome;
   }
 
-  /** The older attempt `h` (its J waits) is kept, keys intact, and polled from now on. */
-  #supersede(h: Handshake): void {
-    this.#o.db.transaction(() => {
-      this.#setMeta("connect.superseded", JSON.stringify([...this.#superseded(), h]));
+  /**
+   * In the caller's transaction: `won` is recorded as the base and, in the same commit, every
+   * other attempt in flight (the current handshake, the kept ones) is marked as a rival (F5).
+   */
+  #record(won: Handshake, principal: string): Rivals {
+    this.#o.db
+      .prepare(
+        `INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO NOTHING`,
+      )
+      .run(
+        won.installation,
+        join(this.#o.installations, won.installation),
+        principal,
+        won.root,
+        BASE_LABEL,
+        new Date(this.#now()).toISOString(),
+      );
+    this.#setMeta("connect.base", won.installation);
+    this.#setMeta("connect.base.c", won.c);
+    const cur = this.#handshake();
+    const others = this.#superseded().filter((x) => x.installation !== won.installation);
+    const current = cur !== undefined && cur.installation !== won.installation ? cur : undefined;
+    // Not requested yet: no J exists, nothing to wait for.
+    const waiting = current?.operation !== undefined ? [current] : [];
+    this.#saveAllSuperseded([...others, ...waiting].map((x) => ({ ...x, lost: true })));
+    if (cur !== undefined)
       this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
+    return { current, others };
+  }
+
+  /** The older attempt `h` (its J waits) is kept, keys intact, `then` (a kept one) takes its place. */
+  #supersede(h: Handshake | undefined, then?: Handshake): void {
+    this.#o.db.transaction(() => {
+      const list = this.#superseded().filter((x) => x.installation !== then?.installation);
+      this.#saveAllSuperseded(h === undefined ? list : [...list, h]);
+      if (then === undefined)
+        this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
+      else this.#save(then);
     })();
-    this.#o.log("connect: the older attempt is kept until its request is settled");
+    if (h !== undefined)
+      this.#o.log("connect: the older attempt is kept until its request is settled");
   }
 
   async #pollSuperseded(): Promise<void> {
     for (const h of this.#superseded()) {
-      // A base recorded in this very loop (by an earlier entry) turns the rest into losers.
+      // A base recorded in this very loop (by an earlier entry) turns the rest into rivals.
       const now = this.#superseded().find((x) => x.installation === h.installation);
       if (now !== undefined) await this.#poll(now, true);
     }
   }
 
   /**
-   * `won` became the base: every other attempt still in flight (the current handshake, the
-   * superseded ones) is answered as for that base and only waits to be settled (A§4.1 step 3).
+   * `won` became the base (#record): the rivals are answered as for that base (A§4.1 step 3); the
+   * installation of one that has no J goes at once, the others when their J is settled.
    */
-  #answerRivals(won: Handshake): void {
+  #answerRivals(won: Handshake, r: Rivals): void {
     const base = { root: won.root, c: won.c };
-    const cur = this.#handshake();
-    const others = this.#superseded().filter((x) => x.installation !== won.installation);
-    const lost: Handshake[] = [];
-    if (cur !== undefined && cur.installation !== won.installation) {
-      this.#answerBase(cur, base);
-      this.#failed(cur.root === won.root ? "already_connected" : "other_account");
-      // Not requested yet: no J exists, nothing to wait for.
-      if (cur.operation === undefined) this.#removeInstallation(cur);
-      else lost.push(cur);
+    if (r.current !== undefined) {
+      this.#answerBase(r.current, base);
+      this.#failed(r.current.root === won.root ? "already_connected" : "other_account");
+      if (r.current.operation === undefined) this.#removeInstallation(r.current);
     }
-    for (const x of others) if (x.lost !== true) this.#answerBase(x, base);
-    this.#o.db.transaction(() => {
-      this.#setMeta(
-        "connect.superseded",
-        JSON.stringify([
-          ...others.map((x) => ({ ...x, lost: true })),
-          ...lost.map((x) => ({ ...x, lost: true })),
-        ]),
-      );
-      if (cur !== undefined && cur.installation !== won.installation)
-        this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
-    })();
+    for (const x of r.others) if (x.lost !== true) this.#answerBase(x, base);
   }
 
   #superseded(): Handshake[] {
@@ -469,11 +555,75 @@ export class BaseConnect {
     return v === undefined ? [] : (JSON.parse(v) as Handshake[]);
   }
 
-  #dropSuperseded(h: Handshake): void {
-    const rest = this.#superseded().filter((x) => x.installation !== h.installation);
-    if (rest.length === 0)
+  #saveAllSuperseded(list: readonly Handshake[]): void {
+    if (list.length === 0)
       this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.superseded'").run();
-    else this.#setMeta("connect.superseded", JSON.stringify(rest));
+    else this.#setMeta("connect.superseded", JSON.stringify(list));
+  }
+
+  #saveSuperseded(h: Handshake): void {
+    this.#saveAllSuperseded(
+      this.#superseded().map((x) => (x.installation === h.installation ? h : x)),
+    );
+  }
+
+  #dropSuperseded(h: Handshake): void {
+    this.#saveAllSuperseded(this.#superseded().filter((x) => x.installation !== h.installation));
+  }
+
+  /**
+   * A rival that reached ready is removed through the removal path of SERVICE-CONTROL §7.2: the
+   * service of its own C writes `lifecycle {op: uninstall}`; the managing client then revokes the
+   * Principal. Its installation (the keys) stays until the revocation is proven. True when it is.
+   */
+  async #retire(h: Handshake, node: NodeInstallation): Promise<boolean> {
+    const resource = fromHex(h.c) as ResourceId;
+    let url = h.retiring;
+    if (url === undefined) {
+      // After the revocation the paired list no longer shows C ready: the url is kept.
+      const c = (await pairedResources(node)).find((p) => toHex(p.resource) === h.c && p.ready);
+      if (c === undefined) return false;
+      url = c.url;
+      const host = new SectionHost({
+        url,
+        installation: node.installation,
+        storage: node.storage,
+        secrets: node.secrets,
+        tickMs: this.#o.sectionTickMs ?? 1000,
+      });
+      try {
+        const port = await host.openControl(resource);
+        host.start();
+        for (let i = 0; i < 100 && port.state() === undefined; i++)
+          await new Promise((ok) => setTimeout(ok, 100));
+        if (port.state() === undefined) return false;
+        const r = await port.commit(
+          [
+            {
+              intent: "lifecycle.put",
+              fields: {
+                op: "uninstall",
+                at: new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+              },
+            },
+          ],
+          `brg-c:${randomUUID()}`,
+        );
+        // Written (the host flushes its queue on its ticks): seen in C's own state, then it is done.
+        for (let i = 0; i < 100 && port.state()?.lifecycle === undefined; i++)
+          await new Promise((ok) => setTimeout(ok, 100));
+        if (r.kind === "rejected" || port.state()?.lifecycle === undefined) {
+          this.#o.log(`connect: a rival's removal waits (${r.kind})`);
+          return false;
+        }
+      } finally {
+        await host.stop();
+      }
+      this.#saveSuperseded({ ...h, retiring: url });
+      this.#o.log("connect: a rival that was approved asks to be removed");
+    }
+    const s = await revocationStatus({ ...node.flow, resource, url });
+    return s.kind === "revocation-proven";
   }
 
   #failed(reason: string): void {

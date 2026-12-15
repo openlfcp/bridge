@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  addToRoster,
   approvePairing,
   cancelPairing,
   createIdentityResource,
@@ -22,8 +23,10 @@ import {
   PairingLinkText,
   type PairingReview,
   pairingRequests,
+  previewRevocation,
   requestPairing,
   resumeApproval,
+  revokeDevice,
   storeDek,
   syncChain,
 } from "@openlfcp/client";
@@ -564,6 +567,111 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     expect(existsSync(join(installations, ids0("rej", "new")))).toBe(true);
     expect(events.filter((e) => e.type === "pairing" && e.state === "failed")).toEqual([]);
     expect(t.connected).toEqual([]);
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("a superseded attempt approved after another became the base: it reaches ready, is removed, the base stays", async () => {
+    const t = await superseded("rival");
+    const { older, newer, db, events, installations } = t;
+    const approve = async (p: typeof older, review: PairingReview, origin: string) => {
+      const approved = await approvePairing({
+        ...p.root.flow,
+        review,
+        preset: "service",
+        scope: [p.C],
+        control: p.rootC.serviceControl,
+        approvalRecord: { role: "base", origin },
+      });
+      if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+        throw new Error(approved.kind);
+      if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    };
+    // The newer attempt is approved first: it is the base.
+    await approve(newer, await newer.review(codeOf(events)), "att-new");
+    await t.tick(() => t.connected.length > 0);
+    expect(t.connected).toEqual([ids0("rival", "new")]);
+    const kept = JSON.parse(t.meta("connect.superseded") ?? "[]") as { installation: string }[];
+    expect(kept.map((x) => x.installation)).toEqual([ids0("rival", "old")]);
+    expect(existsSync(join(installations, ids0("rival", "old")))).toBe(true);
+    const answered = callbackUrl(
+      "already-connected",
+      { vault: "My Vault", attempt: "att-old" },
+      toHex(newer.C),
+    );
+    expect(events.filter((e) => e.type === "callback" && e.url === answered)).toHaveLength(1);
+
+    // The older J is approved all the same (A§4.4: no cancel after A1): it is not rejected, its
+    // keys are intact, A3/A4 complete and only then it is removed with its Principal.
+    const old = await openNodeInstallation(join(installations, ids0("rival", "old")));
+    const oldPrincipal = old.installation.signer.descriptor.principalId;
+    old.close();
+    const review = await older.review(codeOf(events.slice(0, 2)));
+    await approve(older, review, "att-old");
+    // Ready, the rival's service asks in its C to be removed (lifecycle uninstall); its keys stay.
+    await t.tick(() => older.rootC.state()?.lifecycle !== undefined);
+    expect(older.rootC.state()?.lifecycle).toMatchObject({ op: "uninstall" });
+    expect(existsSync(join(installations, ids0("rival", "old")))).toBe(true);
+    expect(JSON.parse(t.meta("connect.superseded") ?? "[]")).toEqual([
+      expect.objectContaining({
+        installation: ids0("rival", "old"),
+        retiring: (server as LiveServer).url,
+      }),
+    ]);
+    // The plugin (the managing client, SERVICE-CONTROL §7.2) revokes the Principal; the bridge
+    // sees the revocation proven and only then deletes the installation.
+    // (Both plugins share one root, whose I lists the later C only: the older C joins its roster.)
+    const added = await addToRoster({
+      ...older.root.flow,
+      resource: older.C,
+      url: (server as LiveServer).url,
+    });
+    expect(["added", "present"]).toContain(added.kind);
+    const revoked = await revokeDevice({
+      ...older.root.flow,
+      device: oldPrincipal,
+      reason: 0n,
+    });
+    expect(revoked.kind).toBe("revoked");
+    await t.tick(() => !existsSync(join(installations, ids0("rival", "old"))));
+    expect(t.meta("connect.superseded")).toBeUndefined();
+    expect(t.meta("connect.base")).toBe(ids0("rival", "new"));
+    expect(t.connected).toEqual([ids0("rival", "new")]);
+    expect(db.prepare("SELECT id, root FROM installations").all()).toEqual([
+      { id: ids0("rival", "new"), root: newer.rootHex },
+    ]);
+    expect(events.filter((e) => e.type === "callback" && e.url === answered)).toHaveLength(1);
+    expect(existsSync(join(installations, ids0("rival", "new")))).toBe(true);
+    // Its Principal is revoked in the plugin's I and C.
+    const preview = await previewRevocation({ ...older.root.flow, device: oldPrincipal });
+    expect(preview.resources.map((x) => x.status)).not.toContain("ok");
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("the link of a kept attempt again takes that attempt up: no new installation, the other is kept", async () => {
+    const t = await superseded("again");
+    const { older, newer, db, events, installations } = t;
+    // ids has no third entry: a new installation would throw.
+    expect(await t.bridge.open(older.connect("att-old"))).toBe("requested");
+    expect(JSON.parse(t.meta("connect.handshake") ?? "{}")).toMatchObject({
+      attempt: "att-old",
+      installation: ids0("again", "old"),
+    });
+    expect(
+      (JSON.parse(t.meta("connect.superseded") ?? "[]") as { installation: string }[]).map(
+        (x) => x.installation,
+      ),
+    ).toEqual([ids0("again", "new")]);
+    expect(existsSync(join(installations, ids0("again", "new")))).toBe(true);
+    expect(events.at(-1)).toEqual({
+      type: "callback",
+      url: callbackUrl("request-ready", { vault: "My Vault", attempt: "att-old" }),
+    });
     await older.close();
     await newer.close();
     older.root.close();
