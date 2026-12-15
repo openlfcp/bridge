@@ -60,24 +60,36 @@ export function retryHelperOp(o: {
           : { state: "rejected", code: "unknown_binding" },
     plan: (_entry, binding) => (binding === undefined ? [] : retryCandidates(o.db, binding)),
     run: async ({ row, effect }) => {
-      // The binding removed, or the request cancelled, since it was admitted.
-      if (!live(row.binding) || !effect()) return { state: "stale", code: "stale_generation" };
+      const stale = { state: "stale", code: "stale_generation" } as const;
+      // The binding removed since it was admitted.
+      if (!live(row.binding)) return stale;
       const binding = row.binding ?? "";
       const reason = tryAgainReason(o.db, binding);
-      const r = tryAgain(o.db, binding, o.now);
+      // `effect()` right before each effect (A§3.3): lifting a hold, or reopening the refused
+      // changes. Until one begins, a cancel still stops the request.
+      if (reason !== undefined && !effect()) return stale;
+      const r =
+        reason === undefined ? ({ kind: "not_held" } as const) : tryAgain(o.db, binding, o.now);
       if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason, binding);
       if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) {
         // The refused changes are reconsidered by the generation rule (lfcp/delivery.ts).
         let reopened = false;
+        let cancelled = false;
         await o.pass?.(binding, () => {
+          if (!effect()) {
+            cancelled = true;
+            return;
+          }
           retryRefused(o.db, binding, o.now, row.effectIds);
           reopened = true;
         });
+        if (cancelled) return stale;
         // A pass that did not reopen them (skipped, dry, a failed or incomplete read, a standing
         // hold) leaves the work only in memory: the request stays open (executing, durable) and is
-        // run again, so a restart carries it on instead of losing it.
+        // run again, so a restart carries it on instead of losing it. No effect began: a cancel
+        // still stops it.
         if (!reopened) return { repeat: "helper_unavailable" };
-      }
+      } else if (r.kind === "not_held" && !effect()) return stale;
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };
       // Too soon, or support's now (the binding shows needs-attention).

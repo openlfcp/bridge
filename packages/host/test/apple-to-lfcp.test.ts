@@ -443,7 +443,9 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(await op.run({ row, entry: {} as never, effect: () => false })).toMatchObject({
       state: "stale",
     });
-    expect(passes).toBe(0);
+    // The pass still runs (A§3.3: the effect is asked for only once it reads Reminders) but
+    // reopens nothing.
+    expect(passes).toBe(1);
     expect(
       db.prepare("SELECT count(*) AS n FROM conflicts WHERE resolved_at IS NULL").get(),
     ).toEqual({ n: 2 });

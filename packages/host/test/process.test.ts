@@ -794,6 +794,32 @@ describe("a partly-synced Try again (A§7.2)", () => {
     expect(b.now(task.id).title).toBe("From Apple");
   });
 
+  it("a Try again whose pass is skipped starts no effect: a later cancel still stops it", async () => {
+    const { proc } = await refusedTitle();
+    const op = retryHelperOp({ db: b.db, pass: (x, before) => proc.passInBackground(x, before) });
+    let asked = 0;
+    const run = (go: boolean) =>
+      op.run({
+        row: { binding: "b" } as never,
+        entry: {} as never,
+        effect: () => {
+          asked++;
+          return go;
+        },
+      });
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    // A§3.3: the skipped pass reopened nothing, so no effect was marked started.
+    expect(await run(true)).toEqual({ repeat: "helper_unavailable" });
+    expect(asked).toBe(0);
+    await proc.idle();
+    // Cancelled meanwhile: the next pass reads Reminders, asks before reopening, and stops.
+    b.t.setStatus({ state: "ok" });
+    expect(await run(false)).toEqual({ state: "stale", code: "stale_generation" });
+    expect(asked).toBe(1);
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
   it("a list snapshot that fails leaves the change partly-synced for the next pass", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle();
     const snapshot = b.t.snapshot.bind(b.t);
