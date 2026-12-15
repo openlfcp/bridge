@@ -13,8 +13,9 @@
 // counted at about the time it is made.
 //
 // The identity flows (pairing, revocation status) reuse a session per Principal for a minute
-// (the SDK's keep-alive): a flow waits until the budget has room, and only a WebSocket actually
-// opened takes a slot.
+// (the SDK's keep-alive): a flow waits until the budget has room and dials in the same turn (the
+// SDK opens the WebSocket synchronously), so two flows never share the last slot; only a
+// WebSocket actually opened takes a slot.
 //
 // The SDK's upgrade probe (asking why a WebSocket failed before it opened) is one more request
 // per failed attempt; it is not reserved, so in a 429 storm the server may see twice the budget —
@@ -169,7 +170,8 @@ export class ConnectionBudget {
 
   /**
    * The identity network of the bridge's flows (openNodeInstallation's, within the budget): a
-   * call waits for room; a new session takes its slot when its WebSocket opens.
+   * call waits for room; a new session takes its slot when its WebSocket opens, in the same turn
+   * as the last check for room. After close(), a waiting call is refused.
    */
   identityNetwork(o: { readonly webSocket?: WebSocketFactory } = {}): IdentityNetwork {
     const inner = connectionNetwork({
@@ -179,12 +181,22 @@ export class ConnectionBudget {
       webSocket: this.webSocket(o.webSocket ?? platformWebSocket()),
       upgradeProbe: this.probe(nodeUpgradeProbe()),
     });
+    let closed = false;
+    const refuse = () => new Error("the identity network is closed");
     return {
       connect: async (signer, url) => {
-        await this.room();
-        return inner.connect(signer, url);
+        for (;;) {
+          if (closed) throw refuse();
+          const wait = this.#earliest(0) - this.now();
+          // No await between this check and the WebSocket: the SDK opens it synchronously.
+          if (wait <= 0) return inner.connect(signer, url);
+          await this.#sleep(wait);
+        }
       },
-      close: () => inner.close?.(),
+      close: () => {
+        closed = true;
+        inner.close?.();
+      },
     };
   }
 

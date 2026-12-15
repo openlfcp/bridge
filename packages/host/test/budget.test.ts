@@ -146,6 +146,56 @@ describe("ConnectionBudget", () => {
     expect(b.refused).toBe(1);
     expect(b.reserve()).toBe(20_000);
   });
+
+  it("gives the last slot to one of two identity flows that ask at once", async () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now, sleep: () => new Promise(() => undefined) });
+    for (let i = 0; i < NEW_PER_MINUTE - 1; i++) b.note();
+    let dials = 0;
+    const network = b.identityNetwork({
+      webSocket: () => {
+        dials++;
+        return idleSocket();
+      },
+    });
+    const signer = () => installation().signer;
+    const pending = [
+      network.connect(signer(), "ws://127.0.0.1:9/v1/ws"),
+      network.connect(signer(), "ws://127.0.0.1:9/v1/ws"),
+    ];
+    for (const p of pending) p.catch(() => undefined);
+    await new Promise((r) => setImmediate(r));
+    expect(dials).toBe(1);
+    expect(b.planned.length).toBe(NEW_PER_MINUTE);
+    network.close?.();
+  });
+
+  it("refuses an identity flow still waiting for room once its network is closed", async () => {
+    const c = clock();
+    let wake = () => undefined as void;
+    const b = new ConnectionBudget({
+      now: c.now,
+      random: () => 0,
+      sleep: () =>
+        new Promise<void>((r) => {
+          wake = r;
+        }),
+    });
+    let dials = 0;
+    const network = b.identityNetwork({
+      webSocket: () => {
+        dials++;
+        return idleSocket();
+      },
+    });
+    b.rateLimited();
+    const queued = network.connect(installation().signer, "ws://127.0.0.1:9/v1/ws");
+    network.close?.();
+    c.advance(JITTER_MIN_MS);
+    wake();
+    await expect(queued).rejects.toThrow(/closed/);
+    expect(dials).toBe(0);
+  });
 });
 
 describe("fullJitter", () => {
