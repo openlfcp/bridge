@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { receiptOf } from "@openlfcp/client";
 import { setTitle } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Bootstrap } from "../src/bootstrap.js";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { ATTENTION_SCOPES, Attention, TRY_AGAIN_EVERY_MS, TryAgain } from "../src/db/attention.js";
 import { type BridgeDatabase, openBridgeDatabase } from "../src/db/database.js";
@@ -406,18 +407,38 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     expect(b.order()).toEqual([task.id]); // "Second" waits
   });
 
-  /** The titles in Reminders, sorted. */
+  /** The titles in the list of binding b, sorted. */
   const titles = () =>
     b
-      .reminders()
+      .reminders(b.list.id)
       .map((r) => r.title)
       .sort();
 
-  it("a binding-wide code stops the binding; the widest code is shown", async () => {
-    b = await bridge();
+  /** The second binding `c` with a Task synced to its reminder: the Task. */
+  const secondSynced = async () => {
+    const c = b.second;
+    if (c === undefined) throw new Error("no second binding");
+    const task = await c.task("Call Ann");
+    await c.sync();
+    expect(b.reminders(c.list.id).map((r) => r.title)).toEqual(["Call Ann"]);
+    return task;
+  };
+  /** Binding c goes on: a change to its Task reaches its reminder, and c shows no attention. */
+  const secondStillSyncs = async (task: { id: string }) => {
+    const c = b.second;
+    if (c === undefined) throw new Error("no second binding");
+    expect(needsAttention(b.db, "c")).toBeUndefined();
+    await c.edit(setTitle(c.now(task.id), "Call Ann back"));
+    expect((await c.sync()).outcomes).toEqual([{ kind: "finalized" }]);
+    expect(b.reminders(c.list.id).map((r) => r.title)).toEqual(["Call Ann back"]);
+  };
+
+  it("a binding-wide code stops the binding; another binding goes on; the widest code is shown", async () => {
+    b = await bridge({ second: true });
     const task = await b.task("Buy milk");
     await b.sync();
     await b.sync();
+    const other = await secondSynced();
     new Holds(b.db).set("b", "import_ambiguous");
     new Holds(b.db).set("b", "foreign_bridge");
     expect(attentionCodes(b.db, "b")).toEqual(["foreign_bridge", "import_ambiguous"]);
@@ -426,6 +447,7 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     const s = await b.sync();
     expect(s.prepared).toEqual([]);
     expect(titles()).toEqual(["Buy milk"]);
+    await secondStillSyncs(other);
   });
 
   it("an unknown outcome stops its item only, as unknown_outcome", async () => {
@@ -488,28 +510,62 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     expect(b.link(tea.id)?.state).toBe("linked");
   });
 
-  it("a bootstrap step with an unknown outcome stops the binding", async () => {
-    b = await bridge();
-    await b.task("Buy milk");
-    b.db.prepare("UPDATE bindings SET state = 'bootstrapping' WHERE id = 'b'").run();
-    for (const step of ["list", "marker"] as const) {
-      b.db
-        .prepare(
-          "INSERT INTO bootstrap_ops (binding_id, step, client_id, state) VALUES ('b', ?, ?, 'unknown_outcome')",
-        )
-        .run(step, `k-${step}`);
-      expect(attentionCodes(b.db, "b")).toContain(`bootstrap.${step}.unknown`);
-    }
-    expect(needsAttention(b.db, "b")?.scope).toBe("binding");
-    expect(await b.pass.dryRun("b")).toMatchObject({ kind: "refused", reason: "binding_state" });
-    expect(titles()).toEqual([]);
-  });
-
-  it("ownership_lost and migration are binding-wide holds: nothing of the binding syncs", async () => {
-    for (const reason of ["ownership_lost", "migration"] as const) {
+  for (const step of ["list", "marker"] as const)
+    it(`bootstrap.${step}.unknown: a lost ${step} answer stops that binding only; the other goes on`, async () => {
       b = await bridge();
       const task = await b.task("Buy milk");
       await b.sync();
+      const boot = new Bootstrap({
+        db: b.db,
+        journal: new Journal(b.db),
+        transport: b.t,
+        instanceId: "inst-me",
+        stopped: () => false,
+      });
+      // The step's write is made, its answer lost; recovery cannot tell (B17, B19).
+      const apply = b.t.apply.bind(b.t);
+      const createList = b.t.createList.bind(b.t);
+      if (step === "list")
+        b.t.createList = async (op) => {
+          b.t.faults.loseNextResponse = 1;
+          return createList(op);
+        };
+      else
+        b.t.apply = async (op) => {
+          if (op.kind === "marker_create") b.t.faults.loseNextResponse = 1;
+          return apply(op);
+        };
+      b.t.recover = async () => ({ state: "unknown" }) as never;
+      const r = await boot.bind({
+        installationId: "i",
+        resourceId: "lfcp1:resource-new",
+        section: "Work",
+      });
+      b.t.apply = apply;
+      b.t.createList = createList;
+      expect(r).toMatchObject({ state: "unknown_outcome", step });
+      const id = (r as { bindingId: string }).bindingId;
+      expect(attentionCodes(b.db, id)).toEqual([`bootstrap.${step}.unknown`]);
+      expect(needsAttention(b.db, id)).toEqual({
+        code: `bootstrap.${step}.unknown`,
+        scope: "binding",
+      });
+      // Binding-wide: no pass of the new binding, and resuming does not bypass the unknown step.
+      expect(await b.pass.dryRun(id)).toMatchObject({ kind: "refused", reason: "binding_state" });
+      expect(await boot.resume(id)).toMatchObject({ state: "unknown_outcome", step });
+      // Not bridge-wide: the bound binding b still syncs.
+      expect(needsAttention(b.db, "b")).toBeUndefined();
+      await b.edit(setTitle(b.now(task.id), "Buy bread"));
+      expect((await b.sync()).outcomes).toEqual([{ kind: "finalized" }]);
+      expect(titles()).toEqual(["Buy bread"]);
+    });
+
+  it("ownership_lost and migration are binding-wide holds: nothing of the binding syncs, another binding does", async () => {
+    for (const reason of ["ownership_lost", "migration"] as const) {
+      b = await bridge({ second: true });
+      const task = await b.task("Buy milk");
+      await b.sync();
+      const other = await secondSynced();
       new Holds(b.db).set("b", reason);
       expect(needsAttention(b.db, "b")).toEqual({ code: reason, scope: "binding" });
       await b.edit(setTitle(b.now(task.id), "Buy bread"));
@@ -518,29 +574,35 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
       expect(s.prepared).toEqual([]);
       expect(titles()).toEqual(["Buy milk", "Call Bob"]);
       expect(b.order()).toEqual([task.id]);
+      await secondStillSyncs(other);
       await b.close();
     }
   });
 
-  it("list_missing: a list gone from Reminders raises it and stops the binding's passes", async () => {
-    b = await bridge();
+  it("list_missing: a list gone from Reminders raises it and stops the binding's passes, not another's", async () => {
+    b = await bridge({ second: true });
     await b.task("Buy milk");
     await b.sync();
+    const other = await secondSynced();
     b.person.deleteList(b.list.id as never);
     expect(await b.pass.dryRun("b")).toMatchObject({ kind: "refused", reason: "list_missing" });
     expect(needsAttention(b.db, "b")).toEqual({ code: "list_missing", scope: "binding" });
     expect(new Journal(b.db).list().map((e) => e.key)).toContain("attention.list_missing");
     await b.task("Buy tea");
     expect(await b.pass.dryRun("b")).toMatchObject({ kind: "refused", reason: "list_missing" });
+    await secondStillSyncs(other);
     // Support (Remove from Reminders) clears it.
     expect(new Attention(b.db).clear("b", "list_missing")).toBe(true);
     expect(needsAttention(b.db, "b")).toBeUndefined();
   });
 
-  it("safe_mode stops the whole bridge", async () => {
-    b = await bridge();
+  it("safe_mode stops the whole bridge: every binding", async () => {
+    b = await bridge({ second: true });
     const task = await b.task("Buy milk");
     await b.sync();
+    const other = await secondSynced();
+    const c = b.second;
+    if (c === undefined) throw new Error("no second binding");
     let t = Date.now();
     const runs = () => new Runs(b.db, () => t, 1);
     for (let k = 0; k < 3; k++) {
@@ -553,15 +615,20 @@ describe("L2: each E19 code with its stop scope (A§7.3)", () => {
     t += MIN;
     runs().start();
     expect(needsAttention(b.db, "b")).toEqual({ code: "safe_mode", scope: "bridge" });
-    expect(needsAttention(b.db, "another")).toEqual({ code: "safe_mode", scope: "bridge" });
+    expect(needsAttention(b.db, "c")).toEqual({ code: "safe_mode", scope: "bridge" });
     const e = b.executor(undefined, { safeMode: () => runs().safeMode() !== undefined });
     await b.edit(setTitle(b.now(task.id), "Buy bread"));
-    const plan = await b.pass.dryRun("b");
-    if (plan.kind !== "planned") throw new Error(plan.kind);
-    const applied = await b.links.apply("b", plan.plan, { executor: e, guards: plan.guards });
-    if (applied.kind === "held") throw new Error("held");
-    for (const i of applied.prepared) await e.run(i.id);
+    await c.edit(setTitle(c.now(other.id), "Call Ann back"));
+    for (const id of ["b", "c"]) {
+      const plan = await b.pass.dryRun(id);
+      if (plan.kind !== "planned") throw new Error(plan.kind);
+      const applied = await b.links.apply(id, plan.plan, { executor: e, guards: plan.guards });
+      if (applied.kind === "held") throw new Error("held");
+      expect(applied.prepared).not.toEqual([]);
+      for (const i of applied.prepared) await e.run(i.id);
+    }
     expect(titles()).toEqual(["Buy milk"]);
+    expect(b.reminders(c.list.id).map((r) => r.title)).toEqual(["Call Ann"]);
   });
 
   it("TryAgain on the harness's binding", async () => {
