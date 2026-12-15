@@ -43,8 +43,8 @@ export function retryHelperOp(o: {
    * awaited: one that did not run `before` is asked again.
    */
   readonly pass?: (binding: string, before: () => void) => unknown;
-  /** A try lifted `reason`: the supervisor resumes or the list's stalls are forgotten. */
-  readonly lifted?: (reason: TryAgainReason) => void;
+  /** A try lifted `reason` on `binding`: the supervisor resumes or its list's stalls are forgotten. */
+  readonly lifted?: (reason: TryAgainReason, binding: string) => void;
 }): OpHandler {
   const live = (id: string | null | undefined): boolean =>
     id != null &&
@@ -65,7 +65,7 @@ export function retryHelperOp(o: {
       const binding = row.binding ?? "";
       const reason = tryAgainReason(o.db, binding);
       const r = tryAgain(o.db, binding, o.now);
-      if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason);
+      if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason, binding);
       if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) {
         // The refused changes are reconsidered by the generation rule (lfcp/delivery.ts).
         let reopened = false;

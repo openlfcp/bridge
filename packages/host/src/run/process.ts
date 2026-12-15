@@ -113,8 +113,14 @@ export interface BridgeProcessOptions {
    * pass during which it grew did not recover a [Try again] of helper_stall (A§7.2).
    */
   readonly stallsOf?: (binding: string) => number;
-  /** Holds lifted by a person since the last look (helper_unavailable: the supervisor resumes). */
-  readonly onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
+  /**
+   * Holds lifted by a person since the last look (helper_unavailable: the supervisor resumes);
+   * `lifts` names each one's binding (helper_stall: that list's stalls are forgotten).
+   */
+  readonly onHoldsLifted?: (
+    reasons: ReadonlySet<string>,
+    lifts: readonly { readonly binding: string; readonly reason: string }[],
+  ) => void;
   readonly timers?: {
     setTimeout(fn: () => void, ms: number): unknown;
     clearTimeout(h: unknown): void;
@@ -675,27 +681,38 @@ export class BridgeProcess {
     if (now === this.#controlSeen) return;
     this.#controlSeen = now;
     const holds = this.#holdKeys();
-    const lifted = new Set<string>();
-    for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
+    const lifts = this.#liftsSince(holds);
     this.#holdsSeen = holds;
-    if (lifted.size > 0) this.#o.onHoldsLifted?.(lifted);
+    if (lifts.length > 0) this.#o.onHoldsLifted?.(new Set(lifts.map((l) => l.reason)), lifts);
     this.#background(this.passAll());
+  }
+
+  /** The holds seen at the last look that `holds` no longer has. */
+  #liftsSince(holds: ReadonlySet<string>): { binding: string; reason: string }[] {
+    const lifts: { binding: string; reason: string }[] = [];
+    for (const k of this.#holdsSeen) {
+      if (holds.has(k)) continue;
+      const [binding, reason] = k.split("\u0000") as [string, string];
+      lifts.push({ binding, reason });
+    }
+    return lifts;
   }
 
   /**
    * A [Try again] in this process lifted `reason` (control/retry-helper.ts): delivered now, not by
    * the next look at the control state, which misses a hold set and lifted between two looks.
    */
-  holdLifted(reason: string): void {
+  holdLifted(reason: string, binding?: string): void {
     if (this.#stopping) return;
     // Holds lifted since the last look otherwise (support's resume --accept) go along with it.
     const holds = this.#holdKeys();
-    const lifted = new Set<string>([reason]);
-    for (const k of this.#holdsSeen) if (!holds.has(k)) lifted.add(k.split("\u0000")[1] as string);
+    const lifts = this.#liftsSince(holds);
+    if (binding !== undefined && !lifts.some((l) => l.binding === binding && l.reason === reason))
+      lifts.push({ binding, reason });
     this.#holdsSeen = holds;
     // Seen: the next look does not take the same lift for another command.
     this.#controlSeen = this.#controlState();
-    this.#o.onHoldsLifted?.(lifted);
+    this.#o.onHoldsLifted?.(new Set([reason, ...lifts.map((l) => l.reason)]), lifts);
     this.#background(this.passAll());
   }
 

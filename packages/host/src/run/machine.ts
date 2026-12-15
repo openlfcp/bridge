@@ -277,8 +277,9 @@ export class ListStalls {
     return (this.#total.get(list) ?? 0) + this.#unlisted;
   }
 
-  clear(): void {
-    this.#at.clear();
+  /** A person tried `list` again (A§7.2): its recent stalls are forgotten, no other list's. */
+  clear(list: string): void {
+    this.#at.delete(list);
   }
 }
 
@@ -450,10 +451,17 @@ export async function machineProcess(o: {
           | undefined;
         return r?.target_ref == null ? 0 : stalls.total(r.target_ref);
       },
-      onHoldsLifted: (reasons) => {
+      onHoldsLifted: (reasons, lifts) => {
         if (reasons.has("helper_unavailable")) void reconnector.resume();
-        // A person looked at the list: its stalls start counting again from zero.
-        if (reasons.has("helper_stall")) stalls.clear();
+        // A person looked at the list: its stalls start counting again from zero, the other
+        // lists' stay (A§7.2: helper_stall is the binding's).
+        for (const l of lifts ?? []) {
+          if (l.reason !== "helper_stall") continue;
+          const r = db.prepare("SELECT target_ref FROM bindings WHERE id = ?").get(l.binding) as
+            | { target_ref: string | null }
+            | undefined;
+          if (r?.target_ref != null) stalls.clear(r.target_ref);
+        }
       },
     });
     process = started;
@@ -497,7 +505,7 @@ export async function machineProcess(o: {
           "retry-helper": retryHelperOp({
             db,
             pass: (b, before) => process?.passInBackground(b, before),
-            lifted: (reason) => process?.holdLifted(reason),
+            lifted: (reason, binding) => process?.holdLifted(reason, binding),
           }),
         },
         questions: new Questions(db),

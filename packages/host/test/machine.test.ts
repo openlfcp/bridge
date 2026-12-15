@@ -220,6 +220,17 @@ describe("R-001 live run 2: a helper that stalled on a store call", () => {
     expect(stalls.record("L2")).toBe(1);
   });
 
+  it("a Try again on one list forgets only that list's recent stalls (A§7.2)", () => {
+    const stalls = new ListStalls();
+    expect(stalls.record("B")).toBe(1);
+    expect(stalls.record("A")).toBe(1);
+    expect(stalls.record("A")).toBe(2);
+    stalls.clear("A");
+    // B keeps its stall: its second one reaches its own two-stall hold.
+    expect(stalls.record("B")).toBe(2);
+    expect(stalls.record("A")).toBe(1);
+  });
+
   it("a stall on an item ref (no list) counts toward every list's total: no Try again recovers through it", () => {
     const stalls = new ListStalls();
     const onEvent = helperStallHandler({

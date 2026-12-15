@@ -43,7 +43,7 @@ function processOf(
     host?: (key: PropertyKey, target: typeof b.host) => unknown;
     stopped?: () => boolean;
     shuttingDown?: () => boolean;
-    onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
+    onHoldsLifted?: ConstructorParameters<typeof BridgeProcess>[0]["onHoldsLifted"];
     stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
     timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
@@ -595,6 +595,18 @@ describe("review PR 9b", () => {
     await proc.idle();
     expect(lifted).toEqual(["helper_unavailable"]);
     expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
+  });
+
+  it("a Try again names its binding to the hook: only that list's stalls are forgotten", async () => {
+    b = await bridge();
+    const lifts: { binding: string; reason: string }[] = [];
+    const proc = processOf({ onHoldsLifted: (_r, l) => lifts.push(...l) });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall", "b");
+    await proc.idle();
+    expect(lifts).toEqual([{ binding: "b", reason: "helper_stall" }]);
   });
 
   it("a Try again is handled once: the next look at the control state passes no more", async () => {
