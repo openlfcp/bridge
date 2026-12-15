@@ -2,7 +2,9 @@
 // limit lowered below the bridge's: four sessions sharing one budget, each reconnecting fast,
 // open at most 6 new WebSockets in any minute; each 429 leaves a full-jitter backoff within
 // 5 s…5 min, and no WebSocket is opened inside it. The upgrade probes (a second upgrade after a
-// failed one) count as new connections too. Skipped without LFCP_SERVER_BIN; takes about 90 s.
+// failed one) count as new connections too. The jitter draws are fixed at the middle of their
+// range, so the second minute's connections come within the test's 90 s. Skipped without
+// LFCP_SERVER_BIN; takes about 90 s.
 
 import { platformWebSocket } from "@openlfcp/client";
 import { nodeUpgradeProbe } from "@openlfcp/storage-node";
@@ -48,7 +50,7 @@ describe.skipIf(skip !== undefined)(
   () => {
     it("keeps new connections within 6 a minute and waits out each 429", async () => {
       const url = (server as LiveServer).url;
-      const budget = new Recorded();
+      const budget = new Recorded({ random: () => 0.5 });
       /** Every upgrade request: the WebSockets and the probes. */
       const opened: number[] = [];
       const hosts = Array.from({ length: 4 }, () => {
