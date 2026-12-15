@@ -10,9 +10,22 @@ import {
   fullJitter,
   JITTER_MAX_MS,
   JITTER_MIN_MS,
+  LATE_MS,
   NEW_PER_MINUTE,
 } from "../src/lfcp/budget.js";
 import { installation, memory } from "./support/lfcp.js";
+
+/** A WebSocket that never opens (nor fails). */
+const idleSocket = (): WebSocketLike => ({
+  binaryType: "arraybuffer",
+  protocol: "",
+  onopen: null,
+  onmessage: null,
+  onclose: null,
+  onerror: null,
+  send: () => undefined,
+  close: () => undefined,
+});
 
 function clock(start = 1_000_000) {
   let t = start;
@@ -104,6 +117,20 @@ describe("ConnectionBudget", () => {
     expect(b.planned).toEqual([]);
   });
 
+  it("plans again a slot that passed more than LATE_MS ago (a suspended driver)", () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now });
+    const stale = b.plan();
+    c.advance(125_000);
+    for (let i = 0; i < NEW_PER_MINUTE; i++) b.plan();
+    // The budget dropped the stale slot: made now, it would be the 7th in this minute.
+    expect(b.due(stale)).toBe(c.now() + BUDGET_WINDOW_MS);
+    // A slot that is due within the slack stays.
+    const fresh = b.plan(1000);
+    c.advance(1000 + LATE_MS);
+    expect(b.due(fresh)).toBe(fresh);
+  });
+
   it("never waits less than the server's Retry-After", () => {
     const c = clock();
     const b = new ConnectionBudget({ now: c.now, random: () => 0 });
@@ -164,16 +191,7 @@ function driven(c: ReturnType<typeof clock>) {
 function failing(c: ReturnType<typeof clock>, opened: number[]): WebSocketFactory {
   return () => {
     opened.push(c.now());
-    const ws: WebSocketLike = {
-      binaryType: "arraybuffer",
-      protocol: "",
-      onopen: null,
-      onmessage: null,
-      onclose: null,
-      onerror: null,
-      send: () => undefined,
-      close: () => undefined,
-    };
+    const ws = idleSocket();
     setImmediate(() => ws.onerror?.({} as never));
     return ws;
   };
@@ -217,5 +235,38 @@ describe("SectionHost within a ConnectionBudget", () => {
     await a.stop();
     await b.stop();
     expect(budget.planned.filter((s) => s > c.now())).toEqual([]);
+  });
+
+  it("does not make the slots a suspended driver missed on top of those planned on wake", async () => {
+    const c = clock();
+    const d = driven(c);
+    const budget = new ConnectionBudget({ now: c.now });
+    const opened: number[] = [];
+    const hosts = Array.from(
+      { length: 9 },
+      () =>
+        new SectionHost({
+          url: "ws://127.0.0.1:9/v1/ws",
+          installation: installation(),
+          ...memory(),
+          timers: d.timers,
+          budget,
+          webSocket: () => {
+            opened.push(c.now());
+            return idleSocket();
+          },
+        }),
+    );
+    for (const h of hosts) h.start();
+    await d.settle();
+    expect(opened.length).toBe(NEW_PER_MINUTE);
+    // Suspended for two minutes: the 3 waiting hosts' slots passed unused.
+    c.advance(125_000);
+    for (const h of hosts) h.wake();
+    await d.settle();
+    await d.advance(100);
+    const after = opened.filter((t) => t > c.now() - 1000);
+    expect(after.length).toBeLessThanOrEqual(NEW_PER_MINUTE);
+    await Promise.all(hosts.map((h) => h.stop()));
   });
 });

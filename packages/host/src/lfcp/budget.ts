@@ -7,8 +7,10 @@
 // Reservations, not counts: a connection made later (a reconnect after its backoff) holds its
 // slot at the time it is planned for, so the slots of a minute are never given out twice. The
 // window is a little longer than a minute: a planned connection is made on the next tick of its
-// sync driver, up to a second after its slot. A 429 that comes after a slot was planned moves
-// the slot past its backoff when it is due (`due`): no connection is made inside the backoff.
+// sync driver, up to LATE_MS after its slot. A slot is checked again when it is due (`due`): a
+// 429 that came after it was planned moves it past its backoff, and a slot whose time has long
+// passed (a driver that was suspended) is planned again from now, so every connection is
+// counted at about the time it is made.
 //
 // The identity flows (pairing, revocation status) reuse a session per Principal for a minute
 // (the SDK's keep-alive): a flow waits until the budget has room, and only a WebSocket actually
@@ -30,6 +32,8 @@ import { DEFAULT_KEEP_ALIVE_MS, nodeUpgradeProbe } from "@openlfcp/storage-node"
 export const NEW_PER_MINUTE = 6;
 /** A minute and the sync driver's tick, twice over. */
 export const BUDGET_WINDOW_MS = 62_000;
+/** How late after its slot a planned connection may still be made on it (the window's slack). */
+export const LATE_MS = BUDGET_WINDOW_MS - 60_000;
 export const JITTER_MIN_MS = 5000;
 export const JITTER_MAX_MS = 5 * 60_000;
 
@@ -99,11 +103,11 @@ export class ConnectionBudget {
   }
 
   /**
-   * The slot `at` planned before: itself, or, when a 429 came after it was planned and its
-   * backoff covers `at`, a new slot after the backoff (`at` is given back).
+   * The slot `at` planned before: itself, or a new slot (`at` is given back) when a 429 came
+   * after it was planned and its backoff covers `at`, or when `at` passed more than LATE_MS ago.
    */
   due(at: number): number {
-    if (at >= this.#quietUntil) return at;
+    if (at >= this.#quietUntil && this.now() <= at + LATE_MS) return at;
     this.release(at);
     return this.plan();
   }
