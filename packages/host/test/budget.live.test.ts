@@ -1,7 +1,8 @@
 // The connection budget in a 429 storm (A§5.2), against the Rust reference server with its
 // limit lowered below the bridge's: four sessions sharing one budget, each reconnecting fast,
-// open at most 6 new WebSockets in any minute, and after a 429 none is opened for at least
-// 5 s. Skipped without LFCP_SERVER_BIN; takes about 90 s.
+// open at most 6 new WebSockets in any minute; each 429 leaves a full-jitter backoff within
+// 5 s…5 min, and no WebSocket is opened inside it. Skipped without LFCP_SERVER_BIN; takes
+// about 90 s.
 
 import { platformWebSocket } from "@openlfcp/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import { SectionHost } from "../src/index.js";
 import {
   BUDGET_WINDOW_MS,
   ConnectionBudget,
+  JITTER_MAX_MS,
   JITTER_MIN_MS,
   NEW_PER_MINUTE,
 } from "../src/lfcp/budget.js";
@@ -29,9 +31,13 @@ afterAll(async () => {
 
 class Recorded extends ConnectionBudget {
   readonly refusedAt: number[] = [];
-  override rateLimited(): void {
-    this.refusedAt.push(Date.now());
-    super.rateLimited();
+  /** The backoff each 429 left: from it to the first time a connection may be made. */
+  readonly backoffs: number[] = [];
+  override rateLimited(retryAfterMs?: number): void {
+    const t = this.now();
+    this.refusedAt.push(t);
+    super.rateLimited(retryAfterMs);
+    this.backoffs.push(this.quietUntil - t);
   }
 }
 
@@ -68,12 +74,18 @@ describe.skipIf(skip !== undefined)(
         expect(
           opened.filter((o) => o >= s && o < s + BUDGET_WINDOW_MS - 2000).length,
         ).toBeLessThanOrEqual(NEW_PER_MINUTE);
-      // The server refused some (3 a minute, 2 at once): each 429 holds every next one ≥ 5 s.
+      // The server refused some (3 a minute, 2 at once): each 429 left a backoff of 5 s…5 min,
+      // and the next WebSocket after it waited it out.
       expect(budget.refusedAt.length).toBeGreaterThan(0);
-      for (const t of budget.refusedAt) {
-        const next = opened.find((o) => o > t);
-        if (next !== undefined) expect(next - t).toBeGreaterThanOrEqual(JITTER_MIN_MS - 1000);
+      for (const b of budget.backoffs) {
+        expect(b).toBeGreaterThanOrEqual(JITTER_MIN_MS);
+        expect(b).toBeLessThanOrEqual(JITTER_MAX_MS);
       }
+      budget.refusedAt.forEach((t, i) => {
+        const next = opened.find((o) => o > t);
+        if (next !== undefined)
+          expect(next - t).toBeGreaterThanOrEqual((budget.backoffs[i] as number) - 1);
+      });
     });
   },
 );
