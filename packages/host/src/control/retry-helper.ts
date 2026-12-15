@@ -39,8 +39,8 @@ export function retryHelperOp(o: {
   readonly now?: () => number;
   /**
    * A new pass of the binding (partly-synced's [Try again]); `before` reopens the refused
-   * changes and is run by the pass once it reads Reminders, not before (A§7.2). Its outcome, when
-   * it gives one, is awaited: a skipped pass is asked again.
+   * changes and is run by the pass once it reads Reminders, not before (A§7.2). The pass is
+   * awaited: one that did not run `before` is asked again.
    */
   readonly pass?: (binding: string, before: () => void) => unknown;
   /** A try lifted `reason`: the supervisor resumes or the list's stalls are forgotten. */
@@ -68,11 +68,15 @@ export function retryHelperOp(o: {
       if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason);
       if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) {
         // The refused changes are reconsidered by the generation rule (lfcp/delivery.ts).
-        const out = (await o.pass?.(binding, () =>
-          retryRefused(o.db, binding, o.now, row.effectIds),
-        )) as { kind?: string } | undefined;
-        // A pass that did not run (Reminders not ready, helper stalled) is asked again later.
-        if (out?.kind === "skipped") return { repeat: "helper_unavailable" };
+        let reopened = false;
+        await o.pass?.(binding, () => {
+          retryRefused(o.db, binding, o.now, row.effectIds);
+          reopened = true;
+        });
+        // A pass that did not reopen them (skipped, dry, a failed or incomplete read, a standing
+        // hold) leaves the work only in memory: the request stays open (executing, durable) and is
+        // run again, so a restart carries it on instead of losing it.
+        if (!reopened) return { repeat: "helper_unavailable" };
       }
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };

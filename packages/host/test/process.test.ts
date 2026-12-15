@@ -788,12 +788,32 @@ describe("a partly-synced Try again (A§7.2)", () => {
     b.t.snapshot = async () => {
       throw new Error("eventkit_timeout");
     };
-    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
     await proc.idle();
     b.t.snapshot = snapshot;
     expect(partlySynced(b.db, "b")).toBe(1);
     // The next pass reads the list: the refused change is reconsidered and sent.
     await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a Try again whose pass never read the list stays open: run again (as after a restart), it applies", async () => {
+    const { task, proc } = await refusedTitle();
+    const run = (pass: (x: string, before: () => void) => unknown) =>
+      retryHelperOp({ db: b.db, pass }).run({
+        row: { binding: "b" } as never,
+        entry: {} as never,
+        effect: () => true,
+      });
+    // The host stops before any pass read the list: the work held in memory is gone. The request
+    // is not final, so control_exec keeps it executing and recovery runs it again.
+    expect(await run(async () => ({ kind: "applied" }))).toEqual({ repeat: "helper_unavailable" });
+    expect(partlySynced(b.db, "b")).toBe(1);
+    expect(await run((x, before) => proc.passInBackground(x, before))).toEqual({
+      state: "applied",
+    });
     await quiet(proc);
     expect(partlySynced(b.db, "b")).toBe(0);
     expect(b.now(task.id).title).toBe("From Apple");
@@ -811,7 +831,7 @@ describe("a partly-synced Try again (A§7.2)", () => {
     const refusedOwner = owner();
     expect(refusedOwner).toMatchObject({ intent_id: expect.any(String) });
     const dry = runsOf("dry");
-    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
     await proc.idle();
     expect(runsOf("dry")).toBe(dry + 1);
     expect(owner()).toEqual(refusedOwner);
@@ -945,7 +965,7 @@ describe("a partly-synced Try again (A§7.2)", () => {
   it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
     const { task, proc, tryAgainNow } = await refusedTitle();
     new Holds(b.db).set("b", "guard_backlog");
-    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
     await proc.idle();
     await quiet(proc);
     expect(b.now(task.id).title).toBe("Original title");
@@ -987,7 +1007,7 @@ describe("a partly-synced Try again (A§7.2)", () => {
     } finally {
       release();
     }
-    expect(await asked).toEqual({ state: "applied" });
+    expect(await asked).toEqual({ repeat: "helper_unavailable" });
     await inFlight;
     await quiet(proc);
     b.t.snapshot = snapshot;
@@ -1002,7 +1022,7 @@ describe("a partly-synced Try again (A§7.2)", () => {
     b.t.find = async () => {
       throw new Error("eventkit_timeout");
     };
-    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
     await proc.idle();
     await sleep(0);
     b.t.find = find;

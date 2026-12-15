@@ -287,7 +287,15 @@ describe("L0: [Try again] (A§7.2)", () => {
     expect(partlySynced(db, "b")).toBe(2);
     // [Try again] on it: a new pass of the binding.
     const passes: string[] = [];
-    const op = retryHelperOp({ db, now, pass: (x) => passes.push(x) });
+    // An applying pass that reads the list runs `before` (the refused changes reopened).
+    const op = retryHelperOp({
+      db,
+      now,
+      pass: (x, before) => {
+        passes.push(x);
+        before();
+      },
+    });
     expect(
       await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
     ).toEqual({ state: "applied" });
