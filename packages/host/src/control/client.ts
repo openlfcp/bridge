@@ -788,15 +788,23 @@ export class ControlClient {
     return out;
   }
 
-  /** One unit; it carries the heartbeat, whatever else it holds (E28). */
+  /**
+   * One unit; it carries the heartbeat, whatever else it holds (E28). `C` stores no write of the
+   * value it holds, so a unit in the same second as the last one gets a later, sub-second value.
+   */
   async #commit(intents: readonly ServiceControlIntent[], at: string): Promise<void> {
+    const held = Date.parse(
+      (this.#o.port.state()?.status as { heartbeatAt?: string } | undefined)?.heartbeatAt ?? "",
+    );
+    const beat =
+      Number.isNaN(held) || Date.parse(at) > held
+        ? at
+        : new Date(Math.max(this.#now(), held + 1)).toISOString();
     const unit = intents.some((x) => x.intent === "status.put")
       ? intents.map((x) =>
-          x.intent === "status.put" && !("heartbeatAt" in x.fields)
-            ? { ...x, fields: { ...x.fields, heartbeatAt: at } }
-            : x,
+          x.intent === "status.put" ? { ...x, fields: { ...x.fields, heartbeatAt: beat } } : x,
         )
-      : [...intents, { intent: "status.put" as const, fields: { heartbeatAt: at } }];
+      : [...intents, { intent: "status.put" as const, fields: { heartbeatAt: beat } }];
     const r = await this.#o.port.commit(unit, `brg-c:${randomUUID()}`);
     if (r.kind === "rejected") throw new Error(`C refused the change: ${JSON.stringify(r)}`);
     this.#wroteAt = this.#now();

@@ -344,12 +344,22 @@ describe.skipIf(skip !== undefined)("ControlClient, live", { timeout: 180_000 },
       );
       // Over the whole run: every unit carries the heartbeat of its tick (E28), a binding's
       // lifecycle is written at most once a minute, and one unit only was the heartbeat alone.
-      units.forEach((u, k) => {
-        expect(u).toContainEqual({
-          intent: "status.put",
-          fields: expect.objectContaining({ heartbeatAt: iso(unitAt[k] as number) }),
-        });
+      // `C` stores no write of the value it holds, so each unit's heartbeat is later than the last.
+      const beats = units.map((u, k) => {
+        const hb = u.find((i) => i.intent === "status.put") as
+          | { fields: { heartbeatAt?: string } }
+          | undefined;
+        const at = Date.parse(hb?.fields.heartbeatAt ?? "");
+        expect(at - Date.parse(iso(unitAt[k] as number))).toBeGreaterThanOrEqual(0);
+        expect(at - Date.parse(iso(unitAt[k] as number))).toBeLessThan(1000);
+        return at;
       });
+      for (let k = 1; k < beats.length; k++)
+        expect(beats[k]).toBeGreaterThan(beats[k - 1] as number);
+      await waitFor(
+        "the last unit's heartbeat in C",
+        seen((s) => Date.parse(String(s.status?.heartbeatAt)) === beats.at(-1)),
+      );
       const progress = new Set(["lastCompleteCheckAt", "pending"]);
       const bindingAt = unitAt.filter((_, k) =>
         units[k]?.some(

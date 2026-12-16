@@ -374,16 +374,19 @@ describe("ControlClient", () => {
     await cc.tick();
     expect(c.s.events.r).toMatchObject({ state: "applied" });
     expect(c.s.bindings[REF1]).toMatchObject({ lastCompleteCheckAt: "2026-11-19T10:05:00Z" });
-    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:10:00Z" });
     const units = c.commits.slice(n);
-    expect(units.length).toBeGreaterThan(0);
-    for (const u of units) {
+    expect(units.length).toBeGreaterThan(1);
+    // Every unit writes a heartbeat later than the one `C` holds, even within the same second.
+    const beats = units.map((u) => {
       expect(u.some((i) => i.intent === "event.put")).toBe(true);
-      expect(u).toContainEqual({
-        intent: "status.put",
-        fields: { heartbeatAt: "2026-11-19T10:10:00Z" },
-      });
-    }
+      const hb = u.find((i) => i.intent === "status.put") as unknown as {
+        fields: { heartbeatAt: string };
+      };
+      return Date.parse(hb.fields.heartbeatAt);
+    });
+    expect(beats[0]).toBe(Date.parse("2026-11-19T10:10:00Z"));
+    for (let k = 1; k < beats.length; k++) expect(beats[k]).toBeGreaterThan(beats[k - 1] as number);
+    expect(c.s.status?.heartbeatAt).toBe(new Date(beats.at(-1) as number).toISOString());
     expect(units[0]).toContainEqual({
       intent: "binding.put",
       binding: REF1,
@@ -468,13 +471,12 @@ describe("ControlClient", () => {
     await client(c.port, ops).tick();
     const units = c.commits.slice(n);
     expect(units).toHaveLength(2);
-    for (const u of units) {
+    // `C` stores no write of the value it holds: the second unit in the same second gets a later one.
+    const beats = ["2026-11-27T10:00:00Z", "2026-11-27T10:00:00.001Z"];
+    units.forEach((u, k) => {
       expect(u.some((i) => i.intent === "delete")).toBe(true);
-      expect(u).toContainEqual({
-        intent: "status.put",
-        fields: { heartbeatAt: "2026-11-27T10:00:00Z" },
-      });
-    }
+      expect(u).toContainEqual({ intent: "status.put", fields: { heartbeatAt: beats[k] } });
+    });
     expect(units[0]).toContainEqual({
       intent: "binding.put",
       binding: REF1,
