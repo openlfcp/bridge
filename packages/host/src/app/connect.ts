@@ -266,6 +266,10 @@ export class BaseConnect {
     if (link?.attempt !== h.attempt) return "waiting";
     if (this.#closed) return "waiting";
     const node = await this.#node(h);
+    if (this.#closed) {
+      node.close();
+      return "waiting";
+    }
     let r: Awaited<ReturnType<typeof requestPairing>>;
     try {
       r = await requestPairing({
