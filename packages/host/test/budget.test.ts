@@ -149,22 +149,59 @@ describe("ConnectionBudget", () => {
 
   it("makes the upgrade probe only within the budget, and it takes a slot", async () => {
     const c = clock();
-    const b = new ConnectionBudget({ now: c.now, random: () => 0 });
+    const slept: number[] = [];
+    const b = new ConnectionBudget({
+      now: c.now,
+      random: () => 0,
+      sleep: async (ms) => {
+        slept.push(ms);
+        c.advance(ms);
+      },
+    });
     let probes = 0;
     const probe = b.probe(async () => {
       probes++;
-      return { status: 429 } as never;
+      return { status: 429, retryAfterMs: 120_000 } as never;
     });
     await probe("wss://server.test/", []);
     expect([probes, b.planned]).toEqual([1, [c.now()]]);
     // Inside the 429's backoff: no probe.
     expect(await probe("wss://server.test/", [])).toBeUndefined();
     expect(probes).toBe(1);
-    // After it, but with the minute's slots taken: no probe either.
-    c.advance(JITTER_MIN_MS);
+    // After it, with the failed WebSocket on the minute's last slot: the probe waits for room,
+    // and its 429 still moves the backoff on, with its Retry-After.
+    c.advance(120_000);
     while (b.planned.length < NEW_PER_MINUTE) b.note();
+    const full = c.now();
+    expect((await probe("wss://server.test/", []))?.status).toBe(429);
+    expect(probes).toBe(2);
+    expect(b.refused).toBe(2);
+    expect(c.now()).toBe(full + BUDGET_WINDOW_MS);
+    expect(densest(b.planned)).toBeLessThanOrEqual(NEW_PER_MINUTE);
+    expect(b.reserve()).toBe(120_000);
+  });
+
+  it("gives up an upgrade probe waiting for room once its session is stopped", async () => {
+    const c = clock();
+    let stopped = false;
+    const b = new ConnectionBudget({
+      now: c.now,
+      sleep: async (ms) => {
+        c.advance(ms);
+        stopped = true;
+      },
+    });
+    for (let i = 0; i < NEW_PER_MINUTE; i++) b.note();
+    let probes = 0;
+    const probe = b.probe(
+      async () => {
+        probes++;
+        return { status: 429 } as never;
+      },
+      () => stopped,
+    );
     expect(await probe("wss://server.test/", [])).toBeUndefined();
-    expect(probes).toBe(1);
+    expect([probes, b.refused, b.planned.length]).toEqual([0, 0, NEW_PER_MINUTE]);
   });
 
   it("gives the last slot to one of two identity flows that ask at once", async () => {

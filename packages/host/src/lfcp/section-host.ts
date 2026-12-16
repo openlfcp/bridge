@@ -208,7 +208,7 @@ export class SectionHost {
       upgradeProbe:
         options.budget === undefined
           ? (options.upgradeProbe ?? nodeUpgradeProbe())
-          : options.budget.probe(options.upgradeProbe ?? nodeUpgradeProbe()),
+          : options.budget.probe(options.upgradeProbe ?? nodeUpgradeProbe(), () => this.#stopped),
       // No snapshotPolicy: the bridge never publishes a Snapshot.
     });
     this.#client.on((e) => {
