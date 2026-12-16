@@ -20,6 +20,11 @@ public enum ShellCommand: Equatable, Sendable {
   case pause
   case resume
   case answer(questionId: String, choice: String)
+  /// The menu's [Try again] on a binding (op retry-helper, its limits on the host's side).
+  case retry(bindingId: String)
+  /// The Check window's rows, with the shell's SMAppService status (the autostart row, A§2.3);
+  /// the reply comes as HostEvent.check.
+  case check(autostart: LoginItemState?)
   case export(path: String)
   case remove(bindingId: String, ack: Bool)
   case shutdown(ShutdownReason)
@@ -33,6 +38,8 @@ public enum ShellCommand: Equatable, Sendable {
     case .pause: return "pause"
     case .resume: return "resume"
     case .answer: return "answer"
+    case .retry: return "retry"
+    case .check: return "check"
     case .export: return "export"
     case .remove: return "remove"
     case .shutdown: return "shutdown"
@@ -46,6 +53,8 @@ public enum ShellCommand: Equatable, Sendable {
     var o: [String: Any] = ["v": IPC.version, "id": id, "cmd": name]
     switch self {
     case .pause, .resume: break
+    case .check(let a): o["autostart"] = a?.rawValue
+    case .retry(let b): o["bindingId"] = b
     case .answer(let q, let c):
       o["questionId"] = q
       o["choice"] = c
@@ -90,15 +99,96 @@ public struct SectionStatus: Equatable, Sendable {
   }
 }
 
+/// A question of the host (U П3 card): counts and up to 5 item titles, its answer options.
+public struct Question: Equatable, Sendable {
+  public let questionId: String
+  public let bindingId: String
+  public let kind: String
+  public let counts: [String: Int]
+  public let items: [String]
+  public let options: [String]
+  /// Who made the change, when not the person.
+  public let actor: String?
+  /// It went away (answered, resolved by itself, superseded).
+  public let resolved: Bool
+
+  public init(
+    questionId: String, bindingId: String, kind: String, counts: [String: Int] = [:],
+    items: [String] = [], options: [String] = [], actor: String? = nil, resolved: Bool = false
+  ) {
+    self.questionId = questionId
+    self.bindingId = bindingId
+    self.kind = kind
+    self.counts = counts
+    self.items = items
+    self.options = options
+    self.actor = actor
+    self.resolved = resolved
+  }
+}
+
+/// One row of the Check window: ok, error (with its code) or unknown (the host cannot tell).
+public struct CheckRow: Equatable, Sendable {
+  public enum State: String, Sendable { case ok, error, unknown }
+  public let state: State
+  public let code: String?
+  /// signature: the artifact slice.
+  public let artifactSliceId: String?
+  /// manifest: the certification state and whether it is a test certification.
+  public let certState: String?
+  public let certTestMode: Bool?
+  /// control: the last write to `C` (ms since 1970).
+  public let at: Int?
+
+  public init(
+    state: State, code: String? = nil, artifactSliceId: String? = nil, certState: String? = nil,
+    certTestMode: Bool? = nil, at: Int? = nil
+  ) {
+    self.state = state
+    self.code = code
+    self.artifactSliceId = artifactSliceId
+    self.certState = certState
+    self.certTestMode = certTestMode
+    self.at = at
+  }
+}
+
+/// The reply to `check`: one row per name in `CheckReport.rows`.
+public struct CheckReport: Equatable, Sendable {
+  public static let rows = ["tcc", "signature", "server", "clock", "manifest", "autostart", "control"]
+  public let rows: [String: CheckRow]
+
+  public init(rows: [String: CheckRow]) { self.rows = rows }
+
+  /// A reply's result that has every row; a row of an unknown state reads as unknown.
+  init?(_ result: [String: Any]) {
+    var rows: [String: CheckRow] = [:]
+    for name in Self.rows {
+      guard let r = result[name] as? [String: Any], let raw = r["state"] as? String else {
+        return nil
+      }
+      let flag = r["certTestMode"] as? NSNumber
+      rows[name] = CheckRow(
+        state: CheckRow.State(rawValue: raw) ?? .unknown, code: r["code"] as? String,
+        artifactSliceId: r["artifactSliceId"] as? String, certState: r["certState"] as? String,
+        certTestMode: flag.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil },
+        at: (r["at"] as? NSNumber)?.intValue)
+    }
+    self.rows = rows
+  }
+}
+
 /// What the host tells the shell.
 public enum HostEvent: Equatable, Sendable {
   case hello(version: String, pid: Int)
   case status(state: HostState, reason: String?, sections: [SectionStatus])
-  case question(questionId: String, bindingId: String, kind: String, resolved: Bool)
+  case question(Question)
   /// code nil: the binding no longer needs attention.
   case needsAttention(bindingId: String, code: String?)
   /// id nil: the host could not read the line far enough to know its id.
   case reply(id: String?, ok: Bool, errorCode: String?)
+  /// The ok reply to `check`.
+  case check(id: String, report: CheckReport)
   /// The write gate asks for the code checks of A§9.1 (3)–(5); paths are bundle-relative Mach-O.
   case codeCheck(id: String, paths: [String])
   /// The base connection (A§4.1): state code (with code), waiting, connected, failed (with reason).
@@ -133,7 +223,14 @@ public enum HostEvent: Equatable, Sendable {
       guard let q = str("questionId"), let b = str("bindingId"), let k = str("kind") else {
         return nil
       }
-      return .question(questionId: q, bindingId: b, kind: k, resolved: o["resolved"] as? Bool ?? false)
+      let counts = (o["counts"] as? [String: Any] ?? [:]).compactMapValues {
+        ($0 as? NSNumber)?.intValue
+      }
+      return .question(
+        Question(
+          questionId: q, bindingId: b, kind: k, counts: counts, items: o["items"] as? [String] ?? [],
+          options: o["options"] as? [String] ?? [], actor: str("actor"),
+          resolved: o["resolved"] as? Bool ?? false))
     case "needsAttention":
       guard let b = str("bindingId") else { return nil }
       return .needsAttention(bindingId: b, code: str("code"))
@@ -148,6 +245,11 @@ public enum HostEvent: Equatable, Sendable {
       return .callback(url: url)
     case "reply":
       guard let ok = o["ok"] as? Bool else { return nil }
+      if ok, let id = str("id"), let result = o["result"] as? [String: Any],
+        let report = CheckReport(result)
+      {
+        return .check(id: id, report: report)
+      }
       let error = o["error"] as? [String: Any]
       return .reply(id: str("id"), ok: ok, errorCode: error?["code"] as? String)
     default:

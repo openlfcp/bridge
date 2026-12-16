@@ -147,8 +147,17 @@ export class BaseConnect {
     this.#now = o.now ?? Date.now;
   }
 
-  #serial<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(work, work);
+  /** Set at the host's shutdown: jobs not started yet never start (A§6.3). */
+  #closed = false;
+
+  /** No new connector work: the job running settles, the queued ones are skipped. */
+  quiesce(): void {
+    this.#closed = true;
+  }
+
+  #serial<T>(work: () => Promise<T>, skipped: T): Promise<T> {
+    const guarded = async (): Promise<T> => (this.#closed ? skipped : work());
+    const next = this.#queue.then(guarded, guarded);
     this.#queue = next.catch((e: unknown) => this.#o.log(`connect: ${(e as Error).name}`));
     return next;
   }
@@ -161,7 +170,7 @@ export class BaseConnect {
 
   /** A `lfcp-bridge://connect` link (the URL handler, or Paste connection link…). */
   open(url: string): Promise<ConnectResult> {
-    return this.#serial(async () => {
+    return this.#serial<ConnectResult>(async () => {
       const l = parseConnectLink(url);
       if (l === undefined) {
         this.#o.log("connect: not a connection link");
@@ -181,6 +190,8 @@ export class BaseConnect {
         // as for that base. Not known (the server not reachable): nothing ends, ask again later.
         const was = await this.#poll(h);
         if (was === "connected" || was === "consumed") return this.#answerBase(l, h);
+        // A shutdown began during the poll: the older attempt stays, nothing new starts (A§6.3).
+        if (this.#closed) return "waiting";
         if (was === "unsettled") {
           this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
           return "waiting";
@@ -202,7 +213,7 @@ export class BaseConnect {
       }
       this.#link = { attempt: l.attempt, text: l.link };
       return this.#request(h);
-    });
+    }, "failed");
   }
 
   /** A link answered as for the base (or the consumed attempt) `base`: already-connected{c}. */
@@ -242,7 +253,7 @@ export class BaseConnect {
         return;
       }
       await this.#poll(h);
-    });
+    }, undefined);
   }
 
   async #request(h: Handshake): Promise<ConnectResult> {
@@ -253,7 +264,12 @@ export class BaseConnect {
     }
     const link = this.#link;
     if (link?.attempt !== h.attempt) return "waiting";
+    if (this.#closed) return "waiting";
     const node = await this.#node(h);
+    if (this.#closed) {
+      node.close();
+      return "waiting";
+    }
     let r: Awaited<ReturnType<typeof requestPairing>>;
     try {
       r = await requestPairing({

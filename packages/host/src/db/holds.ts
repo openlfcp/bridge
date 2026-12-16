@@ -6,6 +6,7 @@
 // records a durable acceptance of its anomaly (acceptances.ts, A§7.1).
 
 import { Acceptances, type AnomalySnapshot, snapshot } from "./acceptances.js";
+import { isTryAgainReason, TryAgain } from "./attention.js";
 import {
   type Authorization,
   Authorizations,
@@ -89,6 +90,8 @@ export class Holds {
             "INSERT INTO binding_holds (binding_id, reason, since, detail_json) VALUES (?, ?, ?, ?)",
           )
           .run(binding, reason, iso(this.now()), json);
+        // The helper's hold back after a person's [Try again]: that try failed (A§7.2).
+        if (isTryAgainReason(reason)) new TryAgain(this.db, this.now).failed(binding, reason);
         return true;
       })
       .immediate();
@@ -125,6 +128,8 @@ export class Holds {
           const snap = anomalyOf(held.detail) ?? snapshot(binding, reason, "opaque");
           new Acceptances(this.db, this.now).record(snap, o.answerId);
         } else this.markAccepted(binding, reason, iso(this.now()));
+        // Support's answer to helper_unavailable / helper_stall (A§7.3): the tries start over.
+        if (isTryAgainReason(reason)) new TryAgain(this.db, this.now).reset(binding, reason);
         return true;
       })
       .immediate();

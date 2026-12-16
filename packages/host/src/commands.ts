@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { hostCheck } from "./app/check.js";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
 import { type AppIo, serveApp } from "./app/serve.js";
@@ -39,6 +40,7 @@ import {
   uninstallLaunchAgent,
 } from "./launchd.js";
 import { MigrationError, type MigrationRow, Migrations } from "./migration.js";
+import { needsAttention } from "./needs-attention.js";
 import {
   acceptImportAmbiguous,
   acceptOutcome,
@@ -379,6 +381,8 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
+    // The Check window (E-008): this host's rows; autostart as the shell sent it.
+    check: hostCheck(rt.db),
     // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
     connect: (emit, restart) =>
       new BaseConnect({
@@ -1083,6 +1087,16 @@ function diagnosticsSource(rt: Runtime): DiagnosticsSource {
     home: rt.paths.home,
     config: rt.config,
     version: VERSION,
+    // A§7.3, §11: the needs-attention code of each live binding.
+    needsAttention: () =>
+      (
+        rt.db.prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY id").all() as {
+          id: string;
+        }[]
+      ).flatMap((b) => {
+        const n = needsAttention(rt.db, b.id);
+        return n === undefined ? [] : [{ bindingId: b.id, code: n.code }];
+      }),
     ...(process.platform === "darwin"
       ? { reports: join(homedir(), "Library", "Logs", "DiagnosticReports") }
       : {}),
