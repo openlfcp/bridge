@@ -117,6 +117,12 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/guides/replacing-the-mac.md` | one bridge per Apple ID; replacing the Mac (revoke, delete the marker, rename the list, bind); unknown bootstrap outcomes |
 | `docs/guides/signing-the-helper.md` | the release signature of the helper (Developer ID, hardened runtime, notarization) and how the owner gets the notary credentials |
 
+## Support
+
+| Document | What |
+|---|---|
+| `docs/support/runbook.md` | the support runbook (E19, A§7.3): per needs-attention code, what it means, the `lfcp-bridge` commands through `support.sock`, the person's choice, when it is done, the refusals. Its commands are executed by `packages/host/test/support-matrix.test.ts` |
+
 ## Scripts
 
 | Path | What |

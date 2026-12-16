@@ -11,10 +11,10 @@
 //   or the menu alike, `superseded` once its hold is gone without one ("Resolved by itself":
 //   `by: "vanished"`; another question of the same hold: its qid; answered outside `C`:
 //   `"answered"`) —, `service` when it differs, `status` on a change, `bindings/<X>` on a
-//   change but at most once a minute per binding (A§3.5) — only the fields that changed; a
-//   binding's progress fields ride on the next unit written anyway (E-030d);
-// - writes the heartbeat (`status.heartbeatAt`) only when the host has written no unit to `C` for
-//   30 minutes: any unit the host writes is a sign of life (E-030 cold connect, option 2);
+//   change but at most once a minute per binding (A§3.5) — only the fields that changed;
+// - sends the heartbeat (`status.heartbeatAt`) and the bindings' progress (`lastCompleteCheckAt`,
+//   `pending`) with every unit it writes to `C`, and, when it has written none for 3 hours, one
+//   unit of them alone: there is no heartbeat of its own every 30 minutes (E28, A§3.5);
 // - deletes, once an hour, what has been final for 7 days (§9). control_exec is never touched: an
 //   id seen again after the cleanup is a duplicate (A§3.4 step 5).
 //
@@ -38,7 +38,8 @@ import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
 import { bindingStatus } from "./status.js";
 
-export const HEARTBEAT_MS = 30 * 60_000;
+/** The longest the host stays silent in `C` while idle (E28): one unit of status and progress. */
+export const HEARTBEAT_MS = 3 * 60 * 60_000;
 export const BINDING_WRITE_MS = 60_000;
 export const CLEANUP_EVERY_MS = 60 * 60_000;
 /** The longest wait before a repeatable outcome (or a thrown handler) runs its row again. */
@@ -178,7 +179,10 @@ const changedFields = (
   );
   return Object.keys(out).length === 0 ? undefined : out;
 };
-/** Progress fields of a binding: written with the next unit, not on their own (A§3.5). */
+/**
+ * Progress fields of a binding: they ride on every unit the host writes, whatever the binding's
+ * write limit, and never make a unit of their own before the idle heartbeat (E28, A§3.5).
+ */
 const LAZY = new Set(["lastCompleteCheckAt", "pending"]);
 /** The kept `#unacked` of a queued change `C` later rejected. */
 const REJECTED = "rejected";
@@ -334,6 +338,19 @@ export class ControlClient {
     return this.#queue;
   }
 
+  /**
+   * Writes `intents` in a tick's unit, after the tick in flight, so the heartbeat and the bindings'
+   * progress go with them (E28); rejects when they were not written.
+   */
+  write(intents: readonly ServiceControlIntent[]): Promise<void> {
+    const run = this.#queue.then(() => {
+      if (this.#stopped) throw new Error("the ControlClient is stopped");
+      return this.#tick(this.#o.status(), intents);
+    });
+    this.#queue = run.catch((e) => this.#o.onError?.(e));
+    return run;
+  }
+
   /** The local id of a binding by its ResourceRef in `C`; the ref itself when none. */
   #local(ref: string | undefined): string | undefined {
     if (ref === undefined) return undefined;
@@ -355,9 +372,12 @@ export class ControlClient {
       .all(this.#o.installation, this.#o.installation);
   }
 
-  async #tick(st: Status): Promise<void> {
+  async #tick(st: Status, extra: readonly ServiceControlIntent[] = []): Promise<void> {
     const s = this.#o.port.state();
-    if (s === undefined) return;
+    if (s === undefined) {
+      if (extra.length > 0) throw new Error("C is not synchronised");
+      return;
+    }
     this.#sync(s);
     await this.#settle();
     const now = this.#now();
@@ -371,22 +391,37 @@ export class ControlClient {
     this.#noteSuperseded(s, at);
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
-    const events = [...this.#events(s, at), ...this.#ask(s, at)];
-    const intents = [...events, ...this.#publish(s, now, at, events.length > 0, st)];
+    const own = [...extra, ...this.#events(s, at), ...this.#ask(s, at)];
+    let cleanup: ServiceControlIntent[][] = [];
+    if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
+      this.#cleanedAt = now;
+      const supersededAt = (qid: string) => this.#supersededAt(qid);
+      cleanup = serviceControlCleanup(s, now, { supersededAt });
+    }
+    // Status and progress go with the tick's first unit: its own, or else the first cleanup's.
+    const publish = this.#publish(s, now, at, own.length > 0 || cleanup.length > 0, st);
+    const [first = [], ...rest] = own.length > 0 ? [own, ...cleanup] : cleanup;
+    const intents = [...first, ...publish];
     if (intents.length > 0) {
-      await this.#commit(intents);
+      await this.#commit(intents, at);
       this.#told(s, intents);
+    }
+    // Each later unit carries the progress that became pending meanwhile (E28): it is published
+    // against `C` as the previous unit left it. Without that state neither it nor the heartbeat
+    // can be built, so the remaining deletions wait for the next tick that has it.
+    for (const change of own.length > 0 ? cleanup : rest) {
+      const now = this.#now();
+      const s = this.#o.port.state();
+      if (s === undefined) {
+        this.#cleanedAt = Number.NEGATIVE_INFINITY;
+        break;
+      }
+      await this.#commit([...change, ...this.#publish(s, now, iso(now), true, st)], at);
     }
     // The status read at the tick's call is gone by now: the current one goes next.
     const live = this.#o.status();
     if (!this.#stopping && (live.state !== st.state || live.message !== st.message))
       void this.tick();
-    if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
-      this.#cleanedAt = now;
-      const supersededAt = (qid: string) => this.#supersededAt(qid);
-      for (const change of serviceControlCleanup(s, now, { supersededAt }))
-        await this.#commit(change);
-    }
   }
 
   /**
@@ -809,9 +844,9 @@ export class ControlClient {
   /**
    * `service`, `status` and `bindings/<X>` (A§3.5), only the fields that differ from `C`. A
    * binding's lifecycle fields go at once (at most once a minute per binding); its progress fields
-   * (LAZY) ride on the next unit the host writes anyway. The heartbeat is written only when the
-   * host has written no unit for 30 minutes, and takes the progress fields with it: the budget of
-   * `C`'s history (A§3.5, E-030d).
+   * (LAZY) ride on any unit the host writes, with the heartbeat. Progress and heartbeat alone make
+   * a unit only when the host has written none for HEARTBEAT_MS: the budget of `C`'s history
+   * (E28, A§3.5).
    */
   #publish(
     s: ServiceControlValidation,
@@ -856,15 +891,20 @@ export class ControlClient {
         s.bindings[ref],
       );
       if (fields === undefined) continue;
-      if (now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS)
-        continue;
-      const put = (): ServiceControlIntent => {
-        this.#bindingWritten.set(ref, now);
-        return { intent: "binding.put", binding: ref, fields };
-      };
-      if (s.bindings[ref] === undefined || Object.keys(fields).some((k) => !LAZY.has(k)))
-        out.push(put());
-      else lazy.push({ intent: "binding.put", binding: ref, fields });
+      const limited =
+        now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS;
+      if (s.bindings[ref] === undefined || Object.keys(fields).some((k) => !LAZY.has(k))) {
+        if (!limited) {
+          this.#bindingWritten.set(ref, now);
+          out.push({ intent: "binding.put", binding: ref, fields });
+          continue;
+        }
+        if (s.bindings[ref] === undefined) continue;
+      }
+      // Progress alone, or a limited binding's progress: a rider, not a transition.
+      const progress = Object.fromEntries(Object.entries(fields).filter(([k]) => LAZY.has(k)));
+      if (Object.keys(progress).length > 0)
+        lazy.push({ intent: "binding.put", binding: ref, fields: progress });
     }
     const cur = s.status as
       | { state?: string; since?: string; heartbeatAt?: string; message?: string }
@@ -873,15 +913,12 @@ export class ControlClient {
     const wroteAt = this.#lastWrite() ?? Date.parse(cur?.heartbeatAt ?? "");
     const due = cur?.heartbeatAt === undefined || !(now - wroteAt < HEARTBEAT_MS);
     if (!(writing || changed || due || out.length > 0)) return out;
-    for (const l of lazy) {
-      if (l.intent === "binding.put") this.#bindingWritten.set(l.binding, now);
-      out.push(l);
-    }
+    out.push(...lazy);
     const status = changedFields(
       {
         state: st.state,
         since: changed || cur?.since === undefined ? at : cur.since,
-        ...(due ? { heartbeatAt: at } : {}),
+        heartbeatAt: at,
       },
       cur,
     );
@@ -893,11 +930,27 @@ export class ControlClient {
     return out;
   }
 
-  async #commit(intents: readonly ServiceControlIntent[]): Promise<void> {
+  /**
+   * One unit; it carries the heartbeat, whatever else it holds (E28). `C` stores no write of the
+   * value it holds, so a unit in the same second as the last one gets a later, sub-second value.
+   */
+  async #commit(intents: readonly ServiceControlIntent[], at: string): Promise<void> {
+    const held = Date.parse(
+      (this.#o.port.state()?.status as { heartbeatAt?: string } | undefined)?.heartbeatAt ?? "",
+    );
+    const beat =
+      Number.isNaN(held) || Date.parse(at) > held
+        ? at
+        : new Date(Math.max(this.#now(), held + 1)).toISOString();
+    const unit = intents.some((x) => x.intent === "status.put")
+      ? intents.map((x) =>
+          x.intent === "status.put" ? { ...x, fields: { ...x.fields, heartbeatAt: beat } } : x,
+        )
+      : [...intents, { intent: "status.put" as const, fields: { heartbeatAt: beat } }];
     const op = `brg-c:${randomUUID()}`;
     let r: { kind: string };
     try {
-      r = await this.#o.port.commit(intents, op);
+      r = await this.#o.port.commit(unit, op);
     } catch (e) {
       this.#writeError = "commit_failed";
       throw e;

@@ -290,6 +290,7 @@ function harness(
     exportDiagnostics?: (path: string) => void;
     connect?: AppHostOptions["connect"];
     check?: AppHostOptions["check"];
+    connectTickMs?: number;
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -322,6 +323,7 @@ function harness(
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
     ...(o.check === undefined ? {} : { check: o.check }),
+    ...(o.connectTickMs === undefined ? {} : { connectTickMs: o.connectTickMs }),
   });
   const send = async (cmd: Record<string, unknown>) => {
     host.input(`${line(cmd)}\n`);
@@ -551,6 +553,42 @@ describe("AppHost", () => {
     await restarting;
     expect(h.starts()).toBe(1);
     expect(h.exits).toEqual([]);
+  });
+
+  it("a shutdown waits for a connector tick in flight, and starts no new one", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let ticks = 0;
+    let settled = false;
+    const h = harness({
+      connectTickMs: 5,
+      connect: () => ({
+        open: async () => {},
+        tick: async () => {
+          if (++ticks === 1) {
+            await gate;
+            settled = true;
+          }
+        },
+        resume: () => {},
+      }),
+    });
+    const begun = h.host.begin();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    let ended = false;
+    void h.host.end("quit").then(() => {
+      ended = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ended).toBe(false);
+    expect(ticks).toBe(1);
+    release();
+    expect(await h.host.ended).toBe("quit");
+    expect(settled).toBe(true);
+    await begun;
+    expect(ticks).toBe(1);
   });
 
   it("export writes the zip at an absolute .zip path; the path is never logged (A§11)", async () => {

@@ -1,15 +1,16 @@
 // The synthetic year of `C` (A§3.5, T§3, E26 №8): a year of C's history written through the real
 // sdk-ts APIs against the reference server, by the writers 0.6 has:
 //
-// - the bridge: the host's own ControlClient (a heartbeat after 30 minutes without a unit, binding
-//   transitions at most once a minute per binding, one unit per tick, events, question resolution,
-//   the 7-day cleanup) on a simulated clock, with what the ControlClient does not write yet
-//   committed through the same port — a preview at each turn-on and the questions (E-033/E-042
-//   write them);
+// - the bridge: the host's own ControlClient (the heartbeat and the bindings' progress on every
+//   unit, and alone only after 3 hours without one, E28; binding transitions at most once a minute
+//   per binding, one unit per tick, events, question resolution, the 7-day cleanup) on a simulated
+//   clock, ticking every 30 simulated minutes, with what it does not build yet written through it
+//   (ControlClient.write, so the heartbeat goes with them too) — a preview at each turn-on and the
+//   questions (E-033/E-042 build them);
 // - the plugin (the root): answers to the questions and a Snapshot of C once a week.
 //
-// A transition is a complete check of the binding (lastCompleteCheckAt moves): one binding.put of
-// the whole binding, as any other transition of its fields. A section is turned on at the start
+// A transition is a complete check of the binding (lastCompleteCheckAt moves): progress, which
+// rides on the next unit the bridge writes or on the idle heartbeat (E28). A section is turned on at the start
 // and again once a month (a new generation, then its preview). Times in C are the simulated ones;
 // the run goes as fast as the server takes the units.
 //
@@ -100,6 +101,7 @@ export interface YearResult {
   readonly units: { readonly bridge: number; readonly root: number };
   readonly bytes: { readonly bridge: number; readonly root: number };
   readonly counts: {
+    /** The bridge's units of the heartbeat alone: status and bindings' progress, nothing else. */
     readonly heartbeats: number;
     readonly transitions: number;
     readonly turnOns: number;
@@ -431,6 +433,8 @@ function schedule(
 ): Ev[] {
   const end = t0 + o.days * DAY_MS;
   const out: Ev[] = [];
+  // The host's ticks while idle; the ControlClient alone decides whether a tick writes (E28: once
+  // 3 hours have passed without a unit).
   for (let t = t0; t < end; t += 30 * 60_000) out.push({ t, k: "beat" });
   for (let t = t0 + 7 * DAY_MS - 3_600_000; t < end; t += 7 * DAY_MS)
     out.push({ t, k: "snapshot" });
@@ -550,10 +554,25 @@ export async function synthesizeYear(o: YearOptions): Promise<YearResult> {
   }
 
   let now = T0;
+  const counts = { heartbeats: 0, transitions: 0, turnOns: 0, questions: 0, snapshots: 0 };
+  const progress = new Set(["lastCompleteCheckAt", "pending"]);
+  /** A unit of the heartbeat alone (E28): status's heartbeat and bindings' progress only. */
+  const beatOnly = (intents: readonly ServiceControlIntent[]) =>
+    intents.every(
+      (i) =>
+        (i.intent === "status.put" && Object.keys(i.fields).every((k) => k === "heartbeatAt")) ||
+        (i.intent === "binding.put" && Object.keys(i.fields).every((k) => progress.has(k))),
+    );
   const client = new ControlClient({
     db,
     installation: "i1",
-    port,
+    port: {
+      ...port,
+      commit: (intents, operationId) => {
+        if (beatOnly(intents)) counts.heartbeats++;
+        return port.commit(intents, operationId);
+      },
+    },
     answer: {
       run: async ({ effect }) =>
         effect() ? { state: "applied" } : { state: "failed", code: "cancelled" },
@@ -573,14 +592,9 @@ export async function synthesizeYear(o: YearOptions): Promise<YearResult> {
     status: () => ({ state: "running" }),
     now: () => now,
   });
-  const bridgeCommit = async (intents: ServiceControlIntent[]) => {
-    const r = await port.commit(intents, `year-bridge:${uuid7(Date.now())}`);
-    if (r.kind === "rejected") throw new Error(`bridge's change refused: ${JSON.stringify(r)}`);
-  };
   const heartbeatAt = () =>
     (port.state()?.status as { heartbeatAt?: string } | undefined)?.heartbeatAt;
 
-  const counts = { heartbeats: 0, transitions: 0, turnOns: 0, questions: 0, snapshots: 0 };
   const cleanedIds = new Set<string>();
   const events = schedule(
     T0,
@@ -593,16 +607,12 @@ export async function synthesizeYear(o: YearOptions): Promise<YearResult> {
     rnd,
   );
   let week = 0;
-  let lastBeat = "";
   for (const ev of events) {
     now = ev.t;
     const bi = "b" in ev ? ev.b : 0;
     const ref = refs[bi] as string;
     if (ev.k === "beat") {
       await client.tick();
-      const hb = heartbeatAt() ?? "";
-      if (hb !== lastBeat) counts.heartbeats++;
-      lastBeat = hb;
     } else if (ev.k === "transition") {
       markCompleteCheck(db, `b${bi}`, iso(now));
       await client.tick();
@@ -610,7 +620,7 @@ export async function synthesizeYear(o: YearOptions): Promise<YearResult> {
     } else if (ev.k === "turn-on") {
       if (counts.turnOns >= sections) nextGeneration(db, `b${bi}`);
       await client.tick();
-      await bridgeCommit([
+      await client.write([
         {
           intent: "binding.put",
           binding: ref,
@@ -637,7 +647,7 @@ export async function synthesizeYear(o: YearOptions): Promise<YearResult> {
         ).generation,
       );
       const snapshotHash = randomBytes(32).toString("hex");
-      await bridgeCommit([
+      await client.write([
         {
           intent: "question.create",
           qid,

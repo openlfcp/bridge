@@ -11,6 +11,7 @@ import {
   nextGeneration,
   openBridgeDatabase,
 } from "../src/index.js";
+import { partlySynced } from "../src/needs-attention.js";
 
 let dir: string;
 let d: BridgeDatabase;
@@ -85,5 +86,22 @@ describe("binding status fields (A§3.2, §3.5)", () => {
     expect(bindingStatus(d, "b1")).toMatchObject({ refused: 1, unconfirmed: 0 });
     d.prepare("UPDATE bases SET intent_id = 'new' WHERE task_id = 't-old'").run(); // ... then the newer one
     expect(bindingStatus(d, "b1")).toMatchObject({ refused: 0, unconfirmed: 0 });
+  });
+
+  it("refused and partlySynced agree once a newer accepted intent owns all bases of a refusal", () => {
+    intent("old", "to_lfcp", "refused");
+    intent("new", "to_lfcp", "finalized");
+    d.prepare(
+      "UPDATE intents SET batch_status = 'accepted', task_id = 't-old' WHERE id = 'new'",
+    ).run();
+    own("old", "title");
+    own("old", "notes");
+    // While the refused intent owns its fields, both counters see it.
+    expect(bindingStatus(d, "b1")?.refused).toBe(1);
+    expect(partlySynced(d, "b1")).toBe(1);
+    // The newer intent takes over every base of the old one.
+    d.prepare("UPDATE bases SET intent_id = 'new' WHERE task_id = 't-old'").run();
+    expect(bindingStatus(d, "b1")?.refused).toBe(0);
+    expect(partlySynced(d, "b1")).toBe(0);
   });
 });

@@ -1,7 +1,8 @@
 name: C year
 
 # T§3 "synthetic year of C" (A§3.5, E26 №8; E-030): a year of C's history — 8 sections, the
-# 30-minute heartbeat, 20 transitions a day per binding, previews, 2 questions a week per binding
+# heartbeat by E28 (on every unit of the bridge, alone once 3 hours pass without one), 20
+# transitions a day per binding, previews, 2 questions a week per binding
 # with answers and events, the 7-day cleanup, a weekly Snapshot — written through the host's
 # ControlClient and sdk-ts against the reference server at server.lock, then held to the budget of
 # A§3.5: the history of C on the server (the stored bytes of C's units and Snapshots), a new
@@ -109,7 +110,7 @@ jobs:
             "",
             "Server database file, for reference (not the budget): \(.serverBytes | mib) MiB. A replay by the bridge of every unit it holds (a restart with no profile state), for reference: \(.replayMs) ms (\(.replayedUnits) units).",
             "",
-            "Units: bridge \(.units.bridge) (\(.unitBytes.bridge) B), root \(.units.root) (\(.unitBytes.root) B); run \(.wallMs / 1000 | round) s."
+            "Units: \(.units.bridge + .units.root) — bridge \(.units.bridge) (\(.unitBytes.bridge) B; the heartbeat alone: \(.counts.heartbeats)), root \(.units.root) (\(.unitBytes.root) B); run \(.wallMs / 1000 | round) s."
           ' "$f" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5
         if: always()

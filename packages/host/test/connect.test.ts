@@ -2,7 +2,7 @@
 // connect.live.test.ts.
 
 import { describe, expect, it } from "vitest";
-import { callbackUrl, parseConnectLink } from "../src/app/connect.js";
+import { BaseConnect, callbackUrl, parseConnectLink } from "../src/app/connect.js";
 
 const C = "ab".repeat(32);
 const R = "CD".repeat(32);
@@ -50,5 +50,27 @@ describe("callbackUrl", () => {
     expect(callbackUrl("already-connected", { vault: "V", attempt: "a-2" }, C)).toBe(
       `obsidian://openlfcp-bridge?vault=V&attempt=a-2&c=${C}&event=already-connected`,
     );
+  });
+});
+
+describe("BaseConnect.quiesce", () => {
+  it("never starts a job queued after it", async () => {
+    const touched: string[] = [];
+    const db = {
+      prepare: () => {
+        touched.push("db");
+        throw new Error("db touched");
+      },
+    } as never;
+    const c = new BaseConnect({
+      db,
+      installations: "/nonexistent",
+      emit: () => {},
+      log: () => {},
+    });
+    c.quiesce();
+    await expect(c.open("lfcp-bridge://connect?bad")).resolves.toBe("failed");
+    await expect(c.tick(true)).resolves.toBeUndefined();
+    expect(touched).toEqual([]);
   });
 });
