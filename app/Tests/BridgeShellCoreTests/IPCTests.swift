@@ -12,6 +12,8 @@ final class IPCTests: XCTestCase {
       (.pause, ["cmd": "pause"]),
       (.resume, ["cmd": "resume"]),
       (.answer(questionId: "q1", choice: "later"), ["cmd": "answer", "questionId": "q1", "choice": "later"]),
+      (.retry(bindingId: "b1"), ["cmd": "retry", "bindingId": "b1"]),
+      (.check, ["cmd": "check"]),
       (.export(path: "/Users/x/Desktop/d.zip"), ["cmd": "export", "path": "/Users/x/Desktop/d.zip"]),
       (.remove(bindingId: "b1", ack: true), ["cmd": "remove", "bindingId": "b1", "ack": true]),
       (.shutdown(.update), ["cmd": "shutdown", "reason": "update"]),
@@ -63,7 +65,15 @@ final class IPCTests: XCTestCase {
       .status(state: .unavailable, reason: "start_failed", sections: []))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"question","questionId":"q","bindingId":"b","kind":"guard_mass_unlink"}"#),
-      .question(questionId: "q", bindingId: "b", kind: "guard_mass_unlink", resolved: false))
+      .question(Question(questionId: "q", bindingId: "b", kind: "guard_mass_unlink")))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"question","questionId":"q","bindingId":"b","kind":"guard_mass_unlink","counts":{"unlinked":12},"items":["Milk"],"options":["accept","recreate"],"actor":"Anna","resolved":true}"#
+      ),
+      .question(
+        Question(
+          questionId: "q", bindingId: "b", kind: "guard_mass_unlink", counts: ["unlinked": 12],
+          items: ["Milk"], options: ["accept", "recreate"], actor: "Anna", resolved: true)))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"needsAttention","bindingId":"b","code":"safe_mode"}"#),
       .needsAttention(bindingId: "b", code: "safe_mode"))
@@ -85,6 +95,38 @@ final class IPCTests: XCTestCase {
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"reply","id":null,"ok":false,"error":{"code":"bad_line"}}"#),
       .reply(id: nil, ok: false, errorCode: "bad_line"))
+  }
+
+  func testCheckReplyRowsWithTheirErrors() {
+    let line =
+      #"{"v":1,"type":"reply","id":"k","ok":true,"result":{"#
+      + #""tcc":{"state":"error","code":"tcc_denied"},"#
+      + #""signature":{"state":"error","code":"nested-cdhash","artifactSliceId":"s1"},"#
+      + #""server":{"state":"error","code":"server_429"},"#
+      + #""clock":{"state":"error","code":"clock_behind"},"#
+      + #""manifest":{"state":"error","code":"withdrawn","certState":"withdrawn","certTestMode":false},"#
+      + #""autostart":{"state":"unknown","code":"not_checked"},"#
+      + #""control":{"state":"ok","at":1765886400000}}}"#
+    XCTAssertEqual(
+      HostEvent.parse(line),
+      .check(
+        id: "k",
+        report: CheckReport(rows: [
+          "tcc": CheckRow(state: .error, code: "tcc_denied"),
+          "signature": CheckRow(state: .error, code: "nested-cdhash", artifactSliceId: "s1"),
+          "server": CheckRow(state: .error, code: "server_429"),
+          "clock": CheckRow(state: .error, code: "clock_behind"),
+          "manifest": CheckRow(state: .error, code: "withdrawn", certState: "withdrawn", certTestMode: false),
+          "autostart": CheckRow(state: .unknown, code: "not_checked"),
+          "control": CheckRow(state: .ok, at: 1_765_886_400_000),
+        ])))
+    // A reply without every row is a plain reply; a refused check too.
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"k","ok":true,"result":{"tcc":{"state":"ok"}}}"#),
+      .reply(id: "k", ok: true, errorCode: nil))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"k","ok":false,"error":{"code":"not_implemented"}}"#),
+      .reply(id: "k", ok: false, errorCode: "not_implemented"))
   }
 
   func testNewerAndBrokenLines() {
