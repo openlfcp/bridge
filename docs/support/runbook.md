@@ -129,10 +129,11 @@ lfcp-bridge quarantine ignore <reminder> <link>
   `quarantine ignore <reminder> <other task>`; the next pass matches that task again without this
   reminder. Then run `quarantine link <reminder> <owning task>` to close the owner's entry.
 
-**Done when.** `quarantine list` prints `nothing in quarantine` and the affected links are `linked` in
-`links --binding <b>`. `status` prints only a quarantine count, so check after the next pass with
-`quarantine list` and `links --binding <b>`; if the collision is still there, the entries come back
-and the steps are repeated.
+**Done when.** After the next pass, the entries of the affected links no longer appear in
+`quarantine list` and those links are `linked` in `links --binding <b>`. Entries of other links may
+remain; they do not block completion. `status` prints only a quarantine count, so check after the
+next pass with `quarantine list` and `links --binding <b>`; if the collision is still there, the
+entries come back and the steps are repeated.
 
 **Refusals.** A candidate without a stable `externalId` (for example a reminder not yet synced to
 iCloud) cannot be ignored, so a `link` that would have to ignore it is refused with "cannot be
