@@ -12,6 +12,7 @@ import type {
   ServiceControlRequest,
   ServiceControlValidation,
 } from "@openlfcp/shared-objects/service-control";
+import { principalDescriptor } from "@openlfcp/wire";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type BridgeDatabase,
@@ -223,9 +224,10 @@ function fakeC() {
   const s = {
     requests: {} as Record<string, unknown>,
     answers: {},
-    cancels: {},
+    cancels: {} as Record<string, unknown>,
     events: {} as Record<string, Record<string, unknown>>,
     written: [] as string[],
+    intents: [] as string[],
     questions: {},
     bindings: {},
     approvals: {},
@@ -235,6 +237,7 @@ function fakeC() {
     state: () => s as unknown as ServiceControlValidation,
     authorOf: () => root,
     commit: async (intents: readonly ServiceControlIntent[]) => {
+      for (const i of intents) s.intents.push(i.intent);
       for (const i of intents)
         if (i.intent === "event.put") {
           const { intent: _, id, ...e } = i;
@@ -350,5 +353,73 @@ describe("ControlClient and pair-section", () => {
     expect(c.s.events.r8?.state).not.toBe("rejected");
     expect(sectionsTaken(db).size).toBe(8);
     expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r9'").get()).toBeUndefined();
+  });
+
+  it("a cancel seen by the tick writing pairing/<rid>: no pairing.create, the journal stays dropped", async () => {
+    const c = fakeC();
+    c.s.requests.r1 = request(1);
+    let cc: ControlClient | undefined;
+    const p = op({
+      // D_X with a descriptor pairing/<rid> can carry.
+      open: async () =>
+        ({
+          close: () => {},
+          flow: {},
+          installation: {
+            signer: { descriptor: principalDescriptor(new Uint8Array(32), new Uint8Array(32)) },
+          },
+        }) as never,
+      newId: () => "section-1",
+      write: (i) => (cc as ControlClient).write(i),
+    });
+    const errors: unknown[] = [];
+    let out: unknown;
+    cc = client(
+      c.port,
+      {
+        check: (e, b) => p.check?.(e, b),
+        plan(entry, binding, rid) {
+          const ids = p.plan?.(entry, binding, rid) ?? [];
+          // requestPairing done: the operation is journaled, pairing/<rid> comes next.
+          const v = JSON.parse(
+            (
+              db.prepare("SELECT value FROM meta WHERE key = ?").get(`section.${rid}`) as {
+                value: string;
+              }
+            ).value,
+          );
+          db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(
+            JSON.stringify({ ...v, operation: "op-1" }),
+            `section.${rid}`,
+          );
+          return ids;
+        },
+        run: async (x) => {
+          out = await p.run({
+            ...x,
+            effect: () => {
+              const go = x.effect();
+              c.s.cancels.r1 = {};
+              return go;
+            },
+          });
+          return out as never;
+        },
+      },
+      {
+        exec: new ControlExec(db, { dropUnapprovedDevice: (row) => p.drop(row.id) }),
+        onError: (e: unknown) => errors.push(e),
+      },
+    );
+    await cc.tick();
+    await settle();
+    await cc.stop();
+    expect(out).toEqual({ wait: true });
+    expect(errors).toEqual([]);
+    expect(c.s.intents).not.toContain("pairing.create");
+    expect(c.s.events.r1).toMatchObject({ state: "cancelled" });
+    expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r1'").get()).toBeUndefined();
+    expect(sectionsTaken(db).size).toBe(0);
+    expect(existsSync(join(dir, "installations", "section-1"))).toBe(false);
   });
 });

@@ -155,12 +155,15 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
         META + rid,
         JSON.stringify({ installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`, x }),
       );
+  /** Updates the journal; false when a cancel dropped it meanwhile (it is never restored). */
   const save = (rid: string, p: SectionPairing) =>
-    o.db
-      .prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      )
-      .run(META + rid, JSON.stringify(p));
+    o.db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(p), META + rid)
+      .changes > 0;
+  /** A cancel dropped the journal while this run was in flight: what it made since goes too. */
+  const cancelled = (p: SectionPairing): OpOutcome => {
+    rmSync(join(o.installations, p.installation), { recursive: true, force: true });
+    return { wait: true };
+  };
   const drop = (rid: string) => {
     const p = load(rid);
     o.db.prepare("DELETE FROM meta WHERE key = ?").run(META + rid);
@@ -238,7 +241,7 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       if (r.kind === "unavailable") return unreachable();
       if (r.kind !== "requested") return failed(rid, "not_permitted");
       p = { ...p, operation: r.operation };
-      save(rid, p);
+      if (!save(rid, p)) return cancelled(p);
     }
     // A restart between a phase's commit and the row's step: the step is taken and published
     // before the next phase (A§3.3: request-ready, then ready).
@@ -257,6 +260,7 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
           },
         },
       ]);
+      if (load(rid) === undefined) return cancelled(p);
       return { step: "request-ready" };
     }
     const operation = p.operation as string;
@@ -273,7 +277,8 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       return r.kind === "approved" && o.budget.quietUntil > now()
         ? { repeat: "server_429" }
         : { wait: true };
-    o.db.transaction(() => {
+    const recorded = o.db.transaction(() => {
+      if (!save(rid, { ...p, ready: true })) return false;
       o.db
         .prepare(
           `INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -287,8 +292,9 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
           BASE_LABEL,
           new Date(now()).toISOString(),
         );
-      save(rid, { ...p, ready: true });
+      return true;
     })();
+    if (!recorded) return cancelled(p);
     return { step: "ready" };
   }
 

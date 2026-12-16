@@ -400,7 +400,11 @@ export class ControlClient {
     this.#noteSuperseded(s, at);
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
-    const own = [...extra, ...this.#events(s, at), ...this.#ask(s, at)];
+    // A pair-section cancelled by this tick (before its consume) writes no `pairing/<rid>`.
+    const queued = extra.filter(
+      (i) => i.intent !== "pairing.create" || this.#exec.get(i.rid)?.state !== "cancelled",
+    );
+    const own = [...queued, ...this.#events(s, at), ...this.#ask(s, at)];
     let cleanup: ServiceControlIntent[][] = [];
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
       this.#cleanedAt = now;
