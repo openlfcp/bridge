@@ -466,12 +466,12 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     const connected: string[] = [];
     const ids = [`base-${tag}-old`, `base-${tag}-new`];
     const clock = { skew: 0 };
-    const bridge = new BaseConnect({
+    const options = {
       db,
       installations,
-      emit: (e) => events.push(e),
+      emit: (e: Event) => events.push(e),
       log: () => {},
-      connected: (id) => void connected.push(id),
+      connected: (id: string) => void connected.push(id),
       newId: () => ids.shift() as string,
       now: () => Date.now() + clock.skew,
       service: () => ({
@@ -486,7 +486,12 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
         cert: { state: "uncertified", manifestSeq: 0, certTestMode: false },
         capacity: { sections: 0, max: 8, devicesFree: 8 },
       }),
-    });
+    };
+    let bridge = new BaseConnect(options);
+    // A process restart: a new BaseConnect over the same database and installations.
+    const restart = () => {
+      bridge = new BaseConnect(options);
+    };
     const older = await plugin(`root-${tag}`, url, "att-old");
     const newer = await plugin(`root-${tag}`, url, "att-new", older.root);
     expect(await bridge.open(older.connect("att-old"))).toBe("requested");
@@ -510,7 +515,21 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       }
       expect(until()).toBe(true);
     };
-    return { db, installations, events, connected, bridge, older, newer, meta, tick, clock };
+    return {
+      db,
+      installations,
+      events,
+      connected,
+      get bridge() {
+        return bridge;
+      },
+      restart,
+      older,
+      newer,
+      meta,
+      tick,
+      clock,
+    };
   }
   const ids0 = (tag: string, w: "old" | "new") => `base-${tag}-${w}`;
 
@@ -712,6 +731,55 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     // Its Principal is revoked in the plugin's I and C.
     const preview = await previewRevocation({ ...older.root.flow, device: oldPrincipal });
     expect(preview.resources.map((x) => x.status)).not.toContain("ok");
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("a restart between the uninstall write and the revocation resumes and finishes the removal", async () => {
+    const t = await superseded("crash");
+    const { older, newer, db, events, installations } = t;
+    const approve = async (p: typeof older, review: PairingReview, origin: string) => {
+      const approved = await approvePairing({
+        ...p.root.flow,
+        review,
+        preset: "service",
+        scope: [p.C],
+        control: p.rootC.serviceControl,
+        approvalRecord: { role: "base", origin },
+      });
+      if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+        throw new Error(approved.kind);
+      if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    };
+    await approve(newer, await newer.review(codeOf(events)), "att-new");
+    await t.tick(() => t.connected.length > 0);
+    const old = await openNodeInstallation(join(installations, ids0("crash", "old")));
+    const oldPrincipal = old.installation.signer.descriptor.principalId;
+    old.close();
+    await approve(older, await older.review(codeOf(events.slice(0, 2))), "att-old");
+    await t.tick(() => older.rootC.state()?.lifecycle !== undefined);
+    expect(JSON.parse(t.meta("connect.superseded") ?? "[]")).toEqual([
+      expect.objectContaining({ installation: ids0("crash", "old"), uninstalled: true }),
+    ]);
+    // The process stops here: uninstall is written, nothing is revoked yet.
+    t.restart();
+    await t.tick(() => true);
+    expect(existsSync(join(installations, ids0("crash", "old")))).toBe(true);
+    const added = await addToRoster({
+      ...older.root.flow,
+      resource: older.C,
+      url: (server as LiveServer).url,
+    });
+    expect(["added", "present"]).toContain(added.kind);
+    expect(
+      (await revokeDevice({ ...older.root.flow, device: oldPrincipal, reason: 0n })).kind,
+    ).toBe("revoked");
+    t.restart();
+    await t.tick(() => !existsSync(join(installations, ids0("crash", "old"))));
+    expect(t.meta("connect.superseded")).toBeUndefined();
+    expect(t.meta("connect.base")).toBe(ids0("crash", "new"));
     await older.close();
     await newer.close();
     older.root.close();
