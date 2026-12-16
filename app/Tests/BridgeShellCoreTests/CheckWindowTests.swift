@@ -26,15 +26,19 @@ final class CheckWindowTests: XCTestCase {
   /// Every error state the host reports, injected one at a time.
   func testEveryErrorState() {
     let cases: [(String, String, String, ShellButton.Action?)] = [
-      ("tcc", "denied", "LFCP Bridge needs access to Reminders.", .openSystemSettings),
-      ("signature", "nested-cdhash", "The app's signature doesn't match. Download LFCP Bridge again.", nil),
+      ("tcc", "tcc_denied", "LFCP Bridge needs access to Reminders.", .openSystemSettings),
+      ("tcc", "tcc_write_only", "LFCP Bridge needs access to Reminders.", .openSystemSettings),
+      ("tcc", "helper_missing", "Part of LFCP Bridge is missing. Download LFCP Bridge again.", nil),
+      ("tcc", "helper_crashed", "Reminders isn't responding.", nil),
+      ("signature", "no-identity", "The app's signature couldn't be read. Nothing is changed in Reminders until then. Download LFCP Bridge again.", nil),
+      ("signature", "nested-cdhash", "Code inside the app doesn't match the copy we checked. Nothing is changed in Reminders until then. Download LFCP Bridge again.", nil),
       ("server", "unreachable", "Can't reach the sync server. Changes are kept and will sync later.", nil),
       ("server", "server_429", "Can't reach the sync server. Changes are kept and will sync later.", nil),
       ("clock", "clock_behind", "This Mac's clock is behind. Set the date and time automatically in System Settings.", nil),
       ("manifest", "uncertified", "macOS 15.7 — not checked by us yet. Nothing is changed in Reminders until then.", nil),
       ("manifest", "withdrawn", "macOS 15.7 — no longer passes our checks. Nothing is changed in Reminders until then.", nil),
       ("manifest", "no-certification-manifest", "macOS 15.7 — our list of checked versions hasn't loaded yet. Nothing is changed in Reminders until then.", nil),
-      ("manifest", "mismatch", "This macOS version isn't in our checks. Updating macOS may help.", nil),
+      ("manifest", "no-artifact-manifest", "The app's signed artifact manifest is missing. Nothing is changed in Reminders until then. Download LFCP Bridge again.", nil),
       ("autostart", "requiresApproval", "Allow LFCP Bridge to start at login.", .openLoginItems),
       ("autostart", "notRegistered", "LFCP Bridge doesn't start at login.", nil),
       ("control", "commit_failed", "Couldn't save changes for Obsidian. We'll try again.", nil),
@@ -49,6 +53,16 @@ final class CheckWindowTests: XCTestCase {
       XCTAssertEqual(line.button?.action, action, code)
       XCTAssertEqual(lines.filter { $0.mark == .ok }.count, 6, code)
     }
+  }
+
+  func testTheSignatureRowNamesTheArtifactSlice() {
+    let ok = shown(["signature": CheckRow(state: .ok, artifactSliceId: "c0ffee")]).lines[1]
+    XCTAssertEqual(ok.text, "App signature verified (artifact slice c0ffee)")
+    let bad = shown(["signature": CheckRow(state: .error, code: "shell-cdhash", artifactSliceId: "c0ffee")]).lines[1]
+    XCTAssertEqual(bad.text, "This copy of the app isn't the one we checked. Nothing is changed in Reminders until then."
+      + " Download LFCP Bridge again. (artifact slice c0ffee)")
+    let none = shown(["signature": CheckRow(state: .unknown, code: "no-artifact-manifest")]).lines[1]
+    XCTAssertEqual(none.text, "App signature — can't check without the app's signed artifact manifest")
   }
 
   func testUnknownRowsAndTheBanner() {

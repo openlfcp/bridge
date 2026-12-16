@@ -80,27 +80,48 @@ public final class CheckWindow {
         "signature": "App signature verified", "server": "Sync server reachable",
         "clock": "Clock is correct", "manifest": "\(os) — checked by us",
       ]
-      return CheckLine(mark: .ok, text: ok[name] ?? label, button: nil)
+      return CheckLine(mark: .ok, text: (ok[name] ?? label) + slice(name, r), button: nil)
     case .unknown:
       if name == "manifest", r.code == "signature" {
         return CheckLine(mark: .unknown, text: "\(os) — can't check until the app signature is verified", button: nil)
       }
-      let why = ["write_pending": "sending changes…", "no_write": "nothing sent yet"][r.code ?? ""]
-      return CheckLine(mark: .unknown, text: "\(label) — \(why ?? "not checked yet")", button: nil)
+      let why = [
+        "write_pending": "sending changes…", "no_write": "nothing sent yet",
+        "no-artifact-manifest": "can't check without the app's signed artifact manifest",
+      ][r.code ?? ""]
+      return CheckLine(mark: .unknown, text: "\(label) — \(why ?? "not checked yet")" + slice(name, r), button: nil)
     case .error:
       let (text, button) = errorText(name, r.code, os: os)
-      return CheckLine(mark: .error, text: text ?? "\(label) — couldn't check", button: button)
+      return CheckLine(mark: .error, text: (text ?? "\(label) — couldn't check") + slice(name, r), button: button)
     }
+  }
+
+  /// The signature row names the artifact slice the host checked (A§9.1), for support.
+  private func slice(_ name: String, _ r: CheckRow) -> String {
+    guard name == "signature", let id = r.artifactSliceId else { return "" }
+    return " (artifact slice \(id))"
   }
 
   private func errorText(_ name: String, _ code: String?, os: String) -> (String?, ShellButton?) {
     if code == "probe_failed" { return (nil, nil) }
     switch name {
     case "tcc":
-      return ("LFCP Bridge needs access to Reminders.",
-              ShellButton("Open System Settings", .openSystemSettings))
+      // The transport's reason: tcc_* is the person's answer; the rest is the helper (A§7.2).
+      if code?.hasPrefix("tcc_") == true {
+        return ("LFCP Bridge needs access to Reminders.",
+                ShellButton("Open System Settings", .openSystemSettings))
+      }
+      return code == "helper_missing"
+        ? ("Part of LFCP Bridge is missing. Download LFCP Bridge again.", nil)
+        : ("Reminders isn't responding.", nil)
     case "signature":
-      return ("The app's signature doesn't match. Download LFCP Bridge again.", nil)
+      let why = [
+        "no-identity": "The app's signature couldn't be read.",
+        "code-invalid": "The app's signature isn't valid.",
+        "shell-cdhash": "This copy of the app isn't the one we checked.",
+        "nested-cdhash": "Code inside the app doesn't match the copy we checked.",
+      ][code ?? ""] ?? "The app's signature doesn't match."
+      return (why + " Nothing is changed in Reminders until then. Download LFCP Bridge again.", nil)
     case "server":
       return ("Can't reach the sync server. Changes are kept and will sync later.", nil)
     case "clock":
@@ -112,6 +133,9 @@ public final class CheckWindow {
       case "no-certification-manifest":
         return ("\(os) — our list of checked versions hasn't loaded yet. Nothing is changed in"
           + " Reminders until then.", nil)
+      case "no-artifact-manifest":
+        return ("The app's signed artifact manifest is missing. Nothing is changed in Reminders until"
+          + " then. Download LFCP Bridge again.", nil)
       case "withdrawn":
         return ("\(os) — no longer passes our checks. Nothing is changed in Reminders until then.", nil)
       default:
