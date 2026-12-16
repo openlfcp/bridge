@@ -81,6 +81,12 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
     `A planned write was dropped: the task's link changed meanwhile (${String(p.reason ?? "")}); it is planned again`,
   "link.user_replaced": () =>
     "You put your own link on the reminder: the bridge keeps it and never puts its own back",
+  "helper.try_again": (p) =>
+    `Try again: ${p.reason === "helper_stall" ? "reading this list again" : "starting the Reminders helper again"}`,
+  "attention.raised": (p) =>
+    `Needs attention (${String(p.code ?? "")}): Try again failed ${String(p.failures ?? 3)} times within 24 hours. Export diagnostics and contact support`,
+  "attention.list_missing": () =>
+    "Needs attention (list_missing): this binding's list is gone from Reminders. Remove it from Reminders in Obsidian, then turn the section on again",
   "helper.unmatched": () =>
     "The Reminders helper said something that answers no request (logged for diagnosis)",
   "fault.armed": (p) =>
@@ -89,6 +95,8 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
     `Fault injection: the answer of ${String(p.op ?? "")} (opKey ${String(p.opKey ?? "")}) was dropped after the helper ${p.answered ? "saved it" : "refused it"}, and the helper was killed`,
   "helper.stall_hold": (p) =>
     `The Reminders helper stalled ${String(p.stalls ?? 2)} times on this list (${String(p.op ?? "")}): this binding is paused, the others go on. Look at the list (a repeating reminder?), then \`lfcp-bridge resume --accept helper_stall --binding <id>\``,
+  "pass.failed": (p) =>
+    `A synchronization pass failed (${String(p.code ?? "")}); the next one tries again`,
   "helper.reconnect_failed": (p) =>
     `The Reminders helper came back but could not be reconnected (${String(p.code ?? p.error ?? "")})`,
   "cert.state": (p) =>
@@ -115,7 +123,10 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
   "guard.limit": (p) =>
     `Stopped: more changes than a person makes (${String(p.holds ?? "")}). Usually the filter got narrower or the list became unavailable — not that you deleted these tasks`,
   "safe_mode.on": () => "Safe Mode: the bridge crashed twice at start",
-  "safe_mode.off": () => "Safe Mode turned off",
+  "safe_mode.off": (p) =>
+    p.by === "auto"
+      ? "Safe Mode turned off automatically an hour after it came on (once: if the bridge crashes again, it waits for support)"
+      : "Safe Mode turned off",
   "safe_mode.reset_refused": (p) =>
     `safe-mode reset refused: ${Array.isArray(p.causes) ? p.causes.join(", ") : "a cause"}`,
   "support.command": (p) => `support: lfcp-bridge ${String(p.command)} → exit ${String(p.exit)}`,

@@ -32,7 +32,7 @@ import type { AppleItem, ListRef, RemindersTransport } from "@openlfcp/bridge-re
 import { type Plan, type Transition, taskLink } from "@openlfcp/bridge-reminders/adapter";
 import { Authorizations } from "../db/authorizations.js";
 import type { BridgeDatabase } from "../db/database.js";
-import { type HoldReason, Holds } from "../db/holds.js";
+import { anomalyOf, type HoldReason, Holds } from "../db/holds.js";
 import { Journal } from "../db/journal.js";
 import type { Executor } from "../executor/executor.js";
 import type { Intent } from "../executor/intents.js";
@@ -101,8 +101,12 @@ export class LinkApplier {
     o: {
       readonly executor?: Executor;
       readonly guards?: readonly string[];
+      /** The sides of guard_count_drop and their counts (Pass.plan's countDrop). */
+      readonly countDrop?: Readonly<Record<string, number>>;
       /** The run of this pass's plan: an accepted count drop makes it the new baseline (#32). */
       readonly runId?: string;
+      /** Whether the pass read the list's snapshot complete and LFCP live (true when absent). */
+      readonly complete?: boolean;
     } = {},
   ): Promise<LinkApplyResult> {
     const db = this.#o.db;
@@ -119,11 +123,19 @@ export class LinkApplier {
     // A hold already set and not accepted (`resume --accept`) stops the whole pass, even when this
     // plan alone would pass (review PR 12 #19): the anomaly is the person's to accept, not the
     // next pass's to outgrow. import_ambiguous only stops imports — matching left them out already.
-    const standing = holds
-      .of(bindingId)
-      .map((h) => h.reason)
-      .filter((r) => r !== "import_ambiguous");
-    if (standing.length > 0) return { kind: "held", holds: standing };
+    // Only guards' holds with a `set` snapshot can see their anomaly gone (A§7.2 "Resolved by
+    // itself", below); any other stops the pass here, before the global finds.
+    const standing = holds.of(bindingId).filter((h) => h.reason !== "import_ambiguous");
+    // A held count drop this pass measures again is confirmed once more only on full reads (below,
+    // after the global finds); its question waits for the rechecks of A§7.2 (Questions.of).
+    const recheckDrop =
+      standing.some((h) => h.reason === "guard_count_drop") &&
+      o.guards?.includes("guard_count_drop") === true &&
+      plan.waiting.length === 0;
+    const opaque = standing.some(
+      (h) => !h.reason.startsWith("guard_") || anomalyOf(h.detail)?.kind !== "set",
+    );
+    if (opaque && !recheckDrop) return { kind: "held", holds: standing.map((h) => h.reason) };
 
     // 1. Global finds, nothing changed yet.
     const located = new Map<string, Located>();
@@ -170,6 +182,61 @@ export class LinkApplier {
       apple: [...appleGone].filter((id) => linkedNow.has(id)),
       lfcp: [...lfcpGone].filter((id) => linkedNow.has(id)),
     };
+    const extra: HoldReason[] = o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [];
+    // Only a complete read can show an anomaly gone (A§7.2): a reminder or a Task this pass could
+    // not see (an incomplete list or find, LFCP not live or not rebuilt, unreadable) is left out of
+    // the plan's sets, not gone — a hold and its question stay, an answer stays pending.
+    const complete =
+      o.complete !== false &&
+      plan.waiting.length === 0 &&
+      ![...located.values()].some((l) => l.kind === "unknown");
+    // The confirmation of a held count drop: the list complete, LFCP live and rebuilt, every
+    // global find complete (A§7.2).
+    const planned = {
+      intents: plan.intents,
+      unlinks,
+      uncounted,
+      complete,
+      ...(o.countDrop === undefined ? {} : { countDrop: o.countDrop }),
+    };
+    // Each confirming read also re-measures what the drop holds: the question and its acceptance
+    // list the links still uncounted, not the ones back since the first read.
+    const confirmed = () =>
+      new Limits(db, undefined, this.#now).anomaly(bindingId, "guard_count_drop", planned);
+    // The sides a recheck stores: each side still down against its pre-drop count — the held
+    // `<side>Before` while that side's anomaly is held (a new threshold crossing measures from
+    // the last pass's count, not the one before the drop), this pass's otherwise — with this
+    // read's count; a side back to its count is dropped.
+    const heldDrop = (standing.find((h) => h.reason === "guard_count_drop")?.detail ??
+      {}) as Record<string, unknown>;
+    const dropSides = (): Record<string, number> => {
+      const measured = { apple: plan.counts.linkedApple, lfcp: plan.counts.linkedLfcp };
+      const sides: Record<string, number> = {};
+      for (const s of ["apple", "lfcp"] as const) {
+        const held = heldDrop[`${s}Before`];
+        const before = typeof held === "number" ? held : o.countDrop?.[`${s}Before`];
+        if (typeof before === "number" && measured[s] < before)
+          Object.assign(sides, { [s]: measured[s], [`${s}Before`]: before });
+      }
+      return sides;
+    };
+    if (recheckDrop && complete)
+      holds.recheck(bindingId, "guard_count_drop", dropSides(), confirmed());
+    if (opaque) return { kind: "held", holds: standing.map((h) => h.reason) };
+    if (standing.length > 0) {
+      // A standing guard's anomaly gone from this plan is lifted; one still there stops the pass.
+      const gone = new Limits(db, undefined, this.#now).vanished(bindingId, planned, extra);
+      const left = standing.map((h) => h.reason).filter((r) => !gone.includes(r));
+      // A count drop held again below the threshold (an answer's anomaly changed, A§7.1) or only
+      // partly back is still there on this complete read: it is rechecked too, so its question
+      // can be asked (the recheck above counts the passes the guard still fires).
+      // Its counts are this read's too, beside its snapshot: the held sides still down re-measured
+      // (`<side>`), `<side>Before` kept; a side back to its count is dropped — the question is
+      // about the side still affected.
+      if (complete && extra.length === 0 && left.includes("guard_count_drop"))
+        holds.recheck(bindingId, "guard_count_drop", dropSides(), confirmed());
+      if (left.length > 0) return { kind: "held", holds: left };
+    }
     // From the admission to the prepared intents, one transaction (all of it is synchronous): an
     // acceptance this pass consumes (A§7.1) is consumed with its work, or stays pending.
     // "Create new reminders from these tasks" (A§7.2): its Tasks whose authorization still waits.
@@ -177,11 +244,7 @@ export class LinkApplier {
     const recreating = answers.recreating(bindingId);
     return db
       .transaction((): LinkApplyResult => {
-        const admitted = new Limits(db, undefined, this.#now).admit(
-          bindingId,
-          { intents: plan.intents, unlinks, uncounted },
-          o.guards?.includes("guard_count_drop") ? ["guard_count_drop"] : [],
-        );
+        const admitted = new Limits(db, undefined, this.#now).admit(bindingId, planned, extra);
         const stopped: HoldReason[] = admitted.ok ? [] : [...admitted.holds];
         // An accepted anomaly: this pass's unlinks are journaled as accepted, its imports become
         // the new baseline — the next pass is not stopped by the very work a person accepted.

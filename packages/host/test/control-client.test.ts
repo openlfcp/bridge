@@ -17,6 +17,7 @@ import {
   ControlClient,
   type ControlPort,
   HEARTBEAT_MS,
+  Holds,
   type OpHandler,
   openBridgeDatabase,
 } from "../src/index.js";
@@ -300,6 +301,45 @@ describe("ControlClient", () => {
     await after.stop();
   });
 
+  it("a brief reconnecting seen while an earlier write holds the queue is still published", async () => {
+    const c = fakeC();
+    let state = "running";
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      service: () => ({ instance: "x", kind: "reminders" }),
+      status: () => ({ state }),
+      now: () => now,
+    });
+    await cc.tick();
+    // A write to C in flight; the helper restarts and is back before it ends.
+    const commit = c.port.commit;
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    c.port.commit = async (intents, id) => {
+      await held;
+      c.port.commit = commit;
+      return commit(intents, id);
+    };
+    db.prepare("UPDATE bindings SET target_title = 'One' WHERE id = 'b1'").run();
+    const first = cc.tick();
+    state = "reconnecting";
+    const restart = cc.tick();
+    state = "running";
+    release();
+    await first;
+    await restart;
+    await cc.tick();
+    const states = c.commits
+      .flat()
+      .flatMap((i) => (i.intent === "status.put" && "state" in i.fields ? [i.fields.state] : []));
+    expect(states).toEqual(["running", "reconnecting", "running"]);
+    expect(c.s.status).toMatchObject({ state: "running" });
+  });
+
   it("one tick writes one unit: status, heartbeat, a binding's transition and events together", async () => {
     const c = fakeC();
     let state = "running";
@@ -542,6 +582,33 @@ describe("ControlClient", () => {
     expect(Object.keys(c.s.bindings)).toEqual([REF1]);
     expect(seen).toEqual(["b1"]);
     expect(c.s.events.r).toMatchObject({ state: "applied" });
+  });
+
+  it("needs-attention (A§7.2–7.3, E-043): its code and state published, both gone once it is resolved", async () => {
+    const c = fakeC();
+    const cc = client(c.port);
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
+    const puts = () => c.commits.flat().filter((i) => i.intent === "binding.put");
+    const before = puts().length;
+    new Holds(db).set("b1", "foreign_bridge");
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({
+      state: "needs-attention",
+      needsAttention: { code: "foreign_bridge" },
+    });
+    new Holds(db).lift("b1", "foreign_bridge");
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts().at(-1)).toMatchObject({ fields: { state: "active", needsAttention: null } });
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
+    // No null written for a field `C` does not hold.
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts()).toHaveLength(before + 2);
   });
 
   it("keeps the unknown fields of a binding's nested maps; no write when nothing known changed", async () => {

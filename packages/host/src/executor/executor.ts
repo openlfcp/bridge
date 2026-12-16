@@ -160,6 +160,9 @@ export type Outcome =
   | { readonly kind: "not_due" }
   | { readonly kind: "skipped"; readonly state: string };
 
+/** An import: a new reminder → a new Task (R2-9). */
+const isImport = (i: Intent) => i.direction === "to_lfcp" && i.kind === "create_task";
+
 /** The backoff of a retry: 1 s, doubling, at most 15 min. */
 const retryDelay = (attempts: number) =>
   Math.min(15 * 60_000, 1000 * 2 ** Math.max(0, attempts - 1));
@@ -452,7 +455,11 @@ export class Executor {
       installationActive: b.installation_status === "active",
       bindingState: b.state,
       verificationBinding: b.verification === 1,
-      holds: new Holds(this.#o.db).of(b.id).map((h) => h.reason),
+      // A§7.3: import_ambiguous stops new imports only; every other hold stops the binding.
+      holds: new Holds(this.#o.db)
+        .of(b.id)
+        .map((h) => h.reason)
+        .filter((r) => r !== "import_ambiguous" || isImport(i)),
       transportOk,
       listPresent,
       ownershipChecked: g.ownershipChecked(b.id),
