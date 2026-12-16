@@ -68,11 +68,30 @@ interface SectionPairing {
   readonly ready?: true;
 }
 
-function pairings(db: BridgeDatabase): SectionPairing[] {
-  const rows = db.prepare("SELECT value FROM meta WHERE key LIKE 'section.%'").all() as {
+function pairings(db: BridgeDatabase): (SectionPairing & { readonly rid: string })[] {
+  const rows = db.prepare("SELECT key, value FROM meta WHERE key LIKE 'section.%'").all() as {
+    key: string;
     value: string;
   }[];
-  return rows.map((r) => JSON.parse(r.value) as SectionPairing);
+  return rows.map((r) => ({
+    ...(JSON.parse(r.value) as SectionPairing),
+    rid: r.key.slice(META.length),
+  }));
+}
+
+/** Whether a section pairing's installation is under way or still active (not revoked). */
+function holds(db: BridgeDatabase, p: SectionPairing): boolean {
+  const s = (
+    db.prepare("SELECT status FROM installations WHERE id = ?").get(p.installation) as
+      | { status: string }
+      | undefined
+  )?.status;
+  return s === undefined || s === "active" || s === "frozen";
+}
+
+/** E11: X has its Principal already (a pairing other than `rid` under way or active). */
+function paired(db: BridgeDatabase, x: string, rid?: string): boolean {
+  return pairings(db).some((p) => p.x === x && p.rid !== rid && holds(db, p));
 }
 
 /**
@@ -87,11 +106,7 @@ export function sectionsTaken(db: BridgeDatabase): ReadonlySet<string> {
       }[]
     ).map((b) => b.r.toLowerCase()),
   );
-  const status = db.prepare("SELECT status FROM installations WHERE id = ?");
-  for (const p of pairings(db)) {
-    const s = (status.get(p.installation) as { status: string } | undefined)?.status;
-    if (s === undefined || s === "active" || s === "frozen") taken.add(p.x);
-  }
+  for (const p of pairings(db)) if (holds(db, p)) taken.add(p.x);
   return taken;
 }
 
@@ -106,6 +121,8 @@ export interface PairSectionOptions {
   readonly write: (intents: readonly ServiceControlIntent[]) => Promise<void>;
   /** Whether C holds `pairing/<rid>` already. */
   readonly written: (rid: string) => boolean;
+  /** The state of `events/<rid>` in C (a step is published before the next phase runs). */
+  readonly published: (rid: string) => string | undefined;
   readonly open?: (dir: string, network: IdentityNetwork) => Promise<NodeInstallation>;
   readonly now?: () => number;
   readonly newId?: () => string;
@@ -186,11 +203,12 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
   }
 
   async function step(
-    rid: string,
+    row: { readonly id: string; readonly state: string },
     p: SectionPairing,
     node: NodeInstallation,
     link: string,
   ): Promise<OpOutcome> {
+    const rid = row.id;
     if (p.operation === undefined) {
       let room: boolean | undefined;
       try {
@@ -214,6 +232,10 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       p = { ...p, operation: r.operation };
       save(rid, p);
     }
+    // A restart between a phase's commit and the row's step: the step is taken and published
+    // before the next phase (A§3.3: request-ready, then ready).
+    if (o.written(rid) && row.state !== "request-ready") return { step: "request-ready" };
+    if (o.written(rid) && o.published(rid) !== "request-ready") return { wait: true };
     if (!o.written(rid)) {
       const D = node.installation.signer.descriptor;
       await o.write([
@@ -238,7 +260,11 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       r.certificate === null ||
       !r.candidates.some((c) => toHex(c.resource) === p.x && c.status === "ready")
     )
-      return { wait: true };
+      // After the consume the SDK takes a 429 on D_X's own connection for an approval without a
+      // certificate or a candidate not reached: the budget saw it, ControlClient backs off.
+      return r.kind === "approved" && o.budget.quietUntil > now()
+        ? { repeat: "server_429" }
+        : { wait: true };
     o.db.transaction(() => {
       o.db
         .prepare(
@@ -271,26 +297,30 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
         return { state: "rejected", code: "not_permitted" };
       }
       const taken = sectionsTaken(o.db);
-      return taken.size >= MAX_SECTIONS && !taken.has(x)
-        ? { state: "rejected", code: "capacity" }
-        : undefined;
+      if (taken.size >= MAX_SECTIONS && !taken.has(x))
+        return { state: "rejected", code: "capacity" };
+      // E11: one Principal per section; a second D_X for X is never made.
+      return paired(o.db, x) ? { state: "rejected", code: "not_permitted" } : undefined;
     },
     async run({ row, entry, effect }) {
       if (!effect()) return { wait: true };
       let p = load(row.id);
-      if (p?.ready) return { state: "applied" };
+      if (p?.ready) {
+        // A restart after the installation was recorded: ready is taken and published first.
+        if (row.state !== "ready") return { step: "ready" };
+        return o.published(row.id) === "ready" ? { state: "applied" } : { wait: true };
+      }
       if (p === undefined) {
-        p = {
-          installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`,
-          x: toHex(fromBase64url(requestOf(entry).binding as string)),
-        };
+        const x = toHex(fromBase64url(requestOf(entry).binding as string));
+        if (paired(o.db, x, row.id)) return { state: "failed", code: "not_permitted" };
+        p = { installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`, x };
         save(row.id, p);
       }
       const dir = join(o.installations, p.installation);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const node = await open(dir, network);
       try {
-        return await step(row.id, p, node, requestOf(entry).link as string);
+        return await step(row, p, node, requestOf(entry).link as string);
       } catch (e) {
         if (e instanceof IdentityUnavailable) return unreachable();
         throw e;

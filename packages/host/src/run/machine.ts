@@ -531,6 +531,7 @@ export async function machineProcess(o: {
         budget: bridgeBudget,
         write: (intents) => client.write(intents),
         written: (rid) => control.state()?.pairing[rid] !== undefined,
+        published: (rid) => control.state()?.events[rid]?.state,
       });
       const client: ControlClient = new ControlClient({
         db,

@@ -12,7 +12,7 @@ import type {
   ServiceControlRequest,
   ServiceControlValidation,
 } from "@openlfcp/shared-objects/service-control";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type BridgeDatabase,
   ControlClient,
@@ -24,6 +24,12 @@ import {
   sectionsTaken,
 } from "../src/index.js";
 import { ConnectionBudget } from "../src/lfcp/budget.js";
+
+const sdk = vi.hoisted(() => ({ completePairing: vi.fn() }));
+vi.mock("@openlfcp/client", async (actual) => ({
+  ...(await actual<typeof import("@openlfcp/client")>()),
+  completePairing: sdk.completePairing,
+}));
 
 const T0 = Date.parse("2026-11-19T10:00:00Z");
 const root = new Uint8Array(32).fill(7) as unknown as PrincipalId;
@@ -64,7 +70,7 @@ const request = (n: number, link: unknown = LINK): ServiceControlRequest => ({
   client: { app: "obsidian", protocol: 1 },
   at: "2026-11-19T09:59:00Z",
 });
-const op = () =>
+const op = (o: Partial<Parameters<typeof pairSectionOp>[0]> = {}) =>
   pairSectionOp({
     db,
     installation: "base",
@@ -72,6 +78,22 @@ const op = () =>
     budget: new ConnectionBudget(),
     write: async () => {},
     written: () => false,
+    published: () => undefined,
+    ...o,
+  });
+/** A D_X that opens without a network (the SDK's flows are not reached, or mocked). */
+const fakeNode = async () =>
+  ({
+    close: () => {},
+    flow: {},
+    installation: { signer: { descriptor: { principalId: new Uint8Array(32) } } },
+  }) as never;
+/** Runs the op for `rid` on X = hex(n), its row in `state`. */
+const runAt = (p: ReturnType<typeof op>, rid: string, n: number, state: string) =>
+  p.run({
+    row: { id: rid, state } as never,
+    entry: request(n),
+    effect: () => true,
   });
 
 describe("pair-section admission (A§5.2)", () => {
@@ -83,8 +105,8 @@ describe("pair-section admission (A§5.2)", () => {
     pairing("r8", 8);
     expect(sectionsTaken(db).size).toBe(8);
     expect(op().check?.(request(9), undefined)).toEqual({ state: "rejected", code: "capacity" });
-    // A section already among the 8 takes no new slot.
-    expect(op().check?.(request(8), undefined)).toBeUndefined();
+    // A section already among the 8 takes no new slot (a bound one; a paired one is E11's).
+    expect(op().check?.(request(1), undefined)).toBeUndefined();
     // Remove: the binding gone, the section's installation revoked — the slot is free.
     db.prepare("UPDATE bindings SET state = 'removed' WHERE id = 'b1-active'").run();
     expect(op().check?.(request(9), undefined)).toBeUndefined();
@@ -92,6 +114,27 @@ describe("pair-section admission (A§5.2)", () => {
       "INSERT INTO installations (id, dir, principal, root, label, created_at, status) VALUES ('section-8', 'd', 'p', 'r', 'l', 'x', 'revoked')",
     ).run();
     expect(sectionsTaken(db).size).toBe(6);
+  });
+
+  it("E11: a section with its Principal (paired, or under way) gets no second one", async () => {
+    pairing("r1", 1);
+    expect(op().check?.(request(1), undefined)).toEqual({
+      state: "rejected",
+      code: "not_permitted",
+    });
+    db.prepare(
+      "INSERT INTO installations (id, dir, principal, root, label, created_at, status) VALUES ('section-1', 'd', 'p', 'r', 'l', 'x', 'frozen')",
+    ).run();
+    expect(op().check?.(request(1), undefined)).toMatchObject({ code: "not_permitted" });
+    // Admitted anyway (two rows at once): its run makes no D_X.
+    expect(await runAt(op({ open: fakeNode }), "r2", 1, "executing")).toEqual({
+      state: "failed",
+      code: "not_permitted",
+    });
+    expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r2'").get()).toBeUndefined();
+    // Removed (its installation revoked): X may be paired again.
+    db.prepare("UPDATE installations SET status = 'revoked' WHERE id = 'section-1'").run();
+    expect(op().check?.(request(1), undefined)).toBeUndefined();
   });
 
   it("a request without a pairing link or section is not permitted", () => {
@@ -125,6 +168,53 @@ describe("pair-section admission (A§5.2)", () => {
     expect(exec.cancel("r1")).toBe("cancelled");
     expect(existsSync(d)).toBe(false);
     expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r1'").get()).toBeUndefined();
+  });
+});
+
+describe("pair-section after a restart (A§3.3)", () => {
+  const journal = (rid: string, extra: object) =>
+    db
+      .prepare("INSERT INTO meta (key, value) VALUES (?, ?)")
+      .run(
+        `section.${rid}`,
+        JSON.stringify({ installation: "section-1", x: hex(1), operation: "op-1", ...extra }),
+      );
+
+  it("pairing/<rid> written, the row not moved: request-ready is taken and published first", async () => {
+    journal("r1", {});
+    const events: Record<string, string> = {};
+    const p = op({ open: fakeNode, written: () => true, published: (rid) => events[rid] });
+    expect(await runAt(p, "r1", 1, "executing")).toEqual({ step: "request-ready" });
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ wait: true });
+    expect(sdk.completePairing).not.toHaveBeenCalled();
+  });
+
+  it("the installation recorded, the row not moved: ready is taken and published before applied", async () => {
+    journal("r1", { ready: true });
+    const events: Record<string, string> = { r1: "request-ready" };
+    const p = op({ published: (rid) => events[rid] });
+    expect(await runAt(p, "r1", 1, "executing")).toEqual({ step: "ready" });
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ step: "ready" });
+    expect(await runAt(p, "r1", 1, "ready")).toEqual({ wait: true });
+    events.r1 = "ready";
+    expect(await runAt(p, "r1", 1, "ready")).toEqual({ state: "applied" });
+  });
+
+  it("after the consume, a 429 on D_X's connection is server_429 (ControlClient's backoff)", async () => {
+    journal("r1", {});
+    sdk.completePairing.mockResolvedValue({ kind: "approved", certificate: null, candidates: [] });
+    const budget = new ConnectionBudget();
+    const p = op({
+      open: fakeNode,
+      budget,
+      written: () => true,
+      published: () => "request-ready",
+    });
+    // Not approved through yet, no 429: the row waits.
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ wait: true });
+    budget.rateLimited();
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ repeat: "server_429" });
+    sdk.completePairing.mockReset();
   });
 });
 
