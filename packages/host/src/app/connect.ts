@@ -142,6 +142,8 @@ interface Handshake {
   readonly settled?: boolean;
   /** A base was recorded meanwhile (another attempt's): this one only waits to be settled. */
   readonly lost?: boolean;
+  /** Its callback (as a rival of the base) waits until the outcome of its J can be read. */
+  readonly answer?: "current" | "other";
 }
 
 /** The attempts in flight when a base is recorded (#record). */
@@ -214,17 +216,9 @@ export class BaseConnect {
       }
       const base = this.#base();
       if (base !== undefined) {
-        // A kept attempt whose J is consumed gets ready and uninstall through its own C: no callback.
-        const kept = this.#superseded().find((x) => x.attempt === l.attempt);
-        if (kept !== undefined && (kept.consumed === true || kept.retiring !== undefined))
-          return "waiting";
-        // Its J may have been consumed since the last poll: that is read now. Approved, or not
-        // known, it is not answered by a callback (it goes on through its own C, or asks again).
-        if (kept?.operation !== undefined) {
-          const j = await this.#jOutcome(kept);
-          if (j === "approved") this.#saveSuperseded({ ...kept, consumed: true });
-          if (j !== "open") return "waiting";
-        }
+        // A kept attempt whose J is consumed (or not known) gets no callback: it goes on through
+        // its own C to ready and uninstall, or asks again.
+        if (await this.#keptNotOpen(l.attempt)) return "waiting";
         const event = this.#answerBase(l, base);
         this.#failed(event === "already-connected" ? "already_connected" : "other_account");
         return event;
@@ -238,7 +232,11 @@ export class BaseConnect {
         // A request the server may have taken without telling us is looked up in the SDK's journal.
         if (h.operation === undefined) h = (await this.#recover(h)) ?? h;
         const was = await this.#poll(h);
-        if (was === "connected" || was === "consumed") return this.#answerBase(l, h);
+        if (was === "connected" || was === "consumed") {
+          // The link of a kept attempt whose J was consumed meanwhile is not answered (A§4.4).
+          if (await this.#keptNotOpen(l.attempt)) return "waiting";
+          return this.#answerBase(l, h);
+        }
         if (was === "unsettled") {
           this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
           return "waiting";
@@ -275,6 +273,12 @@ export class BaseConnect {
       this.#link = { attempt: l.attempt, text: l.link };
       return this.#request(h);
     });
+  }
+
+  /** The link's attempt is a kept one whose J is consumed, or cannot be told yet. */
+  async #keptNotOpen(attempt: string): Promise<boolean> {
+    const kept = this.#superseded().find((x) => x.attempt === attempt);
+    return kept !== undefined && (await this.#jState(kept)) !== "open";
   }
 
   /** A link answered as for the base (or the consumed attempt) `base`: already-connected{c}. */
@@ -553,7 +557,16 @@ export class BaseConnect {
   async #pollSuperseded(): Promise<void> {
     for (const h of this.#superseded()) {
       // A base recorded in this very loop (by an earlier entry) turns the rest into rivals.
-      const now = this.#superseded().find((x) => x.installation === h.installation);
+      let now = this.#superseded().find((x) => x.installation === h.installation);
+      if (now?.answer !== undefined) {
+        const base = this.#base();
+        if (base?.c !== undefined) {
+          const { answer: kind, ...cleared } = now;
+          this.#saveSuperseded(cleared);
+          await this.#answerRival(cleared, { root: base.root, c: base.c }, kind);
+          now = this.#superseded().find((x) => x.installation === h.installation);
+        }
+      }
       if (now?.settled === true) this.#settle(now);
       else if (now !== undefined) await this.#poll(now, true);
     }
@@ -566,14 +579,27 @@ export class BaseConnect {
   async #answerRivals(won: Handshake, r: Rivals): Promise<void> {
     const base = { root: won.root, c: won.c };
     if (r.current !== undefined) {
-      if (!(await this.#consumed(r.current))) {
-        this.#answerBase(r.current, base);
-        this.#failed(r.current.root === won.root ? "already_connected" : "other_account");
-      }
+      await this.#answerRival(r.current, base, "current");
       if (r.current.operation === undefined) this.#removeInstallation(r.current);
     }
-    for (const x of r.others)
-      if (x.lost !== true && !(await this.#consumed(x))) this.#answerBase(x, base);
+    for (const x of r.others) if (x.lost !== true) await this.#answerRival(x, base, "other");
+  }
+
+  /** A rival whose J is open is answered; consumed, it goes through its own C; not known, later. */
+  async #answerRival(
+    x: Handshake,
+    base: { readonly root: string; readonly c: string },
+    kind: "current" | "other",
+  ): Promise<void> {
+    const state = await this.#jState(x);
+    if (state === "unknown") {
+      this.#saveSuperseded({ ...x, answer: kind });
+      return;
+    }
+    if (state === "consumed") return;
+    this.#answerBase(x, base);
+    if (kind === "current")
+      this.#failed(x.root === base.root ? "already_connected" : "other_account");
   }
 
   /** The current outcome of `x`'s J: approved, still open (waiting or rejected), or not known. */
@@ -595,25 +621,13 @@ export class BaseConnect {
     }
   }
 
-  /** J of `x` is consumed already (A1 done): it is answered through its own C, not by a callback. */
-  async #consumed(x: Handshake): Promise<boolean> {
-    if (x.consumed === true || x.retiring !== undefined) return true;
-    if (x.operation === undefined) return false;
-    const node = await this.#node(x);
-    try {
-      const r = await completePairing({
-        ...node.flow,
-        operation: x.operation,
-        storeResources: false,
-      });
-      if (r.kind !== "approved") return false;
-    } catch {
-      return false;
-    } finally {
-      node.close();
-    }
+  /** J of `x`: consumed (A1 done: answered through its own C, no callback), open, or not known. */
+  async #jState(x: Handshake): Promise<"consumed" | "open" | "unknown"> {
+    if (x.consumed === true || x.retiring !== undefined) return "consumed";
+    const j = await this.#jOutcome(x);
+    if (j !== "approved") return j;
     this.#saveSuperseded({ ...x, consumed: true });
-    return true;
+    return "consumed";
   }
 
   /** Settled: kept discoverable (`settled`) until the directory is gone, so a restart retries. */
