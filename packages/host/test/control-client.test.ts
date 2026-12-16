@@ -485,6 +485,45 @@ describe("ControlClient", () => {
     expect(c.s.requests).toEqual({});
   });
 
+  it("a check completed while a cleanup unit is in flight rides on the next cleanup unit", async () => {
+    const c = fakeC();
+    const ops = { check: { run: async () => ({ state: "applied" as const }) } };
+    c.s.requests.r = request("check");
+    c.s.requests.s = request("check");
+    const cc = client(c.port, ops);
+    await cc.tick();
+    await cc.tick();
+    await cc.stop();
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'control_wrote_at:i1'").run(
+      String(T0 + 8 * 24 * 3600_000 - 60_000),
+    );
+    now = T0 + 8 * 24 * 3600_000;
+    const commit = c.port.commit;
+    const n = c.commits.length;
+    let first = true;
+    const port: ControlPort = {
+      ...c.port,
+      commit: async (intents, op) => {
+        const r = await commit(intents, op);
+        if (first)
+          db.prepare("UPDATE bindings SET last_complete_check_at = ? WHERE id = 'b1'").run(
+            "2026-11-27T10:00:00Z",
+          );
+        first = false;
+        return r;
+      },
+    };
+    await client(port, ops).tick();
+    const units = c.commits.slice(n);
+    expect(units).toHaveLength(2);
+    expect(units[1]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-27T10:00:00Z" },
+    });
+    expect(c.s.bindings[REF1]).toMatchObject({ lastCompleteCheckAt: "2026-11-27T10:00:00Z" });
+  });
+
   it("write(): the given intents in the tick's unit, with the heartbeat", async () => {
     const c = fakeC();
     const cc = client(c.port);

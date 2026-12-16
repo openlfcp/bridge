@@ -359,7 +359,16 @@ export class ControlClient {
       await this.#commit(intents, at);
       this.#told(s, intents);
     }
-    for (const change of own.length > 0 ? cleanup : rest) await this.#commit(change, at);
+    // Each later unit carries the progress that became pending meanwhile (E28): it is published
+    // against `C` as the previous unit left it.
+    for (const change of own.length > 0 ? cleanup : rest) {
+      const now = this.#now();
+      const s = this.#o.port.state();
+      await this.#commit(
+        s === undefined ? change : [...change, ...this.#publish(s, now, iso(now), true)],
+        at,
+      );
+    }
   }
 
   /**
