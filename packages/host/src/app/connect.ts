@@ -358,10 +358,21 @@ export class BaseConnect {
         this.#requested(done);
         return "requested";
       }
-      case "unavailable":
+      case "unavailable": {
+        if (r.operation !== undefined) {
+          // The request was submitted and its answer lost: the journaled operation is taken up
+          // now, so a newer link finds an attempt that is submitted, not one to discard.
+          const found = await this.#recover(h);
+          if (found !== undefined) {
+            this.#link = undefined;
+            this.#requested(found);
+            return "requested";
+          }
+        }
         this.#o.log("connect: the server is not reachable; asking again");
         this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
         return "waiting";
+      }
       default:
         this.#o.log(`connect: request refused (${r.kind})`);
         this.#link = undefined;
