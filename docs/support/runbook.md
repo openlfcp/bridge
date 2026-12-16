@@ -85,15 +85,21 @@ lfcp-bridge quarantine link <reminder> <intent>
 ```
 
 **Person's choice.** `accept` searches all lists for the reminder by the task's link URL. Found: it
-is linked. None: the task is released and the next pass creates it. Several found, or Reminders
-could not be searched completely: `accept` is refused and prints the candidates; the person picks
-the reminder (ids from `links` or the refusal) and runs `quarantine link <reminder> <intent>`, after
-deleting the extra copies in Reminders if they should go.
+is linked. None: the task is released and the next pass creates it. Several found: `accept` is
+refused and prints the candidate ids; the person picks the reminder and runs
+`quarantine link <reminder> <intent>`, after deleting the extra copies in Reminders if they should
+go. If Reminders could not be searched completely, the refusal prints no candidates, only a
+placeholder `link` command: run `quarantine accept <intent>` again (after `doctor`) until the search
+completes. Do not run `quarantine link` with an id that was not verified: the id must come from a
+complete search (the several-candidates refusal) or be checked in Reminders to be the reminder that
+carries this task's link.
 
 **Done when.** The link is `linked`, or the task is released and recreated.
 
 **Refusals.** Reminders not available (run `doctor`, try again); several candidates; an incomplete
-search. None of these is retried silently.
+search. None of these is retried silently. `quarantine link` is refused when another copy of the
+task's reminder has no stable `externalId` (it cannot be ignored): the person removes that copy in
+Reminders, then repeats `link`.
 
 ## `ambiguous_match`, `shared_item`
 
@@ -105,6 +111,7 @@ other people). In both cases the links are quarantined and only those tasks stop
 
 ```sh
 lfcp-bridge quarantine list
+lfcp-bridge links --binding <b>
 lfcp-bridge quarantine link <reminder> <link>
 lfcp-bridge quarantine ignore <reminder> <link>
 ```
@@ -122,10 +129,10 @@ lfcp-bridge quarantine ignore <reminder> <link>
   `quarantine ignore <reminder> <other task>`; the next pass matches that task again without this
   reminder. Then run `quarantine link <reminder> <owning task>` to close the owner's entry.
 
-**Done when.** `quarantine list` prints `nothing in quarantine` and both links are `linked`
-(`links --binding <b>`). After the next pass `status` no longer shows `shared_item` or
-`ambiguous_match` for the binding; if the collision is still there, the entries come back in
-`quarantine list` and the two steps are repeated.
+**Done when.** `quarantine list` prints `nothing in quarantine` and the affected links are `linked` in
+`links --binding <b>`. `status` prints only a quarantine count, so check after the next pass with
+`quarantine list` and `links --binding <b>`; if the collision is still there, the entries come back
+and the steps are repeated.
 
 **Refusals.** A candidate without a stable `externalId` (for example a reminder not yet synced to
 iCloud) cannot be ignored, so a `link` that would have to ignore it is refused with "cannot be

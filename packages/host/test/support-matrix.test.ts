@@ -322,6 +322,9 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     expect(linked.code).toBe(EXIT.OK);
     await b.sync();
     expect((await lfcpBridge("quarantine", "list")).out).toBe("nothing in quarantine");
+    const after = (await lfcpBridge("links", "--binding", "b")).out;
+    expect(after).not.toContain("quarantine");
+    expect(after.match(/\blinked\b/g)?.length).toBeGreaterThanOrEqual(2);
     expect(b.link(milk.id)?.state).toBe("linked");
     expect(b.link(tea.id)?.state).toBe("linked");
     expect(attentionCodes(b.db, "b")).not.toContain("shared_item");
