@@ -40,7 +40,13 @@ import {
   type WebSocketFactory,
   type WriteAccess,
 } from "@openlfcp/client";
-import { LfcpError, type PrincipalId, type ResourceId, toHex } from "@openlfcp/core";
+import {
+  type DataUnitId,
+  LfcpError,
+  type PrincipalId,
+  type ResourceId,
+  toHex,
+} from "@openlfcp/core";
 import type { AgreementKeyPair } from "@openlfcp/crypto";
 import {
   SECTIONS_PROFILE_ID,
@@ -455,13 +461,34 @@ export class SectionHost {
       resource,
       synchronised: () => this.#live.isLive(resource),
     });
+    // The units of the last queued change, for `settled` after its batch leaves the status.
+    let queued: { readonly op: string; readonly ids: readonly DataUnitId[] } | undefined;
+    const batchOf = async (operationId: string) =>
+      (await this.#client.statusSnapshot(resource)).batches.find(
+        (b) => b.operationId === operationId,
+      );
     return {
       state: () => port.state() as ReturnType<ControlPort["state"]>,
       authorOf: (container, key) =>
         profile.replica
           .creatorsOf(container, key)
           .find((c) => c.writerClass === "root" || c.writerClass === "personal")?.signer,
-      commit: (intents, operationId) => port.commit(intents, operationId),
+      commit: async (intents, operationId) => {
+        const r = await port.commit(intents, operationId);
+        const ids = r.kind === "queued" ? (await batchOf(operationId))?.unitIds : undefined;
+        if (ids !== undefined) queued = { op: operationId, ids };
+        return r;
+      },
+      // A queued change: rejected by a NACK, or acknowledged once every unit is (as `commit`).
+      settled: async (operationId) => {
+        const batch = await batchOf(operationId);
+        if (batch?.status === "rejected") return { kind: "rejected" };
+        const ids = batch?.unitIds ?? (queued?.op === operationId ? queued.ids : undefined);
+        if (ids === undefined || ids.length === 0) return { kind: "queued" };
+        for (const u of ids)
+          if (!(await this.#client.unitAcknowledged(resource, u))) return { kind: "queued" };
+        return { kind: "acknowledged" };
+      },
       onChanged: (l) => profile.onChanged(() => l()),
       serviceControl: port,
     };

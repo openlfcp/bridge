@@ -52,6 +52,8 @@ export interface ControlPort {
   authorOf(container: "requests" | "answers", key: string): PrincipalId | undefined;
   /** One change; `rejected` when admission refuses it (nothing is sent). */
   commit(intents: readonly ServiceControlIntent[], operationId: string): Promise<{ kind: string }>;
+  /** What became of a change `commit` left `queued`: `acknowledged`, `rejected`, or still `queued`. */
+  settled?(operationId: string): Promise<{ kind: string }>;
   /** Changes of the state, to tick at once. */
   onChanged?(listener: () => void): () => void;
 }
@@ -215,6 +217,8 @@ export class ControlClient {
   #wroteAt: number | undefined;
   /** Why the last unit to `C` failed; undefined once one is written (Check, E-008). */
   #writeError: string | undefined;
+  /** The last change `C` has not acknowledged yet: Check shows no healthy write meanwhile. */
+  #unacked: string | undefined;
   #queue: Promise<void> = Promise.resolve();
   #recovered = false;
   #cleanedAt = Number.NEGATIVE_INFINITY;
@@ -347,6 +351,7 @@ export class ControlClient {
     const s = this.#o.port.state();
     if (s === undefined) return;
     this.#sync(s);
+    await this.#settle();
     const now = this.#now();
     const at = iso(now);
     const cancels = new Set(Object.keys(s.cancels));
@@ -554,10 +559,14 @@ export class ControlClient {
    * Writing to `C` now (Check, E-008): the error of a later failed unit, or `unavailable` while
    * `C` is unreadable (the tick writes nothing then); `at`, the last unit written, is history.
    */
-  writeState(): { readonly at?: number; readonly error?: string } {
+  writeState(): { readonly at?: number; readonly error?: string; readonly pending?: true } {
     const at = this.#lastWrite();
     const error = this.#o.port.state() === undefined ? "unavailable" : this.#writeError;
-    return { ...(at === undefined ? {} : { at }), ...(error === undefined ? {} : { error }) };
+    return {
+      ...(at === undefined ? {} : { at }),
+      ...(error === undefined ? {} : { error }),
+      ...(this.#unacked === undefined ? {} : { pending: true }),
+    };
   }
 
   #run(row: ExecRow, s: ServiceControlValidation | undefined): void {
@@ -877,9 +886,10 @@ export class ControlClient {
   }
 
   async #commit(intents: readonly ServiceControlIntent[]): Promise<void> {
+    const op = `brg-c:${randomUUID()}`;
     let r: { kind: string };
     try {
-      r = await this.#o.port.commit(intents, `brg-c:${randomUUID()}`);
+      r = await this.#o.port.commit(intents, op);
     } catch (e) {
       this.#writeError = "commit_failed";
       throw e;
@@ -889,12 +899,29 @@ export class ControlClient {
       throw new Error(`C refused the change: ${JSON.stringify(r)}`);
     }
     this.#writeError = undefined;
+    // Queued only here: healthy once `C` acknowledges it (#settle).
+    this.#unacked = r.kind === "queued" ? op : undefined;
     this.#wroteAt = this.#now();
     this.#o.db
       .prepare(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       )
       .run(this.#wroteKey(), String(this.#wroteAt));
+  }
+
+  /** Check's view of the last queued change: acknowledged clears it, a rejection is the error. */
+  async #settle(): Promise<void> {
+    const op = this.#unacked;
+    if (op === undefined || this.#o.port.settled === undefined) return;
+    let r: { kind: string };
+    try {
+      r = await this.#o.port.settled(op);
+    } catch {
+      return;
+    }
+    if (this.#unacked !== op || r.kind === "queued") return;
+    this.#unacked = undefined;
+    if (r.kind === "rejected") this.#writeError = "rejected";
   }
 
   #wroteKey(): string {

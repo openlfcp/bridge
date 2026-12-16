@@ -306,7 +306,12 @@ export function menuRouting(
       if (all.length === 0) return undefined;
       const error = all.find((w) => w.error !== undefined)?.error;
       const at = Math.max(...all.map((w) => w.at ?? 0));
-      return { ...(at > 0 ? { at } : {}), ...(error === undefined ? {} : { error }) };
+      const pending = all.some((w) => w.pending);
+      return {
+        ...(at > 0 ? { at } : {}),
+        ...(error === undefined ? {} : { error }),
+        ...(pending ? { pending } : {}),
+      };
     },
   };
 }

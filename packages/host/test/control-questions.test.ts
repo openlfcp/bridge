@@ -667,6 +667,41 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(cc.writeState()).toEqual({ error: "unavailable" });
   });
 
+  it("Check's `C` row: a queued write is pending until C acknowledges or rejects it", async () => {
+    const c = fakeC();
+    let outcome = "queued";
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: {
+        ...c.port,
+        commit: async (i, op) => {
+          await c.port.commit(i, op);
+          for (const x of i) if (x.intent === "status.put") Object.assign(c.s.status, x.fields);
+          return { kind: "queued" };
+        },
+        settled: async () => ({ kind: outcome }),
+      },
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    await cc.tick();
+    const { at } = cc.writeState();
+    expect(cc.writeState()).toEqual({ at, pending: true });
+    outcome = "acknowledged";
+    await cc.tick();
+    expect(cc.writeState()).toEqual({ at: cc.writeState().at });
+    // The next queued write is refused by C after it was queued.
+    c.s.status = {};
+    outcome = "queued";
+    await cc.tick();
+    expect(cc.writeState()).toMatchObject({ pending: true });
+    outcome = "rejected";
+    await cc.tick();
+    expect(cc.writeState()).toMatchObject({ error: "rejected" });
+    expect(cc.writeState().pending).toBeUndefined();
+  });
+
   it("question and menu answer ids are UUIDv7 (SERVICE-CONTROL-PROFILE-01 Uuid)", async () => {
     const { cc, qid } = await setup();
     const v7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

@@ -29,7 +29,7 @@ const gate = (g: Record<string, unknown>) =>
 const running = (o: {
   status: unknown;
   connected: boolean | undefined;
-  writes: { at?: number; error?: string };
+  writes: { at?: number; error?: string; pending?: boolean };
   refused429?: boolean;
 }) =>
   ({
@@ -102,6 +102,17 @@ describe("check: this host's rows", () => {
     expect(r.server).toEqual({ state: "error", code: "server_429" });
     expect(r.signature).toEqual({ state: "unknown", code: "no-artifact-manifest" });
     expect(r.control).toEqual({ state: "unknown", code: "no_write" });
+    // A write queued but not acknowledged by `C` is not a healthy write yet.
+    const q = running({
+      status: { state: "ok" },
+      connected: true,
+      writes: { at: 1, pending: true },
+    });
+    expect((await runCheck(hostProbes({ db, process: q, now: () => NOW }))).control).toEqual({
+      state: "unknown",
+      code: "write_pending",
+      at: 1,
+    });
   });
 
   it("without a run process or a gate the rows are unknown, never ok", async () => {

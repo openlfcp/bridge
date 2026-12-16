@@ -108,6 +108,8 @@ export function hostProbes(o: {
       if (w === undefined) return notRunning;
       const at = w.at === undefined ? {} : { at: w.at };
       if (w.error !== undefined) return { state: "error", code: w.error, ...at };
+      // A queued write is healthy only once `C` acknowledges it.
+      if (w.pending) return { state: "unknown", code: "write_pending", ...at };
       // No write yet, and none failed: nothing shows that writing works.
       return w.at === undefined
         ? { state: "unknown", code: "no_write" }

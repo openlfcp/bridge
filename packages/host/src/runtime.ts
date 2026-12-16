@@ -51,7 +51,9 @@ export interface RunningProcess {
    */
   retry?(bindingId: string): Promise<{ state: string; code?: string }>;
   /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
-  controlWrites?(): { readonly at?: number; readonly error?: string } | undefined;
+  controlWrites?():
+    | { readonly at?: number; readonly error?: string; readonly pending?: boolean }
+    | undefined;
   /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
   onQuestion?(listener: (e: QuestionEvent) => void): () => void;
 }
