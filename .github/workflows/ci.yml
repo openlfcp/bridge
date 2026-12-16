@@ -69,8 +69,9 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
-  # T§2: L2 of the base connection (E-031) and the menu (E-008) on every PR, against the
-  # reference server at server.lock; LFCP_REQUIRE_LIVE=1 makes a missing server a failure.
+  # T§2: L2 of the base connection (E-031), the menu (E-008) and the connection budget (E-032)
+  # on every PR, against the reference server at server.lock; LFCP_REQUIRE_LIVE=1 makes a
+  # missing server a failure, never a skip.
   live-connect:
     runs-on: ubuntu-latest
     env:
@@ -117,3 +118,5 @@ jobs:
       - run: pnpm build
       # E-008: the menu's answer, retry and check over IPC against a real `C`.
       - run: pnpm vitest run packages/host/test/connect.live.test.ts packages/host/test/app-menu.live.test.ts
+      # E-032: the connection budget in a 429 storm (A§5.2), against a server with lowered limits.
+      - run: pnpm vitest run packages/host/test/budget.live.test.ts

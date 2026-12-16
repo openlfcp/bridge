@@ -68,6 +68,7 @@ import {
   type Signer,
 } from "@openlfcp/wire";
 import type { ControlPort } from "../control/client.js";
+import type { ConnectionBudget } from "./budget.js";
 import { type BasisCheck, type GuardedBinding, guardCommitBinding } from "./commit-guard.js";
 import { type LiveChange, LiveTracker } from "./live.js";
 import { LIVENESS, type LivenessOptions, LivenessProbe } from "./liveness.js";
@@ -104,6 +105,12 @@ export interface SectionHostOptions {
   readonly upgradeProbe?: UpgradeProbe;
   /** Checkpoints at most this often (default 2 s, as the plugin). */
   readonly checkpointIntervalMs?: number;
+  /**
+   * The bridge's budget of new connections (A§5.2, budget.ts): every connection of this host,
+   * the first, a reconnect, one after a wake, waits for its slot, and a 429 backs off with full
+   * jitter. None: connections are made as the reconnect policy says.
+   */
+  readonly budget?: ConnectionBudget;
 }
 
 /** A section's checkpoint could not be restored: its replica was rebuilt from the units. */
@@ -177,6 +184,11 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
+  /**
+   * A connection waiting for its slot in the budget (a time on the budget's clock): made on the
+   * first tick at or after it.
+   */
+  #slot: number | null = null;
   /** The last connection was lost to an upgrade refused with HTTP 429 (Check). */
   #refused429 = false;
 
@@ -198,13 +210,17 @@ export class SectionHost {
       secrets: options.secrets,
       outbound: new OutboundQueue({ storage, requestTimeout: OUTBOUND_REQUEST_TIMEOUT }),
       now: () => this.#timers.now(),
-      reconnect: this.#reconnect.policy,
+      reconnect: options.budget === undefined ? this.#reconnect.policy : (a) => this.#budgeted(a),
       ...(options.antiEntropyMs === undefined ? {} : { antiEntropyMs: options.antiEntropyMs }),
       webSocket: this.#probe.factory,
-      upgradeProbe: options.upgradeProbe ?? nodeUpgradeProbe(),
+      upgradeProbe:
+        options.budget === undefined
+          ? (options.upgradeProbe ?? nodeUpgradeProbe())
+          : options.budget.probe(options.upgradeProbe ?? nodeUpgradeProbe(), () => this.#stopped),
       // No snapshotPolicy: the bridge never publishes a Snapshot.
     });
     this.#client.on((e) => {
+      if (e.type === "connection" && e.state === "READY") options.budget?.connected();
       this.#live.event(e);
       // The current connection failure: the last drop's, cleared once connected (Check).
       if (e.type === "connection" && (e.state === "DISCONNECTED" || e.state === "READY"))
@@ -282,8 +298,12 @@ export class SectionHost {
    */
   networkBack(): void {
     this.#reconnect.restart();
-    if (!this.#stopped && this.#started && this.#client.connectionState === "DISCONNECTED")
-      this.#client.start();
+    if (!this.#stopped && this.#started && this.#client.connectionState === "DISCONNECTED") {
+      // A connection waiting out its backoff is planned again from now.
+      if (this.#slot !== null) this.#o.budget?.release(this.#slot);
+      this.#slot = null;
+      this.#connect();
+    }
   }
 
   /** Write access to `resource` as the SDK's validated Control state says (§6 SDK-SECTIONS-INTEGRATION-01). */
@@ -308,9 +328,44 @@ export class SectionHost {
     void this.#client
       .stop()
       .then(() => {
-        if (!this.#stopped) this.#client.start();
+        if (!this.#stopped) this.#connect();
       })
       .catch(() => undefined);
+  }
+
+  /**
+   * The SDK's reconnect policy with a budget. A lost connection is made again by this host at
+   * its slot (the SDK is told not to: null), so a 429 that comes meanwhile still holds it back.
+   * The SDK asks the same policy when a Resource is refused for a while on a live connection: no
+   * new connection, so no slot.
+   */
+  #budgeted(attempt: number): number | null {
+    const d = this.#reconnect.policy(attempt);
+    if (this.#client.connectionState !== "DISCONNECTED") return d;
+    if (d !== null && !this.#stopped) this.#connect(d);
+    return null;
+  }
+
+  /** Starts the session now, or on the first tick at its slot in the budget. */
+  #connect(minDelay = 0): void {
+    const budget = this.#o.budget;
+    if (budget === undefined) {
+      this.#client.start();
+      return;
+    }
+    if (this.#slot !== null) return;
+    this.#slot = budget.plan(minDelay);
+    this.#due();
+  }
+
+  /** A connection whose slot has come is made, unless a 429 since moved its slot on. */
+  #due(): void {
+    const budget = this.#o.budget;
+    if (budget === undefined || this.#slot === null || this.#stopped) return;
+    this.#slot = budget.due(this.#slot);
+    if (budget.now() < this.#slot) return;
+    this.#slot = null;
+    this.#client.start();
   }
 
   /** The replica of an open section, for reading (a plan reads it; it never writes it). */
@@ -498,8 +553,9 @@ export class SectionHost {
   start(): void {
     if (this.#stopped) throw new Error("the section host is stopped");
     this.#started = true;
-    this.#client.start();
-    // The liveness probe runs on the sync driver's timer, after each tick.
+    this.#connect();
+    // The liveness probe and a connection waiting for its slot run on the sync driver's timer,
+    // after each tick.
     const timers = this.#timers;
     this.#stopDriver ??= startSyncDriver(
       this.#client,
@@ -508,6 +564,7 @@ export class SectionHost {
         setInterval: (fn, ms) =>
           timers.setInterval(() => {
             fn();
+            this.#due();
             this.#probing();
           }, ms),
         clearInterval: (h) => timers.clearInterval(h),
@@ -550,6 +607,9 @@ export class SectionHost {
     this.#stopped = true;
     this.#stopDriver?.();
     this.#stopDriver = null;
+    // A connection still waiting for its slot is not made: the slot goes back to the budget.
+    if (this.#slot !== null) this.#o.budget?.release(this.#slot);
+    this.#slot = null;
     const errors: unknown[] = [];
     try {
       await Promise.allSettled([...this.#opening.values()]);
