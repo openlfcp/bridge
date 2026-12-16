@@ -68,6 +68,8 @@ export interface Connector {
   tick(tccGranted: boolean): Promise<void>;
   /** At the start: what was under way is shown again. */
   resume(): void;
+  /** At the shutdown: queued work never starts; what runs settles. */
+  quiesce?(): void;
 }
 
 export const CONNECT_TICK_MS = 5000;
@@ -129,6 +131,8 @@ export class AppHost {
   #queue: Promise<void> = Promise.resolve();
   /** The support command running now: the shutdown waits for it, within its deadline. */
   #active: Promise<void> | undefined;
+  /** A connector-triggered restart holds the queue: a shutdown never waits behind it. */
+  #restarting = false;
   #ending: EndReason | undefined;
   #codeSeq = 0;
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
@@ -162,7 +166,7 @@ export class AppHost {
         }
         // A support command may hold the queue for long: a shutdown never waits behind it — its
         // reply, the stop of effects and the deadline start at once (review #35-3).
-        if (this.#active !== undefined) {
+        if (this.#active !== undefined || this.#restarting) {
           const parsed = parseCommand(line);
           if (parsed.ok && parsed.envelope.command.cmd === "shutdown") {
             this.#ok(parsed.envelope.id);
@@ -214,7 +218,18 @@ export class AppHost {
 
   /** The run process stopped and started again, in the queue (a new base installation). */
   #restartProcess(): Promise<void> {
+    this.#restarting = true;
     return this.#enqueue(async () => {
+      try {
+        await this.#restartInQueue();
+      } finally {
+        this.#restarting = false;
+      }
+    });
+  }
+
+  async #restartInQueue(): Promise<void> {
+    {
       await this.#starting;
       if (this.#ending !== undefined) return;
       const p = this.#process;
@@ -229,8 +244,9 @@ export class AppHost {
       this.#stopping = stopping;
       await stopping;
       if (this.#stopping === stopping) this.#stopping = undefined;
+      if (this.#ending !== undefined) return;
       await this.#startProcess();
-    });
+    }
   }
 
   /** The shell's code checks: a codeCheck event, answered by codeIdentity (or the deadline). */
@@ -482,6 +498,7 @@ export class AppHost {
     if (this.#ending !== undefined) return;
     this.#ending = why;
     if (this.#connectTimer !== undefined) clearInterval(this.#connectTimer);
+    this.#connect?.quiesce?.();
     this.#state = "stopping";
     this.#reason = why;
     this.#status();
