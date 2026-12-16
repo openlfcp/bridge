@@ -40,7 +40,13 @@ import {
   type WebSocketFactory,
   type WriteAccess,
 } from "@openlfcp/client";
-import { LfcpError, type PrincipalId, type ResourceId, toHex } from "@openlfcp/core";
+import {
+  type DataUnitId,
+  LfcpError,
+  type PrincipalId,
+  type ResourceId,
+  toHex,
+} from "@openlfcp/core";
 import type { AgreementKeyPair } from "@openlfcp/crypto";
 import {
   SECTIONS_PROFILE_ID,
@@ -171,6 +177,8 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
+  /** The last connection was lost to an upgrade refused with HTTP 429 (Check). */
+  #refused429 = false;
 
   constructor(options: SectionHostOptions) {
     this.#o = options;
@@ -198,6 +206,9 @@ export class SectionHost {
     });
     this.#client.on((e) => {
       this.#live.event(e);
+      // The current connection failure: the last drop's, cleared once connected (Check).
+      if (e.type === "connection" && (e.state === "DISCONNECTED" || e.state === "READY"))
+        this.#refused429 = e.rateLimited !== undefined;
       if (e.type === "status" && e.event.kind === "batch")
         for (const l of this.#batches) l(e.resourceId, e.event);
       for (const l of this.#events) l(e);
@@ -283,6 +294,11 @@ export class SectionHost {
   /** The connection is READY now. */
   get connected(): boolean {
     return this.#client.connectionState === "READY";
+  }
+
+  /** Not connected, and the last upgrade was refused with HTTP 429 (I18). */
+  get refused429(): boolean {
+    return this.#refused429 && !this.connected;
   }
 
   /** Drops the connection and reconnects at once (wake, a dead connection). */
@@ -445,13 +461,34 @@ export class SectionHost {
       resource,
       synchronised: () => this.#live.isLive(resource),
     });
+    // The units of the last queued change, for `settled` after its batch leaves the status.
+    let queued: { readonly op: string; readonly ids: readonly DataUnitId[] } | undefined;
+    const batchOf = async (operationId: string) =>
+      (await this.#client.statusSnapshot(resource)).batches.find(
+        (b) => b.operationId === operationId,
+      );
     return {
       state: () => port.state() as ReturnType<ControlPort["state"]>,
       authorOf: (container, key) =>
         profile.replica
           .creatorsOf(container, key)
           .find((c) => c.writerClass === "root" || c.writerClass === "personal")?.signer,
-      commit: (intents, operationId) => port.commit(intents, operationId),
+      commit: async (intents, operationId) => {
+        const r = await port.commit(intents, operationId);
+        const ids = r.kind === "queued" ? (await batchOf(operationId))?.unitIds : undefined;
+        if (ids !== undefined) queued = { op: operationId, ids };
+        return r;
+      },
+      // A queued change: rejected by a NACK, or acknowledged once every unit is (as `commit`).
+      settled: async (operationId) => {
+        const batch = await batchOf(operationId);
+        if (batch?.status === "rejected") return { kind: "rejected" };
+        const ids = batch?.unitIds ?? (queued?.op === operationId ? queued.ids : undefined);
+        if (ids === undefined || ids.length === 0) return { kind: "queued" };
+        for (const u of ids)
+          if (!(await this.#client.unitAcknowledged(resource, u))) return { kind: "queued" };
+        return { kind: "acknowledged" };
+      },
       onChanged: (l) => profile.onChanged(() => l()),
       serviceControl: port,
     };

@@ -283,6 +283,39 @@ export class ListStalls {
   }
 }
 
+/** The menu's commands and Check's `C` row across the `C`s (one per installation). */
+export function menuRouting(
+  controls: readonly ControlClient[],
+): Required<Pick<RunningProcess, "answer" | "retry" | "controlWrites">> {
+  return {
+    // The menu's answer goes to the `C` that asked the question.
+    answer: async (qid, choice) =>
+      (await controls.find((c) => c.asked(qid))?.answer(qid, choice)) ?? {
+        state: "rejected",
+        code: "snapshot_changed",
+      },
+    // [Try again] goes to the `C` of the binding.
+    retry: async (bindingId) =>
+      (await controls.find((c) => c.owns(bindingId))?.retry(bindingId)) ?? {
+        state: "rejected",
+        code: "unknown_binding",
+      },
+    // Check's `C` row: the failure of any `C`, else the latest write.
+    controlWrites: () => {
+      const all = controls.map((c) => c.writeState());
+      if (all.length === 0) return undefined;
+      const error = all.find((w) => w.error !== undefined)?.error;
+      const at = Math.max(...all.map((w) => w.at ?? 0));
+      const pending = all.some((w) => w.pending);
+      return {
+        ...(at > 0 ? { at } : {}),
+        ...(error === undefined ? {} : { error }),
+        ...(pending ? { pending } : {}),
+      };
+    },
+  };
+}
+
 export async function machineProcess(o: {
   readonly db: BridgeDatabase;
   readonly config: BridgeConfig;
@@ -537,12 +570,8 @@ export async function machineProcess(o: {
     transport: running.transport,
     exclusive: (fn) => running.exclusive(fn),
     connected: () => running.connected(),
-    // The menu's answer goes to the `C` that asked the question (one per installation).
-    answer: async (qid, choice) =>
-      (await controls.find((c) => c.asked(qid))?.answer(qid, choice)) ?? {
-        state: "rejected",
-        code: "snapshot_changed",
-      },
+    refused429: () => running.refused429(),
+    ...menuRouting(controls),
     onQuestion: (l) => {
       questionListeners.add(l);
       // The questions already open (asked before, or readable once `C` loaded) go first.

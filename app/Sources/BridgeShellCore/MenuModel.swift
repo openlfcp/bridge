@@ -35,11 +35,11 @@ public struct ShellState: Equatable {
       reconnecting = false
     case .needsAttention(let b, let code):
       attention[b] = code
-    case .question(let q, let b, _, let resolved):
-      var open = questions[b] ?? []
-      if resolved { open.remove(q) } else { open.insert(q) }
-      questions[b] = open.isEmpty ? nil : open
-    case .hello, .reply, .codeCheck, .pairing, .callback, .unknown:
+    case .question(let q):
+      var open = questions[q.bindingId] ?? []
+      if q.resolved { open.remove(q.questionId) } else { open.insert(q.questionId) }
+      questions[q.bindingId] = open.isEmpty ? nil : open
+    case .hello, .reply, .check, .codeCheck, .pairing, .callback, .unknown:
       break
     }
   }
