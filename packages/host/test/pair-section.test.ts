@@ -335,4 +335,20 @@ describe("ControlClient and pair-section", () => {
     await runAt(600_000);
     await cc.stop();
   });
+
+  it("two sections in one tick: the slot is taken at admission, the 9th is rejected{capacity}", async () => {
+    for (let n = 1; n <= 7; n++) bind(n);
+    const c = fakeC();
+    c.s.requests.r8 = request(8);
+    c.s.requests.r9 = request(9);
+    const p = op();
+    const cc = client(c.port, { ...p, run: async () => ({ wait: true }) });
+    await cc.tick();
+    await settle();
+    await cc.stop();
+    expect(c.s.events.r9).toMatchObject({ state: "rejected", code: "capacity" });
+    expect(c.s.events.r8?.state).not.toBe("rejected");
+    expect(sectionsTaken(db).size).toBe(8);
+    expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r9'").get()).toBeUndefined();
+  });
 });

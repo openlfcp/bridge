@@ -147,6 +147,14 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
     const v = meta(rid);
     return v === undefined ? undefined : (JSON.parse(v) as SectionPairing);
   };
+  /** The slot, taken in the admission transaction (two requests of one tick never share one). */
+  const reserve = (rid: string, x: string) =>
+    o.db
+      .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING")
+      .run(
+        META + rid,
+        JSON.stringify({ installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`, x }),
+      );
   const save = (rid: string, p: SectionPairing) =>
     o.db
       .prepare(
@@ -302,6 +310,10 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       // E11: one Principal per section; a second D_X for X is never made.
       return paired(o.db, x) ? { state: "rejected", code: "not_permitted" } : undefined;
     },
+    plan(entry, _binding, rid) {
+      reserve(rid, toHex(fromBase64url(requestOf(entry).binding as string)));
+      return [];
+    },
     async run({ row, entry, effect }) {
       if (!effect()) return { wait: true };
       let p = load(row.id);
@@ -313,8 +325,8 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       if (p === undefined) {
         const x = toHex(fromBase64url(requestOf(entry).binding as string));
         if (paired(o.db, x, row.id)) return { state: "failed", code: "not_permitted" };
-        p = { installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`, x };
-        save(row.id, p);
+        reserve(row.id, x);
+        p = load(row.id) as SectionPairing;
       }
       const dir = join(o.installations, p.installation);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
