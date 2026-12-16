@@ -120,3 +120,5 @@ jobs:
       - run: pnpm vitest run packages/host/test/connect.live.test.ts packages/host/test/app-menu.live.test.ts
       # E-032: the connection budget in a 429 storm (A§5.2), against a server with lowered limits.
       - run: pnpm vitest run packages/host/test/budget.live.test.ts
+      # E-032: pair-section — the 8-section cap, a pairing under a 429 storm.
+      - run: pnpm vitest run packages/host/test/pair-section.live.test.ts
