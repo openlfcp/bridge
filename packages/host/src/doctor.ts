@@ -121,9 +121,13 @@ export async function doctor(d: DoctorDeps): Promise<readonly Check[]> {
     )
     .all() as BindingRow[];
   let lists: ReadonlySet<string> | undefined;
+  let listTitles: ReadonlyMap<string, string> = new Map();
   if (t !== undefined && t.status().state === "ok") {
     const l = await t.lists().catch(() => undefined);
-    if (l?.complete) lists = new Set(l.lists.map((x) => x.id));
+    if (l?.complete) {
+      lists = new Set(l.lists.map((x) => x.id));
+      listTitles = new Map(l.lists.map((x) => [x.id, x.title]));
+    }
   }
   for (const b of bindings) {
     const name = `binding ${b.id}`;
@@ -133,11 +137,19 @@ export async function doctor(d: DoctorDeps): Promise<readonly Check[]> {
           "SELECT step FROM bootstrap_ops WHERE binding_id = ? AND state = 'unknown_outcome'",
         )
         .all(b.id) as { step: string }[];
+      // The lists that carry the binding's title: the ids `bind --resolve-list` takes.
+      const candidates = [...listTitles]
+        .filter(([, title]) => title === b.target_title)
+        .map(([id]) => id);
+      const named =
+        unknown.some((u) => u.step === "list") && lists !== undefined
+          ? `; lists titled "${b.target_title}": ${candidates.length > 0 ? candidates.join(", ") : "none"}`
+          : "";
       add(
         name,
         "warn",
         unknown.length > 0
-          ? `bootstrap waits for a person: unknown ${unknown.map((u) => u.step).join(", ")} (bind --resolve-list / --resolve-marker)`
+          ? `bootstrap waits for a person: unknown ${unknown.map((u) => u.step).join(", ")} (bind --resolve-list / --resolve-marker)${named}`
           : "bootstrap not finished: `lfcp-bridge bind` continues it",
       );
       continue;
