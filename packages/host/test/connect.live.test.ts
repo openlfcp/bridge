@@ -692,9 +692,18 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     old.close();
     const review = await older.review(codeOf(events.slice(0, 2)));
     await approve(older, review, "att-old");
-    // Ready, the rival's service asks in its C to be removed (lifecycle uninstall); its keys stay.
-    await t.tick(() => older.rootC.state()?.lifecycle !== undefined);
-    // The plugin-visible ready step (service) is published before the removal starts.
+    // Ready first: the rival's service is published while no uninstall exists yet.
+    let sawServiceFirst = false;
+    const sampler = setInterval(() => {
+      const st = older.rootC.state();
+      if (st?.service !== undefined && st.lifecycle === undefined) sawServiceFirst = true;
+    }, 5);
+    try {
+      await t.tick(() => (t.meta("connect.superseded") ?? "").includes('"uninstalled":true'));
+    } finally {
+      clearInterval(sampler);
+    }
+    expect(sawServiceFirst).toBe(true);
     expect(older.rootC.state()?.service).toMatchObject({ kind: "reminders" });
     expect(older.rootC.state()?.lifecycle).toMatchObject({ op: "uninstall" });
     expect(existsSync(join(installations, ids0("rival", "old")))).toBe(true);
@@ -713,6 +722,26 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       url: (server as LiveServer).url,
     });
     expect(["added", "present"]).toContain(added.kind);
+    // §5.3: the approval of the Principal is revoked in C, then the Principal itself.
+    const approvals = Object.keys(older.rootC.state()?.approvals ?? {});
+    expect(approvals).toHaveLength(1);
+    expect(older.rootC.state()?.approvals[approvals[0] as string]?.revoked).toBe(false);
+    const marked = await older.rootC.commit(
+      [
+        {
+          intent: "approval.revoke",
+          principal: approvals[0] as string,
+          at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+        },
+      ],
+      "t:revoke-approval",
+    );
+    expect(marked.kind).not.toBe("rejected");
+    await waitFor(
+      "approval revoked",
+      () => older.rootC.state()?.approvals[approvals[0] as string]?.revoked === true,
+    );
+    expect(existsSync(join(installations, ids0("rival", "old")))).toBe(true);
     const revoked = await revokeDevice({
       ...older.root.flow,
       device: oldPrincipal,
@@ -759,7 +788,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     const oldPrincipal = old.installation.signer.descriptor.principalId;
     old.close();
     await approve(older, await older.review(codeOf(events.slice(0, 2))), "att-old");
-    await t.tick(() => older.rootC.state()?.lifecycle !== undefined);
+    await t.tick(() => (t.meta("connect.superseded") ?? "").includes('"uninstalled":true'));
     expect(JSON.parse(t.meta("connect.superseded") ?? "[]")).toEqual([
       expect.objectContaining({ installation: ids0("crash", "old"), uninstalled: true }),
     ]);
@@ -784,6 +813,35 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     await newer.close();
     older.root.close();
     db.close();
+  });
+
+  it("both attempts consumed before a winner is recorded: the other gets no already-connected callback", async () => {
+    const t = await superseded("both");
+    const { older, newer, events } = t;
+    const approve = async (p: typeof older, review: PairingReview, origin: string) => {
+      const approved = await approvePairing({
+        ...p.root.flow,
+        review,
+        preset: "service",
+        scope: [p.C],
+        control: p.rootC.serviceControl,
+        approvalRecord: { role: "base", origin },
+      });
+      if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+        throw new Error(approved.kind);
+      if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    };
+    await approve(older, await older.review(codeOf(events.slice(0, 2))), "att-old");
+    await approve(newer, await newer.review(codeOf(events)), "att-new");
+    await t.tick(() => t.connected.length > 0);
+    expect(
+      events.filter((e) => e.type === "callback" && e.url.includes("already-connected")),
+    ).toEqual([]);
+    expect(events.filter((e) => e.type === "pairing" && e.state === "failed")).toEqual([]);
+    await older.close();
+    await newer.close();
+    older.root.close();
+    t.db.close();
   });
 
   it("the link of a kept attempt again takes that attempt up: no new installation, the other is kept", async () => {
