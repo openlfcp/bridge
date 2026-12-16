@@ -663,6 +663,8 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(await cc.retry("b1")).toEqual({ state: "applied" });
     expect(holds.has("b1", "helper_unavailable")).toBe(false);
     expect(await cc.retry("nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+    // Check's `C` row: nothing is written while `C` is unreadable, whatever was written before.
+    expect(cc.writeState()).toEqual({ error: "unavailable" });
   });
 
   it("question and menu answer ids are UUIDv7 (SERVICE-CONTROL-PROFILE-01 Uuid)", async () => {

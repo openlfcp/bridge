@@ -550,13 +550,14 @@ export class ControlClient {
     };
   }
 
-  /** The last unit written to `C` (Check, E-008): when, and the error of a later failed one. */
+  /**
+   * Writing to `C` now (Check, E-008): the error of a later failed unit, or `unavailable` while
+   * `C` is unreadable (the tick writes nothing then); `at`, the last unit written, is history.
+   */
   writeState(): { readonly at?: number; readonly error?: string } {
     const at = this.#lastWrite();
-    return {
-      ...(at === undefined ? {} : { at }),
-      ...(this.#writeError === undefined ? {} : { error: this.#writeError }),
-    };
+    const error = this.#o.port.state() === undefined ? "unavailable" : this.#writeError;
+    return { ...(at === undefined ? {} : { at }), ...(error === undefined ? {} : { error }) };
   }
 
   #run(row: ExecRow, s: ServiceControlValidation | undefined): void {
