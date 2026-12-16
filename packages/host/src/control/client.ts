@@ -360,14 +360,16 @@ export class ControlClient {
       this.#told(s, intents);
     }
     // Each later unit carries the progress that became pending meanwhile (E28): it is published
-    // against `C` as the previous unit left it.
+    // against `C` as the previous unit left it. Without that state neither it nor the heartbeat
+    // can be built, so the remaining deletions wait for the next tick that has it.
     for (const change of own.length > 0 ? cleanup : rest) {
       const now = this.#now();
       const s = this.#o.port.state();
-      await this.#commit(
-        s === undefined ? change : [...change, ...this.#publish(s, now, iso(now), true)],
-        at,
-      );
+      if (s === undefined) {
+        this.#cleanedAt = Number.NEGATIVE_INFINITY;
+        break;
+      }
+      await this.#commit([...change, ...this.#publish(s, now, iso(now), true)], at);
     }
   }
 

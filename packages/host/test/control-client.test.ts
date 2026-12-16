@@ -524,6 +524,57 @@ describe("ControlClient", () => {
     expect(c.s.bindings[REF1]).toMatchObject({ lastCompleteCheckAt: "2026-11-27T10:00:00Z" });
   });
 
+  it("a later cleanup unit waits for the next synchronised tick, with heartbeat and progress", async () => {
+    const c = fakeC();
+    const ops = { check: { run: async () => ({ state: "applied" as const }) } };
+    c.s.requests.r = request("check");
+    c.s.requests.s = request("check");
+    const cc = client(c.port, ops);
+    await cc.tick();
+    await cc.tick();
+    await cc.stop();
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'control_wrote_at:i1'").run(
+      String(T0 + 8 * 24 * 3600_000 - 60_000),
+    );
+    now = T0 + 8 * 24 * 3600_000;
+    const commit = c.port.commit;
+    const n = c.commits.length;
+    let synced = true;
+    const port: ControlPort = {
+      ...c.port,
+      state: () => (synced ? c.port.state() : undefined),
+      commit: async (intents, op) => {
+        const r = await commit(intents, op);
+        // A check completes and `C` loses synchronisation while the first unit is in flight.
+        db.prepare("UPDATE bindings SET last_complete_check_at = ? WHERE id = 'b1'").run(
+          "2026-11-27T10:00:00Z",
+        );
+        synced = false;
+        return r;
+      },
+    };
+    const cc2 = client(port, ops);
+    await cc2.tick();
+    expect(c.commits.slice(n)).toHaveLength(1);
+    expect(c.s.requests).toHaveProperty("s");
+    // Synchronised again, in the same second: the remaining deletions, with a later heartbeat.
+    synced = true;
+    await cc2.tick();
+    const units = c.commits.slice(n);
+    expect(units).toHaveLength(2);
+    expect(units[1]?.some((i) => i.intent === "delete")).toBe(true);
+    expect(units[1]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-27T10:00:00Z" },
+    });
+    expect(units[1]).toContainEqual({
+      intent: "status.put",
+      fields: { heartbeatAt: "2026-11-27T10:00:00.001Z" },
+    });
+    expect(c.s.requests).toEqual({});
+  });
+
   it("write(): the given intents in the tick's unit, with the heartbeat", async () => {
     const c = fakeC();
     const cc = client(c.port);
