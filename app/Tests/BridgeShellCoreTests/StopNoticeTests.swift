@@ -44,7 +44,7 @@ final class StopNoticeTests: XCTestCase {
                        lastNotifiedAt: clock.time - 3 * 24 * 3600) { _ in count += 1 }
     n.evaluate()
     XCTAssertEqual(count, 0)
-    XCTAssertEqual(clock.pending, [4 * 24 * 3600])
+    XCTAssertEqual(clock.pending, [TimeInterval(4 * 24 * 3600)])
     let m = StopNotice(source: FakeCertState("mismatch"), clock: clock, osVersion: "26.3") { _ in count += 1 }
     m.evaluate()
     XCTAssertEqual(count, 0)
