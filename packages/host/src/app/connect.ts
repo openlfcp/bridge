@@ -130,8 +130,14 @@ interface Handshake {
   readonly code?: string;
   /** A rival that reached ready asked (lifecycle uninstall) to be removed: its revocation is awaited (C's coordinator url). */
   readonly retiring?: string;
+  /** The time of its `lifecycle uninstall`, fixed so that a resend after a restart is the same write. */
+  readonly at?: string;
   /** `lifecycle uninstall` is in the rival's C. */
   readonly uninstalled?: boolean;
+  /** Its J is consumed (approved): its own C gets ready and uninstall, no callback is sent for it. */
+  readonly consumed?: boolean;
+  /** Settled: only its installation is left to remove (a retry after a stop in between). */
+  readonly settled?: boolean;
   /** A base was recorded meanwhile (another attempt's): this one only waits to be settled. */
   readonly lost?: boolean;
 }
@@ -149,6 +155,8 @@ export type ConnectResult =
   | "other-account"
   | "invalid-link"
   | "failed";
+
+type PollOutcome = "connected" | "rejected" | "retired" | "consumed" | "waiting" | "unsettled";
 
 export interface BaseConnectOptions {
   readonly db: BridgeDatabase;
@@ -204,6 +212,10 @@ export class BaseConnect {
       }
       const base = this.#base();
       if (base !== undefined) {
+        // A kept attempt whose J is consumed gets ready and uninstall through its own C: no callback.
+        const kept = this.#superseded().find((x) => x.attempt === l.attempt);
+        if (kept !== undefined && (kept.consumed === true || kept.retiring !== undefined))
+          return "waiting";
         const event = this.#answerBase(l, base);
         this.#failed(event === "already-connected" ? "already_connected" : "other_account");
         return event;
@@ -398,10 +410,7 @@ export class BaseConnect {
    * kept after a newer link. A rival of the base (another attempt is recorded) that is approved
    * goes on to ready and then retires its Principal and its installation; `consumed` until then.
    */
-  async #poll(
-    h: Handshake,
-    superseded = false,
-  ): Promise<"connected" | "rejected" | "consumed" | "waiting" | "unsettled"> {
+  async #poll(h: Handshake, superseded = false): Promise<PollOutcome> {
     if (h.operation === undefined) return "waiting";
     const node = await this.#node(h);
     if (h.retiring !== undefined) {
@@ -414,13 +423,12 @@ export class BaseConnect {
       }
       if (!gone) return "consumed";
       this.#o.log("connect: a rival that was approved is removed");
-      this.#dropSuperseded(h);
-      this.#removeInstallation(h);
-      return "rejected";
+      this.#settle(h);
+      return "retired";
     }
     const base = this.#base();
     const rival = base !== undefined && base.id !== h.installation;
-    let outcome: "connected" | "rejected" | "consumed" | "waiting" | "unsettled" = "waiting";
+    let outcome: PollOutcome = "waiting";
     let rivals: Rivals | undefined;
     let retired = false;
     try {
@@ -439,7 +447,7 @@ export class BaseConnect {
           // A4 is done: the rival is not the base. Its keys were never discarded; now it goes
           // through the removal path (self-retire), and only then its installation.
           retired = await this.#retire(h, node);
-          outcome = retired ? "rejected" : "consumed";
+          outcome = retired ? "retired" : "consumed";
         } else {
           // A current request the SDK journaled but we have not read back is a rival all the same.
           const cur = this.#handshake();
@@ -454,7 +462,11 @@ export class BaseConnect {
           outcome = "connected";
         }
       } else if (r.kind === "approved") outcome = "consumed";
-      else if (r.kind === "unknown" || r.kind === "unavailable") outcome = "unsettled";
+      if (outcome === "consumed" && (superseded || rival) && h.consumed !== true) {
+        // Merged into the entry as it is now (#retire may have saved `retiring` meanwhile).
+        const cur = this.#superseded().find((x) => x.installation === h.installation);
+        if (cur !== undefined) this.#saveSuperseded({ ...cur, consumed: true });
+      } else if (r.kind === "unknown" || r.kind === "unavailable") outcome = "unsettled";
       // A submitted request is settled only by the SDK (A§4.1: the deadline is the plugin's, J may
       // still be consumed while its revocation is pending): `waiting` is never turned into expired.
     } finally {
@@ -462,16 +474,14 @@ export class BaseConnect {
     }
     if (retired) {
       this.#o.log("connect: a rival that was approved is removed");
-      this.#dropSuperseded(h);
-      this.#removeInstallation(h);
-      return "rejected";
+      this.#settle(h);
+      return "retired";
     }
     if (outcome === "rejected") {
       this.#o.log(`connect: ${outcome}`);
       if (superseded || rival) {
         // Settled: the installation goes; the plugin has long moved to the newer attempt.
-        this.#dropSuperseded(h);
-        this.#removeInstallation(h);
+        this.#settle(h);
       } else {
         this.#discard(h);
         this.#failed(outcome);
@@ -480,7 +490,7 @@ export class BaseConnect {
     }
     if (outcome === "connected" && rivals !== undefined) {
       this.#o.log("connect: connected");
-      this.#answerRivals(h, rivals);
+      await this.#answerRivals(h, rivals);
       this.#o.emit({ type: "pairing", state: "connected" });
       await this.#o.connected?.(h.installation);
     }
@@ -535,7 +545,8 @@ export class BaseConnect {
     for (const h of this.#superseded()) {
       // A base recorded in this very loop (by an earlier entry) turns the rest into rivals.
       const now = this.#superseded().find((x) => x.installation === h.installation);
-      if (now !== undefined) await this.#poll(now, true);
+      if (now?.settled === true) this.#settle(now);
+      else if (now !== undefined) await this.#poll(now, true);
     }
   }
 
@@ -543,14 +554,45 @@ export class BaseConnect {
    * `won` became the base (#record): the rivals are answered as for that base (A§4.1 step 3); the
    * installation of one that has no J goes at once, the others when their J is settled.
    */
-  #answerRivals(won: Handshake, r: Rivals): void {
+  async #answerRivals(won: Handshake, r: Rivals): Promise<void> {
     const base = { root: won.root, c: won.c };
     if (r.current !== undefined) {
-      this.#answerBase(r.current, base);
-      this.#failed(r.current.root === won.root ? "already_connected" : "other_account");
+      if (!(await this.#consumed(r.current))) {
+        this.#answerBase(r.current, base);
+        this.#failed(r.current.root === won.root ? "already_connected" : "other_account");
+      }
       if (r.current.operation === undefined) this.#removeInstallation(r.current);
     }
-    for (const x of r.others) if (x.lost !== true) this.#answerBase(x, base);
+    for (const x of r.others)
+      if (x.lost !== true && !(await this.#consumed(x))) this.#answerBase(x, base);
+  }
+
+  /** J of `x` is consumed already (A1 done): it is answered through its own C, not by a callback. */
+  async #consumed(x: Handshake): Promise<boolean> {
+    if (x.consumed === true || x.retiring !== undefined) return true;
+    if (x.operation === undefined) return false;
+    const node = await this.#node(x);
+    try {
+      const r = await completePairing({
+        ...node.flow,
+        operation: x.operation,
+        storeResources: false,
+      });
+      if (r.kind !== "approved") return false;
+    } catch {
+      return false;
+    } finally {
+      node.close();
+    }
+    this.#saveSuperseded({ ...x, consumed: true });
+    return true;
+  }
+
+  /** Settled: kept discoverable (`settled`) until the directory is gone, so a restart retries. */
+  #settle(h: Handshake): void {
+    this.#saveSuperseded({ ...h, settled: true });
+    this.#removeInstallation(h);
+    this.#dropSuperseded(h);
   }
 
   #superseded(): Handshake[] {
@@ -587,7 +629,11 @@ export class BaseConnect {
       // anything is published, so that a stop in between still reaches the revocation check.
       const c = (await pairedResources(node)).find((p) => toHex(p.resource) === h.c && p.ready);
       if (c === undefined) return false;
-      r = { ...h, retiring: c.url };
+      r = {
+        ...h,
+        retiring: c.url,
+        at: new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      };
       this.#saveSuperseded(r);
     }
     const url = r.retiring as string;
@@ -595,7 +641,8 @@ export class BaseConnect {
       (await revocationStatus({ ...node.flow, resource, url })).kind === "revocation-proven";
     if (r.uninstalled !== true) {
       if (await proven()) return true;
-      if (!(await this.#publishUninstall(node, resource, url))) return false;
+      if (!(await this.#publishUninstall(node, resource, url, r.installation, r.at as string)))
+        return false;
       this.#saveSuperseded({ ...r, uninstalled: true });
       this.#o.log("connect: a rival that was approved asks to be removed");
     }
@@ -610,6 +657,8 @@ export class BaseConnect {
     node: NodeInstallation,
     resource: ResourceId,
     url: string,
+    id: string,
+    at: string,
   ): Promise<boolean> {
     const host = new SectionHost({
       url,
@@ -627,27 +676,36 @@ export class BaseConnect {
       }
       return false;
     };
+    // Each write is acknowledged by the coordinator before the next step (a queued unit may never
+    // arrive); the operation ids are fixed, so a retry after a restart resends the same writes.
+    const written = async (intents: Parameters<typeof port.commit>[0], id: string) => {
+      for (let i = 0; i < 100; i++) {
+        const r = await port.commit(intents, id);
+        if (r.kind === "acknowledged") return true;
+        if (r.kind === "rejected") break;
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+      return false;
+    };
     try {
       host.start();
       if (!(await seen(() => true))) return false;
-      const at = new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z");
-      if (port.state()?.service === undefined) {
-        const put = await port.commit(
+      if (
+        !(await written(
           [{ intent: "service.put", fields: this.#o.service?.() ?? {} }],
-          `brg-c:${randomUUID()}`,
-        );
-        if (put.kind === "rejected" || !(await seen((st) => st.service !== undefined))) {
-          this.#o.log(`connect: a rival's service waits (${put.kind})`);
-          return false;
-        }
+          `brg-c:service:${id}`,
+        ))
+      ) {
+        this.#o.log("connect: a rival's service waits");
+        return false;
       }
-      const r = await port.commit(
-        [{ intent: "lifecycle.put", fields: { op: "uninstall", at } }],
-        `brg-c:${randomUUID()}`,
-      );
-      // Written (the host flushes its queue on its ticks): seen in C's own state, then it is done.
-      if (r.kind === "rejected" || !(await seen((st) => st.lifecycle !== undefined))) {
-        this.#o.log(`connect: a rival's removal waits (${r.kind})`);
+      if (
+        !(await written(
+          [{ intent: "lifecycle.put", fields: { op: "uninstall", at } }],
+          `brg-c:uninstall:${id}`,
+        ))
+      ) {
+        this.#o.log("connect: a rival's removal waits");
         return false;
       }
       return true;
