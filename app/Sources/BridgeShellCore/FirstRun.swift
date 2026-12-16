@@ -36,6 +36,8 @@ public final class FirstRun {
 
   public private(set) var state: State
   let access: ReminderAccess
+  /// The host sends app-ready on its own timer: it may come before the shell sees the access.
+  private var appReady = false
 
   /// Starts where the access already is: a later launch skips what is done.
   public init(access: ReminderAccess) {
@@ -50,7 +52,7 @@ public final class FirstRun {
     state = .asking
     access.request { [weak self] granted in
       guard let self, self.state == .asking else { return }
-      self.state = granted ? .granted : .denied
+      self.state = granted ? self.grantedState : .denied
     }
   }
 
@@ -58,18 +60,21 @@ public final class FirstRun {
   public func recheck() {
     switch (state, access.status()) {
     case (.welcome, .notDetermined), (.asking, _), (.done, _), (.granted, .fullAccess): return
-    case (_, .fullAccess): state = .granted
+    case (_, .fullAccess): state = grantedState
     case (_, .notDetermined): state = .welcome
     default: state = .denied
     }
   }
 
-  /// The host's callback: app-ready finishes the first run.
+  private var grantedState: State { appReady ? .done : .granted }
+
+  /// The host's callback: app-ready finishes the first run, now or once access is seen.
   public func apply(_ event: HostEvent) {
-    if state == .granted, case .callback(let url) = event, url.hasPrefix(Connect.callbackPrefix),
+    if case .callback(let url) = event, url.hasPrefix(Connect.callbackPrefix),
       url.contains("event=app-ready")
     {
-      state = .done
+      appReady = true
+      if state == .granted { state = .done }
     }
   }
 

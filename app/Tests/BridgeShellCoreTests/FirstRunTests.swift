@@ -46,6 +46,25 @@ final class FirstRunTests: XCTestCase {
     XCTAssertEqual(access.requests, 1)
   }
 
+  /// The host's app-ready may come while System Settings is in front, before the re-check.
+  func testAppReadyBeforeTheShellSeesTheAccess() {
+    let access = FakeReminderAccess(.denied)
+    let f = FirstRun(access: access)
+    XCTAssertEqual(f.state, .denied)
+    access.current = .fullAccess
+    f.apply(.callback(url: "obsidian://openlfcp-bridge?event=app-ready"))
+    XCTAssertEqual(f.state, .denied)
+    f.recheck()
+    XCTAssertEqual(f.state, .done)
+
+    let asked = FakeReminderAccess(.notDetermined)
+    let g = FirstRun(access: asked)
+    g.proceed()
+    g.apply(.callback(url: "obsidian://openlfcp-bridge?event=app-ready"))
+    asked.decide(true)
+    XCTAssertEqual(g.state, .done)
+  }
+
   func testAllowedAtOnceAndALaterLaunch() {
     let access = FakeReminderAccess(.notDetermined)
     let f = FirstRun(access: access)
