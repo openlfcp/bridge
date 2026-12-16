@@ -670,24 +670,49 @@ describe("E-042: questions in C, answers through control_exec", () => {
   it("Check's `C` row: a queued write is pending until C acknowledges or rejects it", async () => {
     const c = fakeC();
     let outcome = "queued";
-    const cc = new ControlClient({
-      db,
-      installation: "i1",
-      port: {
-        ...c.port,
-        commit: async (i, op) => {
-          await c.port.commit(i, op);
-          for (const x of i) if (x.intent === "status.put") Object.assign(c.s.status, x.fields);
-          return { kind: "queued" };
+    const commits: string[] = [];
+    const make = () =>
+      new ControlClient({
+        db,
+        installation: "i1",
+        port: {
+          ...c.port,
+          commit: async (i, op) => {
+            commits.push(op);
+            await c.port.commit(i, op);
+            for (const x of i)
+              if (x.intent === "status.put") Object.assign(c.s.status, x.fields);
+              else if (x.intent === "binding.put") c.s.bindings[x.binding] = x.fields;
+            return { kind: "queued" };
+          },
+          settled: async () => ({ kind: outcome }),
         },
-        settled: async () => ({ kind: outcome }),
-      },
-      service: () => ({ instance: "x" }),
-      status: () => ({ state: "running" }),
-    });
+        service: () => ({ instance: "x" }),
+        status: () => ({ state: "running" }),
+      });
+    let cc = make();
     await cc.tick();
     const { at } = cc.writeState();
     expect(cc.writeState()).toEqual({ at, pending: true });
+    // A restart writing nothing still shows the queued write pending, then rejected if C refuses it.
+    const n = commits.length;
+    await cc.stop();
+    cc = make();
+    expect(cc.writeState()).toEqual({ at, pending: true });
+    await cc.tick();
+    expect(commits.length).toBe(n);
+    expect(cc.writeState()).toEqual({ at, pending: true });
+    outcome = "rejected";
+    await cc.tick();
+    expect(cc.writeState()).toEqual({ at, error: "rejected" });
+    await cc.stop();
+    cc = make();
+    expect(cc.writeState()).toEqual({ at, error: "rejected" });
+    // The next write, queued, is acknowledged.
+    c.s.status = {};
+    outcome = "queued";
+    await cc.tick();
+    expect(cc.writeState()).toMatchObject({ pending: true });
     outcome = "acknowledged";
     await cc.tick();
     expect(cc.writeState()).toEqual({ at: cc.writeState().at });

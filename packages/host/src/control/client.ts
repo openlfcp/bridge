@@ -180,6 +180,8 @@ const changedFields = (
 };
 /** Progress fields of a binding: written with the next unit, not on their own (A§3.5). */
 const LAZY = new Set(["lastCompleteCheckAt", "pending"]);
+/** The kept `#unacked` of a queued change `C` later rejected. */
+const REJECTED = "rejected";
 type BindingRow = {
   id: string;
   r: string;
@@ -217,7 +219,10 @@ export class ControlClient {
   #wroteAt: number | undefined;
   /** Why the last unit to `C` failed; undefined once one is written (Check, E-008). */
   #writeError: string | undefined;
-  /** The last change `C` has not acknowledged yet: Check shows no healthy write meanwhile. */
+  /**
+   * The last change `C` has not acknowledged yet: Check shows no healthy write meanwhile. Kept in
+   * `meta` with a later rejection, so a restart neither forgets it nor shows it healthy.
+   */
   #unacked: string | undefined;
   #queue: Promise<void> = Promise.resolve();
   #recovered = false;
@@ -231,6 +236,9 @@ export class ControlClient {
     this.#exec = o.exec ?? new ControlExec(o.db);
     this.#answer = o.answer ?? o.questions?.handler((qid) => this.#o.port.state()?.questions[qid]);
     this.#now = o.now ?? Date.now;
+    const kept = this.#meta(this.#unackedKey());
+    if (kept === REJECTED) this.#writeError = "rejected";
+    else this.#unacked = kept;
   }
 
   start(): void {
@@ -901,12 +909,9 @@ export class ControlClient {
     this.#writeError = undefined;
     // Queued only here: healthy once `C` acknowledges it (#settle).
     this.#unacked = r.kind === "queued" ? op : undefined;
+    this.#setMeta(this.#unackedKey(), this.#unacked);
     this.#wroteAt = this.#now();
-    this.#o.db
-      .prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      )
-      .run(this.#wroteKey(), String(this.#wroteAt));
+    this.#setMeta(this.#wroteKey(), String(this.#wroteAt));
   }
 
   /** Check's view of the last queued change: acknowledged clears it, a rejection is the error. */
@@ -922,6 +927,29 @@ export class ControlClient {
     if (this.#unacked !== op || r.kind === "queued") return;
     this.#unacked = undefined;
     if (r.kind === "rejected") this.#writeError = "rejected";
+    this.#setMeta(this.#unackedKey(), r.kind === "rejected" ? REJECTED : undefined);
+  }
+
+  #unackedKey(): string {
+    return `control_unacked:${this.#o.installation}`;
+  }
+
+  #meta(key: string): string | undefined {
+    const row = this.#o.db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    return row?.value;
+  }
+
+  /** Sets `key` in `meta`; `undefined` deletes it. */
+  #setMeta(key: string, value: string | undefined): void {
+    if (value === undefined) this.#o.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+    else
+      this.#o.db
+        .prepare(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .run(key, value);
   }
 
   #wroteKey(): string {
@@ -931,11 +959,9 @@ export class ControlClient {
   /** When the host last wrote a unit to `C`, across restarts; `undefined` before its first. */
   #lastWrite(): number | undefined {
     if (this.#wroteAt === undefined) {
-      const row = this.#o.db
-        .prepare("SELECT value FROM meta WHERE key = ?")
-        .get(this.#wroteKey()) as { value: string } | undefined;
-      const t = Number(row?.value);
-      if (row !== undefined && Number.isFinite(t)) this.#wroteAt = t;
+      const value = this.#meta(this.#wroteKey());
+      const t = Number(value);
+      if (value !== undefined && Number.isFinite(t)) this.#wroteAt = t;
     }
     return this.#wroteAt;
   }
