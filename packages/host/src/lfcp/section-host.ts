@@ -171,7 +171,7 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
-  /** The upgrade probe's last answer: the server refused the upgrade with HTTP 429 (Check). */
+  /** The last connection was lost to an upgrade refused with HTTP 429 (Check). */
   #refused429 = false;
 
   constructor(options: SectionHostOptions) {
@@ -184,7 +184,6 @@ export class SectionHost {
       () => this.#timers.now(),
       options.liveness ?? LIVENESS,
     );
-    const upgradeProbe = options.upgradeProbe ?? nodeUpgradeProbe();
     this.#client = new SyncClient({
       url: options.url,
       signer: options.installation.signer,
@@ -196,15 +195,14 @@ export class SectionHost {
       reconnect: this.#reconnect.policy,
       ...(options.antiEntropyMs === undefined ? {} : { antiEntropyMs: options.antiEntropyMs }),
       webSocket: this.#probe.factory,
-      upgradeProbe: async (url, protocols) => {
-        const r = await upgradeProbe(url, protocols);
-        this.#refused429 = r?.status === 429;
-        return r;
-      },
+      upgradeProbe: options.upgradeProbe ?? nodeUpgradeProbe(),
       // No snapshotPolicy: the bridge never publishes a Snapshot.
     });
     this.#client.on((e) => {
       this.#live.event(e);
+      // The current connection failure: the last drop's, cleared once connected (Check).
+      if (e.type === "connection" && (e.state === "DISCONNECTED" || e.state === "READY"))
+        this.#refused429 = e.rateLimited !== undefined;
       if (e.type === "status" && e.event.kind === "batch")
         for (const l of this.#batches) l(e.resourceId, e.event);
       for (const l of this.#events) l(e);
