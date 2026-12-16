@@ -43,6 +43,8 @@ import { refreshGate, WriteGate } from "../artifact/write-gate.js";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
 import { ControlClient, type QuestionEvent } from "../control/client.js";
+import { ControlExec } from "../control/exec.js";
+import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { Questions } from "../control/questions.js";
 import { retryHelperOp } from "../control/retry-helper.js";
 import { TryAgain } from "../db/attention.js";
@@ -516,18 +518,26 @@ export async function machineProcess(o: {
     process = started;
     await started.start();
     // The runtime client of C (E-030c); its ops come with E-031…E-036.
-    const sections = () =>
-      (
-        db.prepare("SELECT count(*) AS n FROM bindings WHERE state <> 'removed'").get() as {
-          n: number;
-        }
-      ).n;
+    const sections = () => sectionsTaken(db).size;
     for (const p of opened.ports) {
-      if (p.control === undefined) continue;
-      const client = new ControlClient({
+      const control = p.control;
+      if (control === undefined) continue;
+      // pair-section (E-032): its D_X connects through the bridge's budget; a cancel before the
+      // consume drops it.
+      const pair = pairSectionOp({
         db,
         installation: p.id,
-        port: p.control,
+        installations: paths.installations,
+        budget: bridgeBudget,
+        write: (intents) => client.write(intents),
+        written: (rid) => control.state()?.pairing[rid] !== undefined,
+      });
+      const client: ControlClient = new ControlClient({
+        db,
+        installation: p.id,
+        port: control,
+        exec: new ControlExec(db, { dropUnapprovedDevice: (row) => pair.drop(row.id) }),
+        budget: bridgeBudget,
         service: () => ({
           instance: config.bridgeInstanceId,
           kind: "reminders",
@@ -537,7 +547,11 @@ export async function machineProcess(o: {
           artifactSliceId: gate.decision.artifactSliceId ?? "",
           macos: macOS,
           cert: { state: gate.decision.state, manifestSeq: 0, certTestMode: false },
-          capacity: { sections: sections(), max: 8, devicesFree: Math.max(0, 8 - sections()) },
+          capacity: {
+            sections: sections(),
+            max: MAX_SECTIONS,
+            devicesFree: Math.max(0, MAX_SECTIONS - sections()),
+          },
         }),
         // The global status (A§3.5, UX П4): Safe Mode stops every binding; the helper restarting
         // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons; its budget
@@ -551,6 +565,7 @@ export async function machineProcess(o: {
                 ? { state: "unavailable", message: "helper_unavailable" }
                 : { state: "running" },
         ops: {
+          "pair-section": pair,
           "retry-helper": retryHelperOp({
             db,
             pass: (b, before) => process?.passInBackground(b, before),

@@ -1,0 +1,302 @@
+// The `pair-section` op of `C` (A§4.3, A§5.2, E11; PLAN §E-032): one Principal per section. The
+// plugin writes `requests/<rid> = {op: pair-section, binding: X, args: {link}}` (J_X's link); the
+// bridge:
+//
+// 1. admits it while fewer than 8 sections are taken (turned-off ones too: only Remove frees a
+//    slot), else `rejected{capacity}`;
+// 2. makes the section's installation D_X (`section-<id>`, journaled in meta `section.<rid>`);
+//    reads I as J_X: live(I) (J_X included) + D_X + 1 in reserve ≤ 32, else `failed{capacity}`;
+// 3. asks with `requestPairing`, kind 1, scope exactly [X], writes `pairing/<rid>` (D_X's full
+//    descriptor, A§3.2) and then `request-ready`;
+// 4. polls `completePairing` until X is `ready` for D_X: the installation is recorded (`ready`),
+//    then `applied`.
+//
+// Every connection goes through the bridge's budget (one identity network per C); an unreachable
+// server is `network`, a 429 `server_429` (ControlClient backs off with full jitter). A cancel
+// before the consume drops the unapproved D_X (`drop`, ControlExec.dropUnapprovedDevice).
+// The link is never journaled nor logged: it is read again from `requests[rid].args.link`.
+
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import {
+  completePairing,
+  genesisOwner,
+  type IdentityNetwork,
+  IdentityUnavailable,
+  PairingLinkText,
+  requestPairing,
+  syncChain,
+} from "@openlfcp/client";
+import { fromBase64url, fromHex, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
+import { principalRef } from "@openlfcp/shared-objects";
+import type {
+  ServiceControlIntent,
+  ServiceControlRequest,
+} from "@openlfcp/shared-objects/service-control";
+import { type NodeInstallation, openNodeInstallation } from "@openlfcp/storage-node";
+import {
+  deviceFingerprint,
+  encodePrincipalDescriptor,
+  pairingDeviceSigner,
+  parsePairingUri,
+} from "@openlfcp/wire";
+import { BASE_LABEL } from "../app/connect.js";
+import type { BridgeDatabase } from "../db/database.js";
+import type { ConnectionBudget } from "../lfcp/budget.js";
+import type { OpHandler, OpOutcome } from "./client.js";
+
+/** E11: the sections one bridge connects, turned-off ones included. */
+export const MAX_SECTIONS = 8;
+const META = "section.";
+/** W §17.4 rule 8: live Principals bound to one root in a Resource (wire's MAX_LIVE_BOUND). */
+const MAX_LIVE_BOUND = 32;
+
+type Entry = Parameters<OpHandler["run"]>[0]["entry"];
+/** A pair-section entry is a request (an answer is never routed to an op). */
+const requestOf = (entry: Entry) => {
+  const r = entry as ServiceControlRequest;
+  return { binding: r.binding, link: r.args?.link };
+};
+
+/** A section's pairing, journaled in meta `section.<rid>`: identifiers only, never the link. */
+interface SectionPairing {
+  readonly installation: string;
+  /** X, hex. */
+  readonly x: string;
+  readonly operation?: string;
+  readonly ready?: true;
+}
+
+function pairings(db: BridgeDatabase): SectionPairing[] {
+  const rows = db.prepare("SELECT value FROM meta WHERE key LIKE 'section.%'").all() as {
+    value: string;
+  }[];
+  return rows.map((r) => JSON.parse(r.value) as SectionPairing);
+}
+
+/**
+ * The sections taken (A§5.2): every binding not removed, paused ones too, and every section
+ * pairing whose installation is under way or still active (a revoked one, after Remove, is not).
+ */
+export function sectionsTaken(db: BridgeDatabase): ReadonlySet<string> {
+  const taken = new Set(
+    (
+      db.prepare("SELECT resource_id AS r FROM bindings WHERE state <> 'removed'").all() as {
+        r: string;
+      }[]
+    ).map((b) => b.r.toLowerCase()),
+  );
+  const status = db.prepare("SELECT status FROM installations WHERE id = ?");
+  for (const p of pairings(db)) {
+    const s = (status.get(p.installation) as { status: string } | undefined)?.status;
+    if (s === undefined || s === "active" || s === "frozen") taken.add(p.x);
+  }
+  return taken;
+}
+
+export interface PairSectionOptions {
+  readonly db: BridgeDatabase;
+  /** The installation owning this C (its root is the section's). */
+  readonly installation: string;
+  /** The installations' directory (BridgePaths.installations). */
+  readonly installations: string;
+  readonly budget: ConnectionBudget;
+  /** Writes intents to C in a tick's unit (ControlClient.write). */
+  readonly write: (intents: readonly ServiceControlIntent[]) => Promise<void>;
+  /** Whether C holds `pairing/<rid>` already. */
+  readonly written: (rid: string) => boolean;
+  readonly open?: (dir: string, network: IdentityNetwork) => Promise<NodeInstallation>;
+  readonly now?: () => number;
+  readonly newId?: () => string;
+}
+
+export interface PairSection extends OpHandler {
+  /** A cancel before the consume (ControlExec.dropUnapprovedDevice): D_X and its journal go. */
+  drop(rid: string): void;
+}
+
+export function pairSectionOp(o: PairSectionOptions): PairSection {
+  const now = o.now ?? Date.now;
+  const network = o.budget.identityNetwork();
+  const open = o.open ?? ((dir, network) => openNodeInstallation(dir, { network }));
+  const meta = (rid: string) =>
+    (
+      o.db.prepare("SELECT value FROM meta WHERE key = ?").get(META + rid) as
+        | { value: string }
+        | undefined
+    )?.value;
+  const load = (rid: string) => {
+    const v = meta(rid);
+    return v === undefined ? undefined : (JSON.parse(v) as SectionPairing);
+  };
+  const save = (rid: string, p: SectionPairing) =>
+    o.db
+      .prepare(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      )
+      .run(META + rid, JSON.stringify(p));
+  const drop = (rid: string) => {
+    const p = load(rid);
+    o.db.prepare("DELETE FROM meta WHERE key = ?").run(META + rid);
+    if (p === undefined) return;
+    const recorded = o.db.prepare("SELECT 1 FROM installations WHERE id = ?").get(p.installation);
+    if (recorded === undefined)
+      rmSync(join(o.installations, p.installation), { recursive: true, force: true });
+  };
+  const failed = (rid: string, code: string): OpOutcome => {
+    drop(rid);
+    return { state: "failed", code };
+  };
+  /** Not reachable now: a 429 (the budget's backoff runs) or the network. */
+  const unreachable = (): OpOutcome => ({
+    repeat: o.budget.quietUntil > now() ? "server_429" : "network",
+  });
+  const root = () =>
+    (
+      o.db.prepare("SELECT root FROM installations WHERE id = ?").get(o.installation) as
+        | { root: string }
+        | undefined
+    )?.root ?? "";
+
+  /** live(I) as J_X sees it (A§5.2): undefined when I is not readable now. */
+  async function liveRoom(node: NodeInstallation, text: string): Promise<boolean | undefined> {
+    const link = parsePairingUri(text);
+    let channel: Awaited<ReturnType<typeof node.flow.network.connect>>;
+    try {
+      channel = await node.flow.network.connect(
+        pairingDeviceSigner(link),
+        link.endpoints[0] as string,
+      );
+    } catch {
+      // Refused (a 429: the budget's probe says so) or unreachable.
+      return undefined;
+    }
+    try {
+      const chain = await syncChain(node.flow.storage, channel, link.identityResourceId);
+      const live = chain.state.liveBound.get(toHex(genesisOwner(chain))) ?? 0;
+      return live + 1 + 1 <= MAX_LIVE_BOUND;
+    } catch (e) {
+      if (e instanceof IdentityUnavailable) return undefined;
+      // A refused session: requestPairing says why (not-a-session).
+      return true;
+    } finally {
+      channel.close();
+    }
+  }
+
+  async function step(
+    rid: string,
+    p: SectionPairing,
+    node: NodeInstallation,
+    link: string,
+  ): Promise<OpOutcome> {
+    if (p.operation === undefined) {
+      let room: boolean | undefined;
+      try {
+        room = await liveRoom(node, link);
+      } catch {
+        return failed(rid, "not_permitted");
+      }
+      if (room === undefined) return unreachable();
+      if (!room) return failed(rid, "capacity");
+      const r = await requestPairing({
+        ...node.flow,
+        link: new PairingLinkText(link),
+        label: BASE_LABEL,
+        kind: 1,
+        scope: [fromHex(p.x) as ResourceId],
+        platform: "macOS",
+        requestedAt: new Date(now()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      });
+      if (r.kind === "unavailable") return unreachable();
+      if (r.kind !== "requested") return failed(rid, "not_permitted");
+      p = { ...p, operation: r.operation };
+      save(rid, p);
+    }
+    if (!o.written(rid)) {
+      const D = node.installation.signer.descriptor;
+      await o.write([
+        {
+          intent: "pairing.create",
+          rid,
+          pairing: {
+            descriptor: toBase64url(encodePrincipalDescriptor(D)),
+            principal: principalRef(D.principalId),
+            fp: deviceFingerprint(D.principalId),
+          },
+        },
+      ]);
+      return { step: "request-ready" };
+    }
+    const operation = p.operation as string;
+    const r = await completePairing({ ...node.flow, operation, storeResources: true });
+    if (r.kind === "rejected") return failed(rid, "not_permitted");
+    if (r.kind === "unknown" || r.kind === "unavailable") return unreachable();
+    if (
+      r.kind !== "approved" ||
+      r.certificate === null ||
+      !r.candidates.some((c) => toHex(c.resource) === p.x && c.status === "ready")
+    )
+      return { wait: true };
+    o.db.transaction(() => {
+      o.db
+        .prepare(
+          `INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO NOTHING`,
+        )
+        .run(
+          p.installation,
+          join(o.installations, p.installation),
+          toHex(node.installation.signer.descriptor.principalId),
+          root(),
+          BASE_LABEL,
+          new Date(now()).toISOString(),
+        );
+      save(rid, { ...p, ready: true });
+    })();
+    return { step: "ready" };
+  }
+
+  return {
+    drop,
+    check(entry) {
+      const { binding, link } = requestOf(entry);
+      if (binding === undefined || typeof link !== "string" || !link.startsWith("lfcp://"))
+        return { state: "rejected", code: "not_permitted" };
+      let x: string;
+      try {
+        x = toHex(fromBase64url(binding));
+      } catch {
+        return { state: "rejected", code: "not_permitted" };
+      }
+      const taken = sectionsTaken(o.db);
+      return taken.size >= MAX_SECTIONS && !taken.has(x)
+        ? { state: "rejected", code: "capacity" }
+        : undefined;
+    },
+    async run({ row, entry, effect }) {
+      if (!effect()) return { wait: true };
+      let p = load(row.id);
+      if (p?.ready) return { state: "applied" };
+      if (p === undefined) {
+        p = {
+          installation: o.newId?.() ?? `section-${randomUUID().slice(0, 8)}`,
+          x: toHex(fromBase64url(requestOf(entry).binding as string)),
+        };
+        save(row.id, p);
+      }
+      const dir = join(o.installations, p.installation);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const node = await open(dir, network);
+      try {
+        return await step(row.id, p, node, requestOf(entry).link as string);
+      } catch (e) {
+        if (e instanceof IdentityUnavailable) return unreachable();
+        throw e;
+      } finally {
+        node.close();
+      }
+    },
+  };
+}
