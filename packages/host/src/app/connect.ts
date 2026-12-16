@@ -130,6 +130,8 @@ interface Handshake {
   readonly code?: string;
   /** A rival that reached ready asked (lifecycle uninstall) to be removed: its revocation is awaited (C's coordinator url). */
   readonly retiring?: string;
+  /** The `service` fields written to its C, fixed with the first write so a retry resends the same payload. */
+  readonly service?: Readonly<Record<string, unknown>>;
   /** The time of its `lifecycle uninstall`, fixed so that a resend after a restart is the same write. */
   readonly at?: string;
   /** `lifecycle uninstall` is in the rival's C. */
@@ -216,6 +218,13 @@ export class BaseConnect {
         const kept = this.#superseded().find((x) => x.attempt === l.attempt);
         if (kept !== undefined && (kept.consumed === true || kept.retiring !== undefined))
           return "waiting";
+        // Its J may have been consumed since the last poll: that is read now. Approved, or not
+        // known, it is not answered by a callback (it goes on through its own C, or asks again).
+        if (kept?.operation !== undefined) {
+          const j = await this.#jOutcome(kept);
+          if (j === "approved") this.#saveSuperseded({ ...kept, consumed: true });
+          if (j !== "open") return "waiting";
+        }
         const event = this.#answerBase(l, base);
         this.#failed(event === "already-connected" ? "already_connected" : "other_account");
         return event;
@@ -567,6 +576,25 @@ export class BaseConnect {
       if (x.lost !== true && !(await this.#consumed(x))) this.#answerBase(x, base);
   }
 
+  /** The current outcome of `x`'s J: approved, still open (waiting or rejected), or not known. */
+  async #jOutcome(x: Handshake): Promise<"approved" | "open" | "unknown"> {
+    if (x.operation === undefined) return "open";
+    const node = await this.#node(x);
+    try {
+      const r = await completePairing({
+        ...node.flow,
+        operation: x.operation,
+        storeResources: false,
+      });
+      if (r.kind === "approved") return "approved";
+      return r.kind === "unknown" || r.kind === "unavailable" ? "unknown" : "open";
+    } catch {
+      return "unknown";
+    } finally {
+      node.close();
+    }
+  }
+
   /** J of `x` is consumed already (A1 done): it is answered through its own C, not by a callback. */
   async #consumed(x: Handshake): Promise<boolean> {
     if (x.consumed === true || x.retiring !== undefined) return true;
@@ -632,6 +660,7 @@ export class BaseConnect {
       r = {
         ...h,
         retiring: c.url,
+        service: this.#o.service?.() ?? {},
         at: new Date(this.#now()).toISOString().replace(/\.\d{3}Z$/, "Z"),
       };
       this.#saveSuperseded(r);
@@ -641,7 +670,16 @@ export class BaseConnect {
       (await revocationStatus({ ...node.flow, resource, url })).kind === "revocation-proven";
     if (r.uninstalled !== true) {
       if (await proven()) return true;
-      if (!(await this.#publishUninstall(node, resource, url, r.installation, r.at as string)))
+      if (
+        !(await this.#publishUninstall(
+          node,
+          resource,
+          url,
+          r.installation,
+          r.at as string,
+          r.service ?? {},
+        ))
+      )
         return false;
       this.#saveSuperseded({ ...r, uninstalled: true });
       this.#o.log("connect: a rival that was approved asks to be removed");
@@ -659,6 +697,7 @@ export class BaseConnect {
     url: string,
     id: string,
     at: string,
+    service: Readonly<Record<string, unknown>>,
   ): Promise<boolean> {
     const host = new SectionHost({
       url,
@@ -690,12 +729,7 @@ export class BaseConnect {
     try {
       host.start();
       if (!(await seen(() => true))) return false;
-      if (
-        !(await written(
-          [{ intent: "service.put", fields: this.#o.service?.() ?? {} }],
-          `brg-c:service:${id}`,
-        ))
-      ) {
+      if (!(await written([{ intent: "service.put", fields: service }], `brg-c:service:${id}`))) {
         this.#o.log("connect: a rival's service waits");
         return false;
       }
@@ -741,7 +775,11 @@ export class BaseConnect {
   }
 
   #base():
-    | { readonly id: string; readonly root: string; readonly c: string | undefined }
+    | {
+        readonly id: string;
+        readonly root: string;
+        readonly c: string | undefined;
+      }
     | undefined {
     const id = this.#meta("connect.base");
     if (id === undefined) return undefined;

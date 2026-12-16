@@ -466,6 +466,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     const connected: string[] = [];
     const ids = [`base-${tag}-old`, `base-${tag}-new`];
     const clock = { skew: 0 };
+    const svc = { label: "test" };
     const options = {
       db,
       installations,
@@ -477,7 +478,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       service: () => ({
         instance: "bridge-1",
         kind: "reminders",
-        label: "test",
+        label: svc.label,
         platform: "macos",
         app: "",
         protocol: { v: 1, ops: [], questionKinds: [] },
@@ -529,6 +530,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       meta,
       tick,
       clock,
+      svc,
     };
   }
   const ids0 = (tag: string, w: "old" | "new") => `base-${tag}-${w}`;
@@ -809,6 +811,75 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     await t.tick(() => !existsSync(join(installations, ids0("crash", "old"))));
     expect(t.meta("connect.superseded")).toBeUndefined();
     expect(t.meta("connect.base")).toBe(ids0("crash", "new"));
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("a rival's service payload is fixed at its first write: a changed label does not change a retry", async () => {
+    const t = await superseded("label");
+    const { older, newer, db, events, installations } = t;
+    const approve = async (p: typeof older, review: PairingReview, origin: string) => {
+      const approved = await approvePairing({
+        ...p.root.flow,
+        review,
+        preset: "service",
+        scope: [p.C],
+        control: p.rootC.serviceControl,
+        approvalRecord: { role: "base", origin },
+      });
+      if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+        throw new Error(approved.kind);
+      if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    };
+    await approve(newer, await newer.review(codeOf(events)), "att-new");
+    await t.tick(() => t.connected.length > 0);
+    await approve(older, await older.review(codeOf(events.slice(0, 2))), "att-old");
+    await t.tick(() => (t.meta("connect.superseded") ?? "").includes('"retiring"'));
+    expect(JSON.parse(t.meta("connect.superseded") ?? "[]")[0].service).toMatchObject({
+      label: "test",
+    });
+    // The hostname changes; the process restarts and retries the removal.
+    t.svc.label = "renamed";
+    t.restart();
+    await t.tick(() => (t.meta("connect.superseded") ?? "").includes('"uninstalled":true'));
+    expect(older.rootC.state()?.service).toMatchObject({ label: "test" });
+    expect(existsSync(join(installations, ids0("label", "old")))).toBe(true);
+    await older.close();
+    await newer.close();
+    older.root.close();
+    db.close();
+  });
+
+  it("the link of a rival whose J was just consumed, before the next poll, gets no already-connected callback", async () => {
+    const t = await superseded("reopen");
+    const { older, newer, db, events } = t;
+    const approve = async (p: typeof older, review: PairingReview, origin: string) => {
+      const approved = await approvePairing({
+        ...p.root.flow,
+        review,
+        preset: "service",
+        scope: [p.C],
+        control: p.rootC.serviceControl,
+        approvalRecord: { role: "base", origin },
+      });
+      if (approved.kind !== "approved" && approved.kind !== "approval-record-pending")
+        throw new Error(approved.kind);
+      if (approved.kind === "approval-record-pending") await p.finish(approved.operation);
+    };
+    await approve(newer, await newer.review(codeOf(events)), "att-new");
+    await t.tick(() => t.connected.length > 0);
+    const answered = (a: string) =>
+      events.filter(
+        (e) => e.type === "callback" && e.url.includes("already-connected") && e.url.includes(a),
+      ).length;
+    expect(answered("att-old")).toBe(1);
+    await approve(older, await older.review(codeOf(events.slice(0, 2))), "att-old");
+    // No poll yet: the reopened link reads J now and is not answered as already connected.
+    expect(await t.bridge.open(older.connect("att-old"))).toBe("waiting");
+    expect(answered("att-old")).toBe(1);
+    expect(JSON.parse(t.meta("connect.superseded") ?? "[]")[0]).toMatchObject({ consumed: true });
     await older.close();
     await newer.close();
     older.root.close();
