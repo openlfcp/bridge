@@ -33,6 +33,7 @@ import {
   serviceControlCleanup,
 } from "@openlfcp/shared-objects/service-control";
 import type { BridgeDatabase } from "../db/database.js";
+import { type ConnectionBudget, fullJitter } from "../lfcp/budget.js";
 import { needsAttention, shownState } from "../needs-attention.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
@@ -67,7 +68,9 @@ export interface ControlPort {
 export type OpOutcome =
   | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
   | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
-  | { readonly wait: true };
+  | { readonly wait: true }
+  /** pair-section's steps (A§4.3): the row moves on and stays open. */
+  | { readonly step: "request-ready" | "ready" };
 
 type Entry = ServiceControlRequest | ServiceControlAnswer;
 type Status = { readonly state: string; readonly message?: string };
@@ -107,6 +110,12 @@ export interface ControlClientOptions {
   readonly status: () => Status;
   readonly now?: () => number;
   readonly tickMs?: number;
+  /**
+   * The bridge's connection budget: after `server_429` a row waits full jitter (5 s…5 min,
+   * growing with its 429s in a row) and never less than the budget's own backoff (A§5.2).
+   */
+  readonly budget?: ConnectionBudget;
+  readonly random?: () => number;
   readonly onError?: (e: unknown) => void;
   /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
   readonly onQuestion?: (e: QuestionEvent) => void;
@@ -391,7 +400,11 @@ export class ControlClient {
     this.#noteSuperseded(s, at);
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
-    const own = [...extra, ...this.#events(s, at), ...this.#ask(s, at)];
+    // A pair-section cancelled by this tick (before its consume) writes no `pairing/<rid>`.
+    const queued = extra.filter(
+      (i) => i.intent !== "pairing.create" || this.#exec.get(i.rid)?.state !== "cancelled",
+    );
+    const own = [...queued, ...this.#events(s, at), ...this.#ask(s, at)];
     let cleanup: ServiceControlIntent[][] = [];
     if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
       this.#cleanedAt = now;
@@ -630,6 +643,10 @@ export class ControlClient {
         if ("repeat" in out) {
           this.#repeat.set(row.id, out.repeat);
           this.#backoff(row.id);
+        } else if ("step" in out) {
+          this.#repeat.delete(row.id);
+          this.#retry.delete(row.id);
+          this.#exec.advance(row.id, out.step);
         } else if ("wait" in out) {
           waiting = true;
           if (this.#exec.get(row.id)?.state === "accepted") this.#exec.advance(row.id, "executing");
@@ -679,12 +696,21 @@ export class ControlClient {
         };
   }
 
-  /** The row stays open (`executing`) and runs again after tickMs, doubling up to RETRY_MAX_MS. */
+  /**
+   * The row stays open (`executing`) and runs again after tickMs, doubling up to RETRY_MAX_MS;
+   * after a 429, full jitter (budget.ts), not before the budget's backoff.
+   */
   #backoff(id: string): void {
     // Before its first effect too (A§3.3): no effect started, so a cancel still stops it.
     if (this.#exec.get(id)?.state === "accepted") this.#exec.advance(id, "executing");
     const tries = (this.#retry.get(id)?.tries ?? 0) + 1;
-    const wait = Math.min(RETRY_MAX_MS, (this.#o.tickMs ?? 5000) * 2 ** (tries - 1));
+    const wait =
+      this.#repeat.get(id) === "server_429"
+        ? Math.max(
+            fullJitter(tries, this.#o.random),
+            (this.#o.budget?.quietUntil ?? 0) - this.#now(),
+          )
+        : Math.min(RETRY_MAX_MS, (this.#o.tickMs ?? 5000) * 2 ** (tries - 1));
     this.#retry.set(id, { tries, at: this.#now() + wait });
   }
 

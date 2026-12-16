@@ -101,6 +101,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
 | `docs/devel/testing/helper-live-checklist.md` | the owner's live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
 | `docs/devel/testing/verification-run.md` | the owner's first live run of the bridge (R-023): pair, verify, dry-run, approve, run, the checklist on iPhone and in Obsidian |
+| `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
 
 ## Reference
 
