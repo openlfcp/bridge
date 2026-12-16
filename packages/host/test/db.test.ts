@@ -77,6 +77,8 @@ const LATER_TABLES = [
   "artifact_manifest",
   "certification_manifest",
   "control_exec",
+  "needs_attention",
+  "try_again",
 ];
 
 const now = "2026-11-10T00:00:00.000Z";
@@ -642,5 +644,38 @@ describe("migration 10: control_exec, binding generation and last complete check
     migrateTo(d, 10);
     expect(d.prepare("SELECT generation FROM bindings").get()).toEqual({ generation: 0 });
     expect(d.prepare("SELECT count(*) AS n FROM control_exec").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 11: needs_attention and the Try again counter (A§7.2–7.3; E-043)", () => {
+  it("forward creates both tables with their checks; back drops them, the holds as they were", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 10);
+    seedV1(d);
+    const before = schema(d);
+    expect(migrateTo(d, 11)).toEqual([11]);
+    expect(migrateTo(d, 11)).toEqual([]);
+    d.prepare(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'helper_unavailable', 'binding', ?)",
+    ).run(now);
+    d.prepare(
+      "INSERT INTO try_again (binding_id, reason, at, failed_at) VALUES ('b1', 'helper_stall', ?, ?)",
+    ).run(now, now);
+    const bad = (sql: string) => expect(() => d.prepare(sql).run(now)).toThrow(/CHECK|UNIQUE/);
+    bad(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'x', 'all', ?)",
+    );
+    bad(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'helper_unavailable', 'binding', ?)",
+    );
+    bad("INSERT INTO try_again (binding_id, reason, at) VALUES ('b1', 'guard_backlog', ?)");
+    expect(migrateTo(d, 10)).toEqual([10]);
+    expect(tables(d)).not.toContain("needs_attention");
+    expect(tables(d)).not.toContain("try_again");
+    expect(schema(d)).toEqual(before);
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost"]);
+    migrateTo(d, 11);
+    expect(d.prepare("SELECT count(*) AS n FROM needs_attention").get()).toEqual({ n: 0 });
+    expect(d.prepare("SELECT count(*) AS n FROM try_again").get()).toEqual({ n: 0 });
   });
 });

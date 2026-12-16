@@ -39,6 +39,7 @@ import {
   uninstallLaunchAgent,
 } from "./launchd.js";
 import { MigrationError, type MigrationRow, Migrations } from "./migration.js";
+import { needsAttention } from "./needs-attention.js";
 import {
   acceptImportAmbiguous,
   acceptOutcome,
@@ -1083,6 +1084,16 @@ function diagnosticsSource(rt: Runtime): DiagnosticsSource {
     home: rt.paths.home,
     config: rt.config,
     version: VERSION,
+    // A§7.3, §11: the needs-attention code of each live binding.
+    needsAttention: () =>
+      (
+        rt.db.prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY id").all() as {
+          id: string;
+        }[]
+      ).flatMap((b) => {
+        const n = needsAttention(rt.db, b.id);
+        return n === undefined ? [] : [{ bindingId: b.id, code: n.code }];
+      }),
     ...(process.platform === "darwin"
       ? { reports: join(homedir(), "Library", "Logs", "DiagnosticReports") }
       : {}),
