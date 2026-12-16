@@ -6,11 +6,12 @@
 //
 //   shell → host   {"v":1,"id":"7","cmd":"pause"}
 //                  pause · resume · answer{questionId,choice} · export{path} · remove{bindingId,ack?}
-//                  shutdown{reason} · openURL{url}
+//                  shutdown{reason} · openURL{url} · retry{bindingId} · check{autostart?}
 //                  codeIdentity{requestId, …}: the answer to codeCheck (A§9.1 (3)–(5), E-051b)
 //   host → shell   {"v":1,"type":"hello","version":"0.5.0","pid":123}          once, first
 //                  {"v":1,"type":"status","state":"running",…}
-//                  {"v":1,"type":"question",…} · {"v":1,"type":"needsAttention",…}
+//                  {"v":1,"type":"question",…,"counts":{…},"items":[…],"options":[…]}
+//                  {"v":1,"type":"needsAttention",…}
 //                  {"v":1,"type":"reply","id":"7","ok":true}  /  "ok":false,"error":{"code":…}
 //                  {"v":1,"type":"codeCheck","id":"c1","paths":[…]}: the write gate asks the shell
 //                  {"v":1,"type":"pairing","state":"code","code":"k7qm-…"}: the base connection
@@ -21,6 +22,7 @@
 
 import type { CodeIdentity } from "../artifact/gate.js";
 import { ARCHS, type Arch } from "../artifact/manifest.js";
+import type { QuestionEvent } from "../control/client.js";
 
 export const IPC_VERSION = 1;
 
@@ -38,6 +40,10 @@ export type Command =
   | { readonly cmd: "remove"; readonly bindingId: string; readonly ack: boolean }
   | { readonly cmd: "shutdown"; readonly reason: ShutdownReason }
   | { readonly cmd: "openURL"; readonly url: string }
+  /** The menu's [Try again] (E-008, A§7.2): op retry-helper on the binding, the limits of E-043. */
+  | { readonly cmd: "retry"; readonly bindingId: string }
+  /** The Check window's rows (E-008, A§11): reply.result is a CheckReport (src/app/check.ts). */
+  | { readonly cmd: "check"; readonly autostart?: string }
   | {
       readonly cmd: "codeIdentity";
       readonly requestId: string;
@@ -93,14 +99,11 @@ export type Event =
       readonly reason?: string;
       readonly sections: readonly SectionStatus[];
     }
-  | {
+  | ({
       readonly type: "question";
-      readonly questionId: string;
-      readonly bindingId: string;
-      readonly kind: string;
       /** The question is gone (answered, or resolved by itself). */
       readonly resolved?: boolean;
-    }
+    } & Omit<QuestionEvent, "resolved">)
   | {
       readonly type: "needsAttention";
       readonly bindingId: string;
@@ -209,6 +212,14 @@ export function parseCommand(line: string): Parsed {
     case "pause":
     case "resume":
       return done({ cmd: v.cmd });
+    case "check":
+      // autostart: the shell's SMAppService.Status (enabled, requiresApproval, …), A§2.3.
+      if (v.autostart === undefined) return done({ cmd: "check" });
+      if (!nonEmpty(v.autostart)) return bad("autostart");
+      return done({ cmd: "check", autostart: v.autostart });
+    case "retry":
+      if (!nonEmpty(v.bindingId)) return bad("bindingId");
+      return done({ cmd: "retry", bindingId: v.bindingId });
     case "answer":
       if (!nonEmpty(v.questionId) || !nonEmpty(v.choice)) return bad("questionId and choice");
       return done({ cmd: "answer", questionId: v.questionId, choice: v.choice });

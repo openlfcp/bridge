@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCheck } from "../src/app/check.js";
 import { type Event, encodeEvent, LineSplitter, MAX_LINE, parseCommand } from "../src/app/ipc.js";
 import { AppHost, type AppHostOptions, EXIT_DEADLINE, serveApp } from "../src/app/serve.js";
 import { bridgePaths } from "../src/config.js";
@@ -34,6 +35,15 @@ describe("parseCommand", () => {
     const cases: [Record<string, unknown>, unknown][] = [
       [{ cmd: "pause" }, { cmd: "pause" }],
       [{ cmd: "resume" }, { cmd: "resume" }],
+      [{ cmd: "check" }, { cmd: "check" }],
+      [
+        { cmd: "check", autostart: "requiresApproval" },
+        { cmd: "check", autostart: "requiresApproval" },
+      ],
+      [
+        { cmd: "retry", bindingId: "b1" },
+        { cmd: "retry", bindingId: "b1" },
+      ],
       [
         { cmd: "answer", questionId: "q1", choice: "stop_syncing" },
         { cmd: "answer", questionId: "q1", choice: "stop_syncing" },
@@ -101,6 +111,9 @@ describe("parseCommand", () => {
     const bad: Record<string, unknown>[] = [
       { cmd: "answer", questionId: "q1" },
       { cmd: "export" },
+      { cmd: "retry" },
+      { cmd: "retry", bindingId: 7 },
+      { cmd: "check", autostart: 1 },
       { cmd: "remove", bindingId: "" },
       { cmd: "remove", bindingId: "b", ack: "yes" },
       { cmd: "shutdown" },
@@ -227,9 +240,23 @@ describe("encodeEvent and LineSplitter", () => {
           questionId: "q",
           bindingId: "b",
           kind: "guard_mass_unlink",
+          counts: { unlinked: 12 },
+          items: ["Milk"],
+          options: ["accept", "recreate"],
+          actor: "plugin",
         }),
       ),
-    ).toMatchObject({ v: 1, type: "question", kind: "guard_mass_unlink" });
+    ).toEqual({
+      v: 1,
+      type: "question",
+      questionId: "q",
+      bindingId: "b",
+      kind: "guard_mass_unlink",
+      counts: { unlinked: 12 },
+      items: ["Milk"],
+      options: ["accept", "recreate"],
+      actor: "plugin",
+    });
   });
 
   it("splits chunks into lines, drops blank lines and CR, skips an overlong line once", () => {
@@ -262,6 +289,8 @@ function harness(
     home?: string;
     exportDiagnostics?: (path: string) => void;
     connect?: AppHostOptions["connect"];
+    check?: AppHostOptions["check"];
+    connectTickMs?: number;
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -293,6 +322,8 @@ function harness(
     ...(o.shutdownWaitMs === undefined ? {} : { shutdownWaitMs: o.shutdownWaitMs }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
+    ...(o.check === undefined ? {} : { check: o.check }),
+    ...(o.connectTickMs === undefined ? {} : { connectTickMs: o.connectTickMs }),
   });
   const send = async (cmd: Record<string, unknown>) => {
     host.input(`${line(cmd)}\n`);
@@ -524,6 +555,42 @@ describe("AppHost", () => {
     expect(h.exits).toEqual([]);
   });
 
+  it("a shutdown waits for a connector tick in flight, and starts no new one", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let ticks = 0;
+    let settled = false;
+    const h = harness({
+      connectTickMs: 5,
+      connect: () => ({
+        open: async () => {},
+        tick: async () => {
+          if (++ticks === 1) {
+            await gate;
+            settled = true;
+          }
+        },
+        resume: () => {},
+      }),
+    });
+    const begun = h.host.begin();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    let ended = false;
+    void h.host.end("quit").then(() => {
+      ended = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ended).toBe(false);
+    expect(ticks).toBe(1);
+    release();
+    expect(await h.host.ended).toBe("quit");
+    expect(settled).toBe(true);
+    await begun;
+    expect(ticks).toBe(1);
+  });
+
   it("export writes the zip at an absolute .zip path; the path is never logged (A§11)", async () => {
     const written: string[] = [];
     const h = harness({
@@ -553,16 +620,57 @@ describe("AppHost", () => {
     expect(h.logs.join("\n")).not.toContain("someone");
   });
 
-  it("answer (a run process that does not answer), export (no exporter), remove: not implemented", async () => {
+  it("answer/retry (a run process without them), export, check, remove: not implemented", async () => {
     const h = harness();
     await h.host.begin();
     await h.send({ id: "a", cmd: "answer", questionId: "q", choice: "later" });
+    await h.send({ id: "t", cmd: "retry", bindingId: "b1" });
+    await h.send({ id: "c", cmd: "check" });
     await h.send({ id: "e", cmd: "export", path: "/tmp/x.zip" });
     await h.send({ id: "r", cmd: "remove", bindingId: "b1" });
     expect(h.replies().map((r) => [r.id, !r.ok && r.error.code])).toEqual([
       ["a", "not_implemented"],
+      ["t", "not_implemented"],
+      ["c", "not_implemented"],
       ["e", "not_implemented"],
       ["r", "not_implemented"],
+    ]);
+  });
+
+  it("check replies with every row; injected failures show as each row's error", async () => {
+    const fail = (code: string) => () => ({ state: "error" as const, code });
+    const h = harness({
+      check: () =>
+        runCheck({
+          tcc: fail("tcc_denied"),
+          signature: () => ({ state: "error", code: "nested-cdhash", artifactSliceId: "s1" }),
+          server: fail("server_429"),
+          clock: fail("clock_behind"),
+          manifest: () => ({ state: "error", code: "withdrawn", certTestMode: false }),
+          autostart: () => {
+            throw new Error("SMAppService");
+          },
+          control: fail("commit_failed"),
+        }),
+    });
+    await h.host.begin();
+    await h.send({ id: "k", cmd: "check" });
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "k",
+        ok: true,
+        result: {
+          tcc: { state: "error", code: "tcc_denied" },
+          signature: { state: "error", code: "nested-cdhash", artifactSliceId: "s1" },
+          server: { state: "error", code: "server_429" },
+          clock: { state: "error", code: "clock_behind" },
+          manifest: { state: "error", code: "withdrawn", certTestMode: false },
+          autostart: { state: "error", code: "probe_failed" },
+          control: { state: "error", code: "commit_failed" },
+        },
+      },
     ]);
   });
 

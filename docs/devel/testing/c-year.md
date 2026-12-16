@@ -8,14 +8,18 @@ budget of A§3.5.
 
 `packages/host/test/support/c-year.ts`, seeded, on a simulated clock:
 
-- the bridge (a service device with the base approval): the host's own `ControlClient` — `service`,
-  `status` with the 30-minute heartbeat, `bindings/<X>`, `events`, `questions.resolved`, the 7-day
-  cleanup; a preview at each turn-on (a section is turned on at the start and again once a month, a new
-  generation) and the questions, through the same port;
+- the bridge (a service device with the base approval): the host's own `ControlClient`, ticking every
+  30 simulated minutes — `service`, `status` with the heartbeat by E28 (on every unit, alone once
+  3 hours pass without one), `bindings/<X>`, `events`, `questions.resolved`, the 7-day cleanup; a
+  preview at each turn-on (a section is turned on at the start and again once a month, a new
+  generation) and the questions, written through it (`ControlClient.write`), so the heartbeat goes
+  with them too;
 - the root (the plugin): an answer to each question, a Snapshot of `C` once a week.
 
 8 sections, 20 transitions a day per binding (a complete check: `lastCompleteCheckAt` moves), 2
-questions a week per binding.
+questions a week per binding. `counts.heartbeats` in the figures is the bridge's units of the heartbeat
+alone (status's `heartbeatAt` and bindings' progress, nothing else); the job summary shows it with the
+units.
 
 ## What it measures
 
@@ -51,9 +55,10 @@ measured against the 350 MiB budget, which stays) is the one known failure, unti
 that lowers it lands and is re-pinned.
 
 The answer to the history budget is less writing, never fewer
-`control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and a
-binding's progress fields (`lastCompleteCheckAt`, `pending`) ride on the next unit it writes anyway, or on
-the heartbeat 30 minutes after the last unit.
+`control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and the
+bindings' progress fields (`lastCompleteCheckAt`, `pending`) ride on every unit it writes, or make one
+unit of their own only once 3 hours pass without one (E28). Before E28 the heartbeat came alone every
+30 idle minutes: 16,721 of the bridge's 20,096 units in the nightly year of 2026-12-06.
 
 The cold client runs in its own process with a 30-minute timeout (`COLD_TIMEOUT_MS`), far above the
 10 s budget: a slow cold connection still gives its figures before the budget check fails the run, and

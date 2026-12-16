@@ -31,6 +31,13 @@ export {
   LATE_CANCEL_DETAIL,
 } from "./exec.js";
 export {
+  MAX_SECTIONS,
+  type PairSection,
+  type PairSectionOptions,
+  pairSectionOp,
+  sectionsTaken,
+} from "./pair-section.js";
+export {
   QUESTION_KINDS,
   type QuestionDraft,
   Questions,

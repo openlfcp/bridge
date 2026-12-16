@@ -5,6 +5,8 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { openNodeInstallation } from "@openlfcp/storage-node";
+import { hostCheck } from "./app/check.js";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
 import { type AppIo, serveApp } from "./app/serve.js";
@@ -38,6 +40,7 @@ import {
   type Launchctl,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { bridgeBudget } from "./lfcp/budget.js";
 import { MigrationError, type MigrationRow, Migrations } from "./migration.js";
 import { needsAttention } from "./needs-attention.js";
 import {
@@ -380,15 +383,21 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
-    // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
-    connect: (emit, restart) =>
-      new BaseConnect({
+    // The Check window (E-008): this host's rows; autostart as the shell sent it.
+    check: hostCheck(rt.db),
+    // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C. Its
+    // pairing connects within the process's budget (A§5.2: ≤ 6 new connections a minute).
+    connect: (emit, restart) => {
+      const network = bridgeBudget.identityNetwork();
+      return new BaseConnect({
         db: rt.db,
         installations: rt.paths.installations,
         emit,
         log: env.err,
         connected: restart,
-      }),
+        open: (dir) => openNodeInstallation(dir, { network }),
+      });
+    },
     io: env.app ?? {
       input: process.stdin,
       write: (line) => process.stdout.write(`${line}\n`),

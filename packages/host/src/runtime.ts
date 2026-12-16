@@ -19,6 +19,7 @@ import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
 import { faultFromEnv } from "./fault.js";
 import { type Launchctl, launchctl } from "./launchd.js";
+import { bridgeBudget } from "./lfcp/budget.js";
 import type { MigrationPorts } from "./migration.js";
 import { installationPorts, machineProcess } from "./run/machine.js";
 import type { InstallationPorts } from "./run/process.js";
@@ -38,11 +39,22 @@ export interface RunningProcess {
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */
   connected?(): boolean | undefined;
+  /** Some server refused the upgrade with HTTP 429 (I18): Check's server_429. */
+  refused429?(): boolean;
   /**
    * The menu's answer to a question (IPC `answer`, E-042): the same control_exec admission as an
    * answer in `C`. The outcome of its row.
    */
   answer?(questionId: string, choice: string): Promise<{ state: string; code?: string }>;
+  /**
+   * The menu's [Try again] (IPC `retry`, E-008): op retry-helper through the same control_exec
+   * admission as one in `C`, with its limits (E-043). The outcome of its row.
+   */
+  retry?(bindingId: string): Promise<{ state: string; code?: string }>;
+  /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
+  controlWrites?():
+    | { readonly at?: number; readonly error?: string; readonly pending?: boolean }
+    | undefined;
   /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
   onQuestion?(listener: (e: QuestionEvent) => void): () => void;
 }
@@ -179,7 +191,7 @@ export async function machineRuntime(env: NodeJS.ProcessEnv = process.env): Prom
       }
       return undefined;
     },
-    openInstallations: () => installationPorts(db),
+    openInstallations: () => installationPorts(db, { budget: bridgeBudget }),
     startProcess: async (shuttingDown, app) => {
       const fault = faultFromEnv(env);
       // LFCP_BRIDGE_APP: set by the shell of LFCP Bridge.app to its bundle (A§2.1).

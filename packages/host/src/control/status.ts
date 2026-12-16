@@ -3,7 +3,7 @@
 // person has resolved them).
 //
 // This module only computes the fields. Their writer moves to E-030c: the runtime client of `C`
-// that publishes `service`/`status`/`bindings/<X>`, the 30-minute heartbeat, the write limit of
+// that publishes `service`/`status`/`bindings/<X>`, the heartbeat (E28), the write limit of
 // one per minute per binding (A§3.5) and the cleanup of the maps. E-030b has no code for them.
 
 import type { BridgeDatabase } from "../db/database.js";

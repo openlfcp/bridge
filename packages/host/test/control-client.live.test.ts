@@ -1,7 +1,7 @@
 // L2 of E-030c against the Rust reference server: the root's `C`, the bridge registered in it as
 // a service device with the base approval; the bridge's ControlClient publishes service, status
-// (the heartbeat only after 30 idle minutes) and a binding's status at most once a minute, one
-// unit per tick, reads requests, answers and cancels
+// (the heartbeat on every unit, alone only after 3 idle hours, E28) and a binding's status at
+// most once a minute, one unit per tick, reads requests, answers and cancels
 // through control_exec, carries a cancel to the effect by A§3.3, and cleans what is final for
 // 7 days while control_exec keeps the evidence. Skipped without LFCP_SERVER_BIN.
 
@@ -215,8 +215,8 @@ describe.skipIf(skip !== undefined)("ControlClient, live", { timeout: 180_000 },
         ["service.put", "binding.put", "status.put"],
       ]);
 
-      // ≤1 write a minute per binding (its lifecycle fields); no heartbeat rides on it: any unit
-      // is a sign of life, and the heartbeat comes alone 30 minutes after the last unit.
+      // ≤1 write a minute per binding (its lifecycle fields), the heartbeat with it; alone, the
+      // heartbeat comes 3 hours after the last unit (E28).
       const rename = (t: string) =>
         db.prepare("UPDATE bindings SET target_title = ? WHERE id = 'b1'").run(t);
       rename("One");
@@ -231,10 +231,16 @@ describe.skipIf(skip !== undefined)("ControlClient, live", { timeout: 180_000 },
         seen((s) => s.bindings[REF1]?.list === "One"),
       );
       expect(units.slice(1)).toEqual([
-        [{ intent: "binding.put", binding: REF1, fields: { list: "One" } }],
+        [
+          { intent: "binding.put", binding: REF1, fields: { list: "One" } },
+          { intent: "status.put", fields: { heartbeatAt: iso(T0 + BINDING_WRITE_MS) } },
+        ],
       ]);
-      expect(rootC.state()?.status?.heartbeatAt).toBe(iso(T0));
-      // 30 minutes after the heartbeat, but not after the last unit: no heartbeat.
+      await waitFor(
+        "the heartbeat with it",
+        seen((s) => s.status?.heartbeatAt === iso(T0 + BINDING_WRITE_MS)),
+      );
+      // 3 hours after the first unit, but not after the last: nothing.
       now = T0 + HEARTBEAT_MS;
       await client.tick();
       now = T0 + BINDING_WRITE_MS + HEARTBEAT_MS - 1000;
@@ -336,22 +342,36 @@ describe.skipIf(skip !== undefined)("ControlClient, live", { timeout: 180_000 },
         "requests cleaned",
         seen((s) => Object.values(rids).every((r) => !(r in s.requests) && !(r in s.events))),
       );
-      // Over the whole run: at most one unit carrying status or a binding at any one time, the
-      // binding written at most once a minute, and no heartbeat but the first one, the idle one
-      // and the one 8 idle days later.
-      const carrying = unitAt.filter((_, k) =>
-        units[k]?.some((i) => i.intent === "status.put" || i.intent === "binding.put"),
+      // Over the whole run: every unit carries the heartbeat of its tick (E28), a binding's
+      // lifecycle is written at most once a minute, and one unit only was the heartbeat alone.
+      // `C` stores no write of the value it holds, so each unit's heartbeat is later than the last.
+      const beats = units.map((u, k) => {
+        const hb = u.find((i) => i.intent === "status.put") as
+          | { fields: { heartbeatAt?: string } }
+          | undefined;
+        const at = Date.parse(hb?.fields.heartbeatAt ?? "");
+        expect(at - Date.parse(iso(unitAt[k] as number))).toBeGreaterThanOrEqual(0);
+        expect(at - Date.parse(iso(unitAt[k] as number))).toBeLessThan(1000);
+        return at;
+      });
+      for (let k = 1; k < beats.length; k++)
+        expect(beats[k]).toBeGreaterThan(beats[k - 1] as number);
+      await waitFor(
+        "the last unit's heartbeat in C",
+        seen((s) => Date.parse(String(s.status?.heartbeatAt)) === beats.at(-1)),
       );
-      expect(new Set(carrying).size).toBe(carrying.length);
-      const bindingAt = unitAt.filter((_, k) => units[k]?.some((i) => i.intent === "binding.put"));
+      const progress = new Set(["lastCompleteCheckAt", "pending"]);
+      const bindingAt = unitAt.filter((_, k) =>
+        units[k]?.some(
+          (i) => i.intent === "binding.put" && Object.keys(i.fields).some((f) => !progress.has(f)),
+        ),
+      );
       for (let k = 1; k < bindingAt.length; k++)
         expect((bindingAt[k] as number) - (bindingAt[k - 1] as number)).toBeGreaterThanOrEqual(
           BINDING_WRITE_MS,
         );
-      const beats = units
-        .flat()
-        .filter((i) => i.intent === "status.put" && "heartbeatAt" in i.fields);
-      expect(beats).toHaveLength(3);
+      const alone = units.filter((u) => u.length === 1 && u[0]?.intent === "status.put");
+      expect(alone).toHaveLength(1);
       const kept = db
         .prepare("SELECT id FROM control_exec ORDER BY id")
         .all()
