@@ -186,6 +186,7 @@ describe.skipIf(skip !== undefined)("the menu over IPC, live", { timeout: 180_00
         if (failCommits) throw new Error("injected: the unit did not go");
         return bridgeC.commit(intents, op);
       },
+      settled: (op) => bridgeC.settled?.(op) ?? Promise.resolve({ kind: "queued" }),
     };
     let state = "running";
     const errors: string[] = [];
@@ -350,6 +351,11 @@ describe.skipIf(skip !== undefined)("the menu over IPC, live", { timeout: 180_00
           .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('cert_gate', ?)")
           .run(JSON.stringify({ detail: "", macOS: "15.2", at: iso(now - 60_000), ...g }));
       gate({ state: "certified", reason: "certified", artifactSliceId: "s1" });
+      // B's writes count as healthy only once C acknowledged them.
+      await waitFor("C acknowledged B's writes", async () => {
+        await client.tick();
+        return client.writeState().pending === undefined;
+      });
       const ok = await check("k0");
       expect(ok).toMatchObject({
         tcc: { state: "ok" },
