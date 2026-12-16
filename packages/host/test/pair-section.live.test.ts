@@ -19,7 +19,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   autoApproveSection,
-  connectionNetwork,
   createIdentityResource,
   createPairingSession,
   fetchDeks,
@@ -32,6 +31,7 @@ import {
   signChain,
   storeDek,
   syncChain,
+  type UpgradeProbe,
   type WebSocketFactory,
 } from "@openlfcp/client";
 import { dataEpoch, generateResourceId, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
@@ -110,18 +110,28 @@ async function hosted(root: NodeInstallation, url: string, profile: string) {
   return { R, dek };
 }
 
-/** The connections a budget opens (every new WebSocket of its identity flows) and its 429s. */
+/**
+ * The bridge's connections to the server and its 429s: every WebSocket and upgrade probe of its
+ * identity flows (budget.webSocket, budget.probe) and of its C host (`counted`, budget.probe).
+ */
 class Recorded extends ConnectionBudget {
   readonly opened: number[] = [];
   readonly refusedAt: number[] = [];
-  override identityNetwork(o: { readonly webSocket?: WebSocketFactory } = {}) {
-    const inner = o.webSocket ?? platformWebSocket();
-    return super.identityNetwork({
-      webSocket: (u, p) => {
-        this.opened.push(Date.now());
-        return inner(u, p);
-      },
-    });
+  /** A factory whose sockets are recorded (the C host's: its slots are planned, not noted). */
+  counted(inner: WebSocketFactory = platformWebSocket()): WebSocketFactory {
+    return (u, p) => {
+      this.opened.push(Date.now());
+      return inner(u, p);
+    };
+  }
+  override webSocket(inner: WebSocketFactory): WebSocketFactory {
+    return super.webSocket(this.counted(inner));
+  }
+  override probe(inner: UpgradeProbe, stopped?: () => boolean): UpgradeProbe {
+    return super.probe((u, p) => {
+      this.opened.push(Date.now());
+      return inner(u, p);
+    }, stopped);
   }
   override rateLimited(retryAfterMs?: number): void {
     this.refusedAt.push(this.now());
@@ -213,14 +223,22 @@ async function world(url: string, name: string, sections: number, budget: Connec
   });
   if (created.kind !== "created") throw new Error(JSON.stringify(created));
 
-  // The bridge: B's C, the base installation in its database, its ControlClient.
+  // The bridge: B's C, the base installation in its database, its ControlClient; every
+  // connection within the one budget, as installationPorts wires it (run/machine.ts).
   const b = memory();
-  const network = connectionNetwork({ now: () => Date.now() });
+  const network = budget.identityNetwork();
   const chB = await network.connect(B.signer, url);
   const bChain = await syncChain(b.storage, chB, C);
   await fetchDeks(b.storage, b.secrets, chB, bChain, { signer: B.signer, agreement: B.agreement });
   chB.close();
-  const hostB = new SectionHost({ url, installation: B, ...b, tickMs: 100 });
+  const hostB = new SectionHost({
+    url,
+    installation: B,
+    ...b,
+    tickMs: 100,
+    budget,
+    ...(budget instanceof Recorded ? { webSocket: budget.counted() } : {}),
+  });
   const bridgeC = await hostB.openControl(C);
   hostB.start();
   await waitFor("B sees its approval", () => {
@@ -231,15 +249,29 @@ async function world(url: string, name: string, sections: number, budget: Connec
   db.prepare(
     "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('base', 'b', ?, ?, 'LFCP Bridge', 'x')",
   ).run(toHex(B.signer.descriptor.principalId), toHex(P));
-  /** Every unit the bridge writes to C, with its outcome. */
-  const units: { at: number; intents: string[]; kind: string }[] = [];
+  /** Every unit the bridge writes to C, with its outcome at the commit. */
+  const units: { at: number; op: string; intents: string[]; kind: string }[] = [];
   const port: ControlPort = {
     ...bridgeC,
     commit: async (intents, op) => {
       const r = await bridgeC.commit(intents, op);
-      units.push({ at: Date.now(), intents: intents.map((i) => i.intent), kind: r.kind });
+      units.push({ at: Date.now(), op, intents: intents.map((i) => i.intent), kind: r.kind });
       return r;
     },
+  };
+  /** The final status of each of B's batches in C, as the SDK reports it (a NACK: rejected). */
+  const batches = new Map<string, string>();
+  hostB.onBatch((r, s) => {
+    if (toHex(r) === toHex(C)) batches.set(s.operationId, s.rejection ? "rejected" : s.status);
+  });
+  /** The settled status of each unit (B's outbound queue of C empty). */
+  const settled = async () => {
+    await waitFor(
+      "B's C sent",
+      async () => (await b.storage.outbound.list(C)).length === 0,
+      60_000,
+    );
+    return units.map((u) => batches.get(u.op));
   };
   /** When pair-section ran, and how. */
   const runs: { at: number; out: string }[] = [];
@@ -250,6 +282,7 @@ async function world(url: string, name: string, sections: number, budget: Connec
     budget,
     write: (intents) => client.write(intents),
     written: (rid) => bridgeC.state()?.pairing[rid] !== undefined,
+    published: (rid) => bridgeC.state()?.events[rid]?.state,
   });
   const client: ControlClient = new ControlClient({
     db,
@@ -326,7 +359,7 @@ async function world(url: string, name: string, sections: number, budget: Connec
     root.close();
     db.close();
   };
-  return { db, C, X, rootC, toggle, event, approve, units, runs, close };
+  return { db, C, X, rootC, toggle, event, approve, units, settled, runs, close };
 }
 
 describe.skipIf(skip !== undefined)("pair-section, live", { timeout: 300_000 }, () => {
@@ -368,6 +401,12 @@ describe.skipIf(skip !== undefined)("pair-section, live", { timeout: 300_000 }, 
     await waitFor("capacity", () => w.event(nine.rid)?.state === "rejected", 60_000);
     expect(w.event(nine.rid)).toMatchObject({ state: "rejected", code: "capacity" });
     expect(w.rootC.state()?.pairing[nine.rid]).toBeUndefined();
+    // E11: a fresh request for the paired section makes no second D_X.
+    const again = await w.toggle(w.X[0] as ResourceId);
+    await waitFor("not_permitted", () => w.event(again.rid)?.state === "rejected", 60_000);
+    expect(w.event(again.rid)).toMatchObject({ state: "rejected", code: "not_permitted" });
+    expect(w.rootC.state()?.pairing[again.rid]).toBeUndefined();
+    expect(w.db.prepare("SELECT id FROM installations WHERE id <> 'base'").all()).toHaveLength(1);
     // The link's secret never reaches the bridge's database.
     const all = JSON.stringify(w.db.prepare("SELECT * FROM meta").all());
     expect(all).not.toContain(t.secret);
@@ -420,10 +459,12 @@ describe.skipIf(skip !== undefined)("pair-section, live", { timeout: 300_000 }, 
         budget.opened.filter((o) => o >= s && o < s + BUDGET_WINDOW_MS - 2000).length,
       ).toBeLessThanOrEqual(NEW_PER_MINUTE);
     expect(budget.refusedAt.length).toBeGreaterThan(0);
-    // C: no unit per retry (the executing{server_429} event once), none refused by its quota.
+    // C: no unit per retry (the executing{server_429} event once), none refused by its quota:
+    // every unit settled accepted (each was only queued at its commit: a NACK shows here).
     const during = w.units.filter((u) => u.intents.includes("event.put"));
     expect(during.length).toBeLessThanOrEqual(4);
     expect(w.units.filter((u) => u.kind === "rejected")).toEqual([]);
+    expect(await w.settled()).toEqual(w.units.map(() => "accepted"));
     await w.approve(t.rid, t.session);
     await waitFor("applied", () => w.event(t.rid)?.state === "applied", 120_000);
     await w.close();
