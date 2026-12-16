@@ -171,6 +171,8 @@ export class SectionHost {
   #stopDriver: (() => void) | null = null;
   #stopped = false;
   #started = false;
+  /** The upgrade probe's last answer: the server refused the upgrade with HTTP 429 (Check). */
+  #refused429 = false;
 
   constructor(options: SectionHostOptions) {
     this.#o = options;
@@ -182,6 +184,7 @@ export class SectionHost {
       () => this.#timers.now(),
       options.liveness ?? LIVENESS,
     );
+    const upgradeProbe = options.upgradeProbe ?? nodeUpgradeProbe();
     this.#client = new SyncClient({
       url: options.url,
       signer: options.installation.signer,
@@ -193,7 +196,11 @@ export class SectionHost {
       reconnect: this.#reconnect.policy,
       ...(options.antiEntropyMs === undefined ? {} : { antiEntropyMs: options.antiEntropyMs }),
       webSocket: this.#probe.factory,
-      upgradeProbe: options.upgradeProbe ?? nodeUpgradeProbe(),
+      upgradeProbe: async (url, protocols) => {
+        const r = await upgradeProbe(url, protocols);
+        this.#refused429 = r?.status === 429;
+        return r;
+      },
       // No snapshotPolicy: the bridge never publishes a Snapshot.
     });
     this.#client.on((e) => {
@@ -283,6 +290,11 @@ export class SectionHost {
   /** The connection is READY now. */
   get connected(): boolean {
     return this.#client.connectionState === "READY";
+  }
+
+  /** Not connected, and the last upgrade was refused with HTTP 429 (I18). */
+  get refused429(): boolean {
+    return this.#refused429 && !this.connected;
   }
 
   /** Drops the connection and reconnects at once (wake, a dead connection). */

@@ -52,10 +52,7 @@ const SIGNATURE_ERRORS: readonly GateReason[] = [
 /** The clock is behind when it is earlier than a time this host already recorded by this much. */
 const CLOCK_SLACK_MS = 5 * 60_000;
 
-/**
- * This host's probes. `server_429` is a code of the contract this host cannot see yet; autostart
- * (SMAppService) is the shell's row.
- */
+/** This host's probes; autostart (SMAppService) is the shell's row. */
 export function hostProbes(o: {
   readonly db: BridgeDatabase;
   readonly process: RunningProcess | undefined;
@@ -73,8 +70,10 @@ export function hostProbes(o: {
       const g = keptGate(o.db);
       if (g === undefined) return { state: "unknown", code: "not_checked" };
       const row = g.artifactSliceId === undefined ? {} : { artifactSliceId: g.artifactSliceId };
-      return SIGNATURE_ERRORS.includes(g.reason)
-        ? { state: "error", code: g.reason, ...row }
+      if (SIGNATURE_ERRORS.includes(g.reason)) return { state: "error", code: g.reason, ...row };
+      // The gate stops before the signature and nested code without an artifact manifest.
+      return g.reason === "no-artifact-manifest"
+        ? { state: "unknown", code: g.reason, ...row }
         : { state: "ok", ...row };
     },
     manifest: () => {
@@ -89,7 +88,8 @@ export function hostProbes(o: {
     server: () => {
       const c = p?.connected?.();
       if (c === undefined) return { state: "unknown", code: p ? "no_installation" : "not_running" };
-      return c ? { state: "ok" } : { state: "error", code: "unreachable" };
+      if (c) return { state: "ok" };
+      return { state: "error", code: p?.refused429?.() ? "server_429" : "unreachable" };
     },
     clock: () => {
       const gateAt = Date.parse(keptGate(o.db)?.at ?? "");
@@ -102,9 +102,11 @@ export function hostProbes(o: {
       const w = p?.controlWrites?.();
       if (w === undefined) return notRunning;
       const at = w.at === undefined ? {} : { at: w.at };
-      return w.error === undefined
-        ? { state: "ok", ...at }
-        : { state: "error", code: w.error, ...at };
+      if (w.error !== undefined) return { state: "error", code: w.error, ...at };
+      // No write yet, and none failed: nothing shows that writing works.
+      return w.at === undefined
+        ? { state: "unknown", code: "no_write" }
+        : { state: "ok", at: w.at };
     },
   };
 }

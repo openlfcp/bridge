@@ -537,6 +537,7 @@ export async function machineProcess(o: {
     transport: running.transport,
     exclusive: (fn) => running.exclusive(fn),
     connected: () => running.connected(),
+    refused429: () => running.refused429(),
     // The menu's answer goes to the `C` that asked the question (one per installation).
     answer: async (qid, choice) =>
       (await controls.find((c) => c.asked(qid))?.answer(qid, choice)) ?? {

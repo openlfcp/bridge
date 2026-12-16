@@ -30,11 +30,13 @@ const running = (o: {
   status: unknown;
   connected: boolean | undefined;
   writes: { at?: number; error?: string };
+  refused429?: boolean;
 }) =>
   ({
     stop: async () => {},
     transport: { status: () => o.status },
     connected: () => o.connected,
+    refused429: () => o.refused429 === true,
     controlWrites: () => o.writes,
   }) as unknown as RunningProcess;
 
@@ -88,6 +90,15 @@ describe("check: this host's rows", () => {
       certState: "withdrawn",
       certTestMode: false,
     });
+  });
+
+  it("a 429 upgrade is server_429; no manifest or no write yet is unknown, not ok", async () => {
+    gate({ state: "unavailable", reason: "no-artifact-manifest", at: "2026-12-16T11:00:00Z" });
+    const p = running({ status: { state: "ok" }, connected: false, writes: {}, refused429: true });
+    const r = await runCheck(hostProbes({ db, process: p, now: () => NOW }));
+    expect(r.server).toEqual({ state: "error", code: "server_429" });
+    expect(r.signature).toEqual({ state: "unknown", code: "no-artifact-manifest" });
+    expect(r.control).toEqual({ state: "unknown", code: "no_write" });
   });
 
   it("without a run process or a gate the rows are unknown, never ok", async () => {

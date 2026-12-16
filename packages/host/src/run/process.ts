@@ -55,6 +55,8 @@ export interface SectionHostPort extends LfcpReader {
   onBatch(listener: (resource: ResourceId, b: BatchStatus) => void): () => void;
   networkBack(): void;
   readonly connected: boolean;
+  /** The last upgrade was refused with HTTP 429 (SectionHost.refused429). */
+  readonly refused429?: boolean;
 }
 
 /** One installation of the bridge: its SectionHost, its access readiness, who it is. */
@@ -261,6 +263,11 @@ export class BridgeProcess {
   connected(): boolean | undefined {
     const all = [...this.#installations.values()];
     return all.length === 0 ? undefined : all.every((i) => i.host.connected);
+  }
+
+  /** Some installation's server refused its upgrade with HTTP 429 (Check, E-008). */
+  refused429(): boolean {
+    return [...this.#installations.values()].some((i) => i.host.refused429 === true);
   }
 
   /**

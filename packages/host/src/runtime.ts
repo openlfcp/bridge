@@ -38,6 +38,8 @@ export interface RunningProcess {
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */
   connected?(): boolean | undefined;
+  /** Some server refused the upgrade with HTTP 429 (I18): Check's server_429. */
+  refused429?(): boolean;
   /**
    * The menu's answer to a question (IPC `answer`, E-042): the same control_exec admission as an
    * answer in `C`. The outcome of its row.
