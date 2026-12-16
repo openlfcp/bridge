@@ -24,7 +24,9 @@ The host runs them one at a time, in order.
 |---|---|---|
 | `pause` | — | writes STOP (`db/stop.ts`): no effect runs until `resume`. Permanent, survives restarts |
 | `resume` | — | removes STOP; a run process that failed to start is tried again |
-| `answer` | `questionId`, `choice` | `not_implemented` until E-042 |
+| `answer` | `questionId`, `choice` | the same `control_exec` admission as an answer in `C` (E-042), under the host's author; works with Obsidian closed. `result.state`, or `failed` with the row's code (`already_answered`, `stale_generation`, …) |
+| `retry` | `bindingId` | the menu's [Try again] (E-008): op `retry-helper` through the same `control_exec` admission and limits (E-043: once per 15 minutes, needs-attention after three failures in 24 hours). Replied as `answer`; too soon is `failed` `not_permitted` |
+| `check` | — | the Check window: `result` has one row per check — `tcc`, `signature` (+ `artifactSliceId`), `server`, `clock`, `manifest` (+ `certState`, `certTestMode`), `autostart`, `control` (writes to `C`, + `at`) — each `{state: ok \| error \| unknown, code?}`. Codes: TCC reasons, gate reasons (`nested-cdhash`, `withdrawn`, …), `unreachable`, `server_429`, `clock_behind`, `commit_failed`, `rejected`; `probe_failed` when a check threw. The host leaves `autostart` `unknown` (SMAppService is the shell's) |
 | `export` | `path` (absolute, `.zip`) | writes the diagnostics zip (`diag-schema v1`, A§11) there; `result.path`. A relative path or another extension: `bad_arguments`. The path is never logged |
 | `remove` | `bindingId`, `ack?` (bool) | `not_implemented` until E-034 |
 | `shutdown` | `reason`: `update` \| `quit` \| `logout` | at once, also while the run process starts: no new effect or retry starts (not even inside the pass in flight), what is in flight finishes, exit 0. **Never writes STOP**: syncing continues at the next start |
@@ -49,7 +51,7 @@ repeats a field's value.
 |---|---|---|
 | `hello` | `version`, `pid` | first line, once |
 | `status` | `state`, `reason?`, `sections: [{bindingId, title, state}]` | after hello, and on every change of state |
-| `question` | `questionId`, `bindingId`, `kind`, `resolved?` | a question opens or goes away (E-042) |
+| `question` | `questionId`, `bindingId`, `kind`, `counts` (`{name: number}`), `items` (titles), `options` (the answers it takes), `actor?`, `resolved?` | a question opens or goes away (E-042) |
 | `needsAttention` | `bindingId`, `code` (architecture §7.3) or `null` | a binding starts or stops needing attention (E-043) |
 | `reply` | `id` (or `null` for an unreadable line), `ok`, `result?` / `error: {code, detail?}` | one per command line |
 | `pairing` | `state`: `code` (+ `code`) · `waiting` (+ `reason: network`) · `connected` · `failed` (+ `reason`: `rejected`, `expired`, `invalid_link`, `refused`, `already_connected`, `other_account`) | the base connection: the code window «Your code: … Confirm it in Obsidian.» → «Connected.»; `code` is sent again after a host restart while the request waits |
@@ -62,6 +64,9 @@ repeats a field's value.
 
 `error.code`: `bad_line`, `unknown_command`, `bad_arguments`, `not_implemented`,
 `shutting_down`, `failed`.
+
+Tests inject `check` failures through the host's check probes (`AppHostOptions.check`,
+`src/app/check.ts`); no injection code or switch ships in a release build.
 
 ## Shell side
 
