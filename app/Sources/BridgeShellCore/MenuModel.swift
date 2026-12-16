@@ -135,7 +135,7 @@ public enum MenuModel {
   /// partly-synced states are the host's `off` and `partly_synced`; E19 cases have no buttons but
   /// Export diagnostics and Contact support.
   public static func sectionRow(_ section: SectionStatus, _ s: ShellState) -> SectionRow {
-    let t = "“\(section.title)”"
+    let t = "“\(sectionName(section.title))”"
     let asked = s.openQuestions.values.filter { $0.bindingId == section.bindingId }
       .sorted { $0.questionId < $1.questionId }
     let row = { (what: String, detail: String?, buttons: [ShellButton], cards: [QuestionCard]) in
@@ -150,7 +150,7 @@ public enum MenuModel {
          ShellButton("Contact support", .contactSupport)], [])
     }
     if s.questions[section.bindingId] != nil {
-      let cards = asked.compactMap { QuestionCard.of($0, section: section.title) }
+      let cards = asked.compactMap { QuestionCard.of($0, list: section.title) }
       let helper = asked.contains { $0.kind.hasPrefix("helper-") }
       return row(helper ? "Reminders isn't responding" : "Needs your answer", nil, [], cards)
     }
@@ -160,7 +160,7 @@ public enum MenuModel {
     case "off":
       return row(
         "Off",
-        "Turn on again to continue with “LFCP · \(section.title)”. These reminders no longer"
+        "Turn on again to continue with “\(section.title)”. These reminders no longer"
           + " update; their alarms still fire.", [], [])
     case "partly_synced":
       return row(

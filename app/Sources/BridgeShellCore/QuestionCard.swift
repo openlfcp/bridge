@@ -30,11 +30,12 @@ public struct QuestionCard: Equatable {
   public let buttons: [ShellButton]
   public let footer: String?
 
-  /// The card of `q` in section `section`; nil for a kind this shell does not word (a newer host:
-  /// the row still says "Needs your answer", and the plugin can answer it).
-  public static func of(_ q: Question, section: String) -> QuestionCard? {
-    let s = "“\(section)”"
-    let list = "“LFCP · \(section)”"
+  /// The card of `q` on the list titled `list` (the host's section title, "LFCP · Work"); nil for a
+  /// kind this shell does not word (a newer host: the row still says "Needs your answer", and the
+  /// plugin can answer it).
+  public static func of(_ q: Question, list title: String) -> QuestionCard? {
+    let s = "“\(sectionName(title))”"
+    let list = "“\(title)”"
     let n = q.counts.values.reduce(0, +)
     let by = q.actor
     var note: String?
@@ -120,6 +121,12 @@ public struct QuestionCard: Equatable {
       buttons: buttons + [ShellButton("Decide later", .decideLater)],
       footer: "\(s) waits until you answer. Other sections keep syncing.")
   }
+}
+
+/// The section of a list title: the host names the list "LFCP · <section>" (bootstrap.ts).
+func sectionName(_ list: String) -> String {
+  for p in ["LFCP Verify · ", "LFCP · "] where list.hasPrefix(p) { return String(list.dropFirst(p.count)) }
+  return list
 }
 
 /// "1 reminder", "4 reminders".

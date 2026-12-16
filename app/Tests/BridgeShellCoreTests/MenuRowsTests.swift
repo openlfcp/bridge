@@ -12,7 +12,7 @@ final class QuestionCardTests: XCTestCase {
   }
 
   func testDeletedInRemindersSendsTheHostsOptions() throws {
-    let c = try XCTUnwrap(QuestionCard.of(q("unlink-deleted", ["deleted_in_apple": 4], ["accept", "recreate"]), section: "Work"))
+    let c = try XCTUnwrap(QuestionCard.of(q("unlink-deleted", ["deleted_in_apple": 4], ["accept", "recreate"]), list: "LFCP · Work"))
     XCTAssertEqual(c.text, "4 reminders were deleted in Reminders. Their tasks stay in “Work”.")
     XCTAssertEqual(c.note, "New reminders won't have the old notes, alarms or repeat settings.")
     XCTAssertEqual(c.examples, ["a", "b", "c", "d", "e"])
@@ -39,20 +39,20 @@ final class QuestionCardTests: XCTestCase {
       (q("unlink-moved", ["moved_out": 1], ["accept"]), "1 reminder was moved to another list and will stop syncing.", ["OK"]),
     ]
     for (question, text, buttons) in cases {
-      let c = QuestionCard.of(question, section: "Work")
+      let c = QuestionCard.of(question, list: "LFCP · Work")
       XCTAssertEqual(c?.text, text, question.kind)
       XCTAssertEqual(c?.buttons.map(\.title), buttons + ["Decide later"], question.kind)
     }
   }
 
   func testARestoreTheHostDoesNotOfferHasNoButton() {
-    let c = QuestionCard.of(q("unlink-deleted", ["deleted_in_apple": 4], ["accept"]), section: "Work")
+    let c = QuestionCard.of(q("unlink-deleted", ["deleted_in_apple": 4], ["accept"]), list: "LFCP · Work")
     XCTAssertEqual(c?.buttons.map(\.title), ["Stop syncing them", "Decide later"])
-    XCTAssertNil(QuestionCard.of(q("from-a-newer-host", [:], ["accept"]), section: "Work"))
+    XCTAssertNil(QuestionCard.of(q("from-a-newer-host", [:], ["accept"]), list: "LFCP · Work"))
   }
 
   func testHelperTryAgainSendsRetry() {
-    let c = QuestionCard.of(q("helper-unavailable", [:], ["retry"]), section: "Work")
+    let c = QuestionCard.of(q("helper-unavailable", [:], ["retry"]), list: "LFCP · Work")
     XCTAssertEqual(c?.text, "Reminders isn't responding.")
     XCTAssertEqual(c?.buttons, [
       ShellButton("Try again", .send(.retry(bindingId: "w"))),
@@ -66,7 +66,7 @@ final class SectionRowTests: XCTestCase {
   private func state(_ sections: [(String, String)]) -> ShellState {
     var s = ShellState()
     s.apply(.status(state: .running, reason: nil, sections: sections.map {
-      SectionStatus(bindingId: $0.0, title: $0.0.capitalized, state: $0.1)
+      SectionStatus(bindingId: $0.0, title: "LFCP · \($0.0.capitalized)", state: $0.1)
     }))
     return s
   }
@@ -77,7 +77,8 @@ final class SectionRowTests: XCTestCase {
     s.apply(.question(Question(questionId: "h1", bindingId: "misc", kind: "helper-stall", options: ["retry"])))
     let rows = s.sections.map { MenuModel.sectionRow($0, s) }
     XCTAssertEqual(rows.map(\.line), [
-      "Work · Off", "Home · Needs attention", "Club · Partly synced", "Misc · Reminders isn't responding",
+      "LFCP · Work · Off", "LFCP · Home · Needs attention", "LFCP · Club · Partly synced",
+      "LFCP · Misc · Reminders isn't responding",
     ])
     XCTAssertEqual(rows[0].detail, "Turn on again to continue with “LFCP · Work”. These reminders no longer update; their alarms still fire.")
     XCTAssertEqual(rows[1].detail, "“Home” needs attention: something needs a check by support. Other tasks and sections keep syncing where possible.")
@@ -86,7 +87,7 @@ final class SectionRowTests: XCTestCase {
     XCTAssertEqual(rows[2].buttons.map(\.action), [.exportDiagnostics])
     XCTAssertEqual(rows[3].cards.first?.buttons.first?.action, .send(.retry(bindingId: "misc")))
     s.apply(.question(Question(questionId: "h1", bindingId: "misc", kind: "helper-stall", resolved: true)))
-    XCTAssertEqual(MenuModel.sectionRow(s.sections[3], s).line, "Misc · Up to date")
+    XCTAssertEqual(MenuModel.sectionRow(s.sections[3], s).line, "LFCP · Misc · Up to date")
     XCTAssertTrue(s.openQuestions.isEmpty)
   }
 
