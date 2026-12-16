@@ -464,6 +464,11 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
        SELECT 'OTHER', binding_id, 'other-task', installation_id, direction, kind, '[]', '{}', '{}',
               'brg1:OTHER', 'refused', 'lfcp_rejected', created_at FROM intents WHERE id = ?`,
     ).run(i1.id);
+    // A refusal counts only while it owns a base (status.ts, cc30892).
+    db.prepare(
+      `INSERT INTO bases (binding_id, task_id, field, lfcp_proj_json, apple_proj_json, intent_id, updated_at)
+       VALUES ('b', 'other-task', 'title', 'null', 'null', 'OTHER', '2026-11-10T00:00:00.000Z')`,
+    ).run();
     expect(bindingStatus(db, "b")?.refused).toBe(2);
     person().edit(reminderRef(), { title: "C" });
     let again: Awaited<ReturnType<typeof sync>> | undefined;
