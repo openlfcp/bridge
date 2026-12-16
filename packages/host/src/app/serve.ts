@@ -134,6 +134,8 @@ export class AppHost {
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
   readonly #connect: Connector | undefined;
   #connectTimer: ReturnType<typeof setInterval> | undefined;
+  /** The connector's work in flight (open, tick): the shutdown waits for it (A§6.3). */
+  readonly #connecting = new Set<Promise<unknown>>();
   #ended!: (r: EndReason) => void;
   /** Resolves when the host has shut down in time (the process exits with 0 then). */
   readonly ended: Promise<EndReason>;
@@ -192,9 +194,22 @@ export class AppHost {
   #connectTick(): Promise<void> {
     if (this.#connect === undefined || this.#ending !== undefined) return Promise.resolve();
     const granted = this.#process?.transport?.status().state === "ok";
-    return this.#connect.tick(granted).catch((e: unknown) => {
-      this.#o.log(`app: connect failed: ${failure(e)}`);
-    });
+    return this.#track(
+      this.#connect.tick(granted).catch((e: unknown) => {
+        this.#o.log(`app: connect failed: ${failure(e)}`);
+      }),
+    );
+  }
+
+  /** Remembers a connector job until it settles; the shutdown awaits the set. */
+  #track<T>(job: Promise<T>): Promise<T> {
+    const done = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#connecting.add(done);
+    void done.then(() => this.#connecting.delete(done));
+    return job;
   }
 
   /** The run process stopped and started again, in the queue (a new base installation). */
@@ -413,7 +428,9 @@ export class AppHost {
         const connect = this.#connect !== undefined && c.url.startsWith("lfcp-bridge://connect");
         this.#o.log(`app: openURL received${connect ? " (connect)" : ""}`);
         // Not awaited: the request goes to the server (BaseConnect serializes its own steps).
-        if (connect) void this.#connect?.open(c.url).catch(() => undefined);
+        if (connect && this.#connect !== undefined) {
+          void this.#track(this.#connect.open(c.url)).catch(() => undefined);
+        }
         this.#ok(id, { handled: connect });
         return;
       }
@@ -488,6 +505,10 @@ export class AppHost {
       }
       // Without a run process nothing above waited for it; it never rejects.
       await this.#active;
+      // The connector's open and tick in flight finish before bridge.sqlite closes and run.lock
+      // is released; none starts now (#connectTick and openURL refuse once #ending is set). A
+      // job may start another one's tracking only before #ending, so the set only shrinks here.
+      while (this.#connecting.size > 0) await Promise.all([...this.#connecting]);
       clearTimeout(deadline);
       this.#ended(why);
     })();
