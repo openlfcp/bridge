@@ -114,7 +114,7 @@ export interface AppHostOptions {
   readonly connect?: (emit: (e: Event) => void, restart: () => Promise<void>) => Connector;
   readonly connectTickMs?: number;
   /** The Check window's rows (src/app/check.ts); without it check is not_implemented. */
-  readonly check?: (process: RunProcess | undefined) => Promise<CheckReport>;
+  readonly check?: (process: RunProcess | undefined, autostart?: string) => Promise<CheckReport>;
 }
 
 /** A safe detail for a failed command: the error's code, never its message (paths, values). */
@@ -467,7 +467,7 @@ export class AppHost {
           this.#fail(id, "not_implemented", c.cmd);
           return;
         }
-        this.#o.check(this.#process).then(
+        this.#o.check(this.#process, c.autostart).then(
           (report) => this.#ok(id, { ...report }),
           (e) => this.#fail(id, "failed", failure(e)),
         );

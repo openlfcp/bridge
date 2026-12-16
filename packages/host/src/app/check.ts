@@ -52,11 +52,12 @@ const SIGNATURE_ERRORS: readonly GateReason[] = [
 /** The clock is behind when it is earlier than a time this host already recorded by this much. */
 const CLOCK_SLACK_MS = 5 * 60_000;
 
-/** This host's probes; autostart (SMAppService) is the shell's row. */
+/** This host's probes; autostart is the SMAppService.Status the shell sent with `check`. */
 export function hostProbes(o: {
   readonly db: BridgeDatabase;
   readonly process: RunningProcess | undefined;
   readonly now: () => number;
+  readonly autostart?: string | undefined;
 }): CheckProbes {
   const p = o.process;
   const notRunning: CheckRow = { state: "unknown", code: "not_running" };
@@ -90,6 +91,10 @@ export function hostProbes(o: {
       if (c === undefined) return { state: "unknown", code: p ? "no_installation" : "not_running" };
       if (c) return { state: "ok" };
       return { state: "error", code: p?.refused429?.() ? "server_429" : "unreachable" };
+    },
+    autostart: () => {
+      if (o.autostart === undefined) return { state: "unknown", code: "not_checked" };
+      return o.autostart === "enabled" ? { state: "ok" } : { state: "error", code: o.autostart };
     },
     clock: () => {
       const gateAt = Date.parse(keptGate(o.db)?.at ?? "");

@@ -37,6 +37,10 @@ describe("parseCommand", () => {
       [{ cmd: "resume" }, { cmd: "resume" }],
       [{ cmd: "check" }, { cmd: "check" }],
       [
+        { cmd: "check", autostart: "requiresApproval" },
+        { cmd: "check", autostart: "requiresApproval" },
+      ],
+      [
         { cmd: "retry", bindingId: "b1" },
         { cmd: "retry", bindingId: "b1" },
       ],
@@ -109,6 +113,7 @@ describe("parseCommand", () => {
       { cmd: "export" },
       { cmd: "retry" },
       { cmd: "retry", bindingId: 7 },
+      { cmd: "check", autostart: 1 },
       { cmd: "remove", bindingId: "" },
       { cmd: "remove", bindingId: "b", ack: "yes" },
       { cmd: "shutdown" },

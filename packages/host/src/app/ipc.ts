@@ -6,7 +6,7 @@
 //
 //   shell → host   {"v":1,"id":"7","cmd":"pause"}
 //                  pause · resume · answer{questionId,choice} · export{path} · remove{bindingId,ack?}
-//                  shutdown{reason} · openURL{url} · retry{bindingId} · check
+//                  shutdown{reason} · openURL{url} · retry{bindingId} · check{autostart?}
 //                  codeIdentity{requestId, …}: the answer to codeCheck (A§9.1 (3)–(5), E-051b)
 //   host → shell   {"v":1,"type":"hello","version":"0.5.0","pid":123}          once, first
 //                  {"v":1,"type":"status","state":"running",…}
@@ -43,7 +43,7 @@ export type Command =
   /** The menu's [Try again] (E-008, A§7.2): op retry-helper on the binding, the limits of E-043. */
   | { readonly cmd: "retry"; readonly bindingId: string }
   /** The Check window's rows (E-008, A§11): reply.result is a CheckReport (src/app/check.ts). */
-  | { readonly cmd: "check" }
+  | { readonly cmd: "check"; readonly autostart?: string }
   | {
       readonly cmd: "codeIdentity";
       readonly requestId: string;
@@ -211,8 +211,12 @@ export function parseCommand(line: string): Parsed {
   switch (v.cmd) {
     case "pause":
     case "resume":
-    case "check":
       return done({ cmd: v.cmd });
+    case "check":
+      // autostart: the shell's SMAppService.Status (enabled, requiresApproval, …), A§2.3.
+      if (v.autostart === undefined) return done({ cmd: "check" });
+      if (!nonEmpty(v.autostart)) return bad("autostart");
+      return done({ cmd: "check", autostart: v.autostart });
     case "retry":
       if (!nonEmpty(v.bindingId)) return bad("bindingId");
       return done({ cmd: "retry", bindingId: v.bindingId });

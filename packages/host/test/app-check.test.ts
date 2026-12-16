@@ -49,13 +49,14 @@ describe("check: this host's rows", () => {
       artifactSliceId: "s1",
     });
     const p = running({ status: { state: "ok" }, connected: true, writes: { at: NOW - 1000 } });
-    expect(await runCheck(hostProbes({ db, process: p, now: () => NOW }))).toEqual({
+    const autostart = "enabled";
+    expect(await runCheck(hostProbes({ db, process: p, now: () => NOW, autostart }))).toEqual({
       tcc: { state: "ok" },
       signature: { state: "ok", artifactSliceId: "s1" },
       server: { state: "ok" },
       clock: { state: "ok" },
       manifest: { state: "ok", certState: "certified", certTestMode: false },
-      autostart: { state: "unknown", code: "not_checked" },
+      autostart: { state: "ok" },
       control: { state: "ok", at: NOW - 1000 },
     });
   });
@@ -73,12 +74,14 @@ describe("check: this host's rows", () => {
       connected: false,
       writes: { at: NOW - 1000, error: "commit_failed" },
     });
-    const r = await runCheck(hostProbes({ db, process: p, now: () => NOW }));
+    const autostart = "requiresApproval";
+    const r = await runCheck(hostProbes({ db, process: p, now: () => NOW, autostart }));
     expect(r).toMatchObject({
       tcc: { state: "error", code: "tcc_denied" },
       signature: { state: "error", code: "nested-cdhash", artifactSliceId: "s1" },
       server: { state: "error", code: "unreachable" },
       clock: { state: "error", code: "clock_behind" },
+      autostart: { state: "error", code: "requiresApproval" },
       control: { state: "error", code: "commit_failed" },
     });
     // The manifest row: a withdrawn certification.

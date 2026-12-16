@@ -22,8 +22,9 @@ public enum ShellCommand: Equatable, Sendable {
   case answer(questionId: String, choice: String)
   /// The menu's [Try again] on a binding (op retry-helper, its limits on the host's side).
   case retry(bindingId: String)
-  /// The Check window's rows; the reply comes as HostEvent.check.
-  case check
+  /// The Check window's rows, with the shell's SMAppService status (the autostart row, A§2.3);
+  /// the reply comes as HostEvent.check.
+  case check(autostart: LoginItemState?)
   case export(path: String)
   case remove(bindingId: String, ack: Bool)
   case shutdown(ShutdownReason)
@@ -51,7 +52,8 @@ public enum ShellCommand: Equatable, Sendable {
   public func line(id: String) -> String {
     var o: [String: Any] = ["v": IPC.version, "id": id, "cmd": name]
     switch self {
-    case .pause, .resume, .check: break
+    case .pause, .resume: break
+    case .check(let a): o["autostart"] = a?.rawValue
     case .retry(let b): o["bindingId"] = b
     case .answer(let q, let c):
       o["questionId"] = q

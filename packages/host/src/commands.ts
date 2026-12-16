@@ -381,8 +381,9 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
-    // The Check window (E-008): this host's rows; autostart is the shell's.
-    check: (p) => runCheck(hostProbes({ db: rt.db, process: p, now: Date.now })),
+    // The Check window (E-008): this host's rows; autostart as the shell sent it.
+    check: (p, autostart) =>
+      runCheck(hostProbes({ db: rt.db, process: p, now: Date.now, autostart })),
     // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
     connect: (emit, restart) =>
       new BaseConnect({
