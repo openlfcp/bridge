@@ -114,8 +114,24 @@ export interface QuestionEvent {
   /** The binding's local id. */
   readonly bindingId: string;
   readonly kind: string;
+  /** What the menu's card says (U П3), as `C.questions` holds it: counts, up to 5 examples. */
+  readonly counts: Readonly<Record<string, number>>;
+  readonly items: readonly string[];
+  /** Its buttons (questions.ts); "Decide later" is the client's own. */
+  readonly options: readonly string[];
+  /** Who changed it, when not the person (U П3 "Anna deleted …"). */
+  readonly actor?: string;
   readonly resolved: boolean;
 }
+
+type AskedQuestion = {
+  readonly binding: string;
+  readonly kind: string;
+  readonly items?: readonly string[];
+  readonly counts?: Readonly<Record<string, unknown>>;
+  readonly options?: readonly string[];
+  readonly actor?: string;
+};
 
 const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 /** Plain values compared as `C` holds them: uints may come back as bigints, keys in any order. */
@@ -197,6 +213,8 @@ export class ControlClient {
    * its first, `status.heartbeatAt` stands in.
    */
   #wroteAt: number | undefined;
+  /** Why the last unit to `C` failed; undefined once one is written (Check, E-008). */
+  #writeError: string | undefined;
   #queue: Promise<void> = Promise.resolve();
   #recovered = false;
   #cleanedAt = Number.NEGATIVE_INFINITY;
@@ -252,15 +270,27 @@ export class ControlClient {
     this.#o.onQuestion?.(e);
   }
 
+  /** The menu's event of question `qid` of `C` (uints may come back as bigints). */
+  #event(qid: string, q: AskedQuestion, resolved: boolean): QuestionEvent {
+    const counts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(q.counts ?? {}))
+      if (typeof v === "number" || typeof v === "bigint") counts[k] = Number(v);
+    return {
+      questionId: qid,
+      bindingId: this.#local(q.binding) ?? q.binding,
+      kind: q.kind,
+      counts,
+      items: [...(q.items ?? [])],
+      options: [...(q.options ?? [])],
+      ...(q.actor === undefined ? {} : { actor: q.actor }),
+      resolved,
+    };
+  }
+
   /** The questions `C` holds, as the menu should see them: ones asked before or by others too. */
   #sync(s: ServiceControlValidation): void {
     for (const [qid, q] of Object.entries(s.questions))
-      this.#tell({
-        questionId: qid,
-        bindingId: this.#local(q.binding) ?? q.binding,
-        kind: q.kind,
-        resolved: q.resolved !== undefined || q.superseded !== undefined,
-      });
+      this.#tell(this.#event(qid, q, q.resolved !== undefined || q.superseded !== undefined));
     for (const [qid, e] of [...this.#shown])
       if (s.questions[qid] === undefined) this.#tell({ ...e, resolved: true });
   }
@@ -271,17 +301,12 @@ export class ControlClient {
     for (const i of intents) {
       const q =
         i.intent === "question.create"
-          ? (i.question as { binding: string; kind: string })
+          ? (i.question as AskedQuestion)
           : i.intent === "question.resolve" || i.intent === "question.supersede"
             ? s.questions[i.qid]
             : undefined;
       if (q === undefined || !("qid" in i)) continue;
-      tell({
-        questionId: i.qid,
-        bindingId: this.#local(q.binding) ?? q.binding,
-        kind: q.kind,
-        resolved: i.intent !== "question.create",
-      });
+      tell(this.#event(i.qid, q, i.intent !== "question.create"));
     }
   }
 
@@ -474,10 +499,72 @@ export class ControlClient {
     return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
   }
 
+  /** Whether `binding` (a local id) is one of this `C`'s. */
+  owns(binding: string): boolean {
+    return (this.#bindings() as BindingRow[]).some((b) => b.id === binding);
+  }
+
+  /**
+   * The menu's [Try again] (IPC `retry`, E-008): op retry-helper on `binding` through the same
+   * admission and handler as a request in `C` (its limits, A§7.2), under a host id. The outcome
+   * of the row (control_exec).
+   */
+  async retry(binding: string): Promise<{ state: string; code?: string }> {
+    const s = this.#o.port.state();
+    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
+    if (s === undefined || b === undefined) return { state: "rejected", code: "unknown_binding" };
+    const now = this.#now();
+    const id = generateObjectId({ now });
+    const at = iso(now);
+    const r = this.#menuRequest("retry-helper", b.r, b.g, at);
+    const h = this.#o.ops?.["retry-helper"];
+    let row = this.#exec.admit(
+      { kind: "request", id, op: r.op, binding, generation: b.g, author: MENU_AUTHOR },
+      {
+        check: () =>
+          h === undefined ? { state: "rejected", code: "unsupported_op" } : h.check?.(r, binding),
+        plan: () => h?.plan?.(r, binding, id) ?? [],
+        now: at,
+      },
+    ).row;
+    if (row.state === "accepted") {
+      this.#run(row, s);
+      await this.#running.get(row.id);
+      row = this.#exec.get(row.id) ?? row;
+    }
+    void this.tick();
+    return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
+  }
+
+  /** A request of the menu, never in `C`, as its handler reads one. */
+  #menuRequest(op: string, hex: string, generation: number, at: string): ServiceControlRequest {
+    const binding = resourceRef(hex);
+    return {
+      op,
+      ...(binding === undefined ? {} : { binding }),
+      generation,
+      args: {},
+      client: { app: MENU_AUTHOR, protocol: 1 },
+      at,
+    };
+  }
+
+  /** The last unit written to `C` (Check, E-008): when, and the error of a later failed one. */
+  writeState(): { readonly at?: number; readonly error?: string } {
+    const at = this.#lastWrite();
+    return {
+      ...(at === undefined ? {} : { at }),
+      ...(this.#writeError === undefined ? {} : { error: this.#writeError }),
+    };
+  }
+
   #run(row: ExecRow, s: ServiceControlValidation): void {
     if (this.#running.has(row.id) || this.#stopping) return;
     if ((this.#retry.get(row.id)?.at ?? Number.NEGATIVE_INFINITY) > this.#now()) return;
-    const entry = row.kind === "request" ? s.requests[row.id] : this.#answerOf(row, s);
+    const entry =
+      row.kind === "request"
+        ? (s.requests[row.id] ?? this.#menuRequestOf(row))
+        : this.#answerOf(row, s);
     const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#answer;
     if (entry === undefined || h === undefined) return;
     const effect = () =>
@@ -509,6 +596,15 @@ export class ControlClient {
         if (!this.#stopped && !waiting) void this.tick();
       });
     this.#running.set(row.id, p);
+  }
+
+  /** The request of a menu row (`retry`), again from control_exec: after a repeat, a restart. */
+  #menuRequestOf(row: ExecRow): ServiceControlRequest | undefined {
+    if (row.author !== MENU_AUTHOR || row.op === null || row.generation === null) return undefined;
+    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
+    return b === undefined
+      ? undefined
+      : this.#menuRequest(row.op, b.r, row.generation, row.receivedAt);
   }
 
   /**
@@ -779,8 +875,18 @@ export class ControlClient {
   }
 
   async #commit(intents: readonly ServiceControlIntent[]): Promise<void> {
-    const r = await this.#o.port.commit(intents, `brg-c:${randomUUID()}`);
-    if (r.kind === "rejected") throw new Error(`C refused the change: ${JSON.stringify(r)}`);
+    let r: { kind: string };
+    try {
+      r = await this.#o.port.commit(intents, `brg-c:${randomUUID()}`);
+    } catch (e) {
+      this.#writeError = "commit_failed";
+      throw e;
+    }
+    if (r.kind === "rejected") {
+      this.#writeError = "rejected";
+      throw new Error(`C refused the change: ${JSON.stringify(r)}`);
+    }
+    this.#writeError = undefined;
     this.#wroteAt = this.#now();
     this.#o.db
       .prepare(

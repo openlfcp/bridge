@@ -14,6 +14,9 @@
 // | export{path}     | the diagnostics zip (src/diag/export.ts) at path: absolute, .zip         |
 // | answer{questionId,choice} | the run process's answer (E-042): the same control_exec      |
 // |                  | admission as an answer in `C`; ok with its state, or failed{code}       |
+// | retry{bindingId} | the menu's [Try again] (E-008): op retry-helper through the same         |
+// |                  | control_exec, with its limits (E-043); replied as answer                 |
+// | check            | the Check window (src/app/check.ts): ok with result, one row per check   |
 // | remove           | not_implemented until E-034                                             |
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
@@ -32,6 +35,7 @@ import type { CodeIdentity } from "../artifact/gate.js";
 import { resume, stop, stopState } from "../db/stop.js";
 import { EXIT } from "../exit.js";
 import type { RunningProcess } from "../runtime.js";
+import type { CheckReport } from "./check.js";
 import {
   type Command,
   type ErrorCode,
@@ -109,6 +113,8 @@ export interface AppHostOptions {
    */
   readonly connect?: (emit: (e: Event) => void, restart: () => Promise<void>) => Connector;
   readonly connectTickMs?: number;
+  /** The Check window's rows (src/app/check.ts); without it check is not_implemented. */
+  readonly check?: (process: RunProcess | undefined) => Promise<CheckReport>;
 }
 
 /** A safe detail for a failed command: the error's code, never its message (paths, values). */
@@ -435,14 +441,19 @@ export class AppHost {
         // Taken before the queue (the constructor); a late one is only acknowledged.
         this.#ok(id);
         return;
-      case "answer": {
+      case "answer":
+      case "retry": {
         const p = this.#process;
-        if (p?.answer === undefined) {
+        const run =
+          c.cmd === "answer"
+            ? p?.answer?.bind(p, c.questionId, c.choice)
+            : p?.retry?.bind(p, c.bindingId);
+        if (run === undefined) {
           this.#fail(id, "not_implemented", c.cmd);
           return;
         }
         // Not behind the queue's wait: the admission is synchronous in the run process.
-        p.answer(c.questionId, c.choice).then(
+        run().then(
           (r) =>
             r.state === "rejected" || r.state === "stale" || r.state === "failed"
               ? this.#fail(id, "failed", r.code ?? r.state)
@@ -451,6 +462,16 @@ export class AppHost {
         );
         return;
       }
+      case "check":
+        if (this.#o.check === undefined) {
+          this.#fail(id, "not_implemented", c.cmd);
+          return;
+        }
+        this.#o.check(this.#process).then(
+          (report) => this.#ok(id, { ...report }),
+          (e) => this.#fail(id, "failed", failure(e)),
+        );
+        return;
       case "remove":
         this.#fail(id, "not_implemented", c.cmd);
         return;
@@ -521,6 +542,7 @@ export async function serveApp(o: {
   readonly exit?: (code: number) => void;
   readonly exportDiagnostics?: AppHostOptions["exportDiagnostics"];
   readonly connect?: AppHostOptions["connect"];
+  readonly check?: AppHostOptions["check"];
   /** support.sock (src/app/support.ts) and its commands. */
   readonly support?: {
     readonly path: string;
@@ -547,6 +569,7 @@ export async function serveApp(o: {
     ...(o.support === undefined ? {} : { support: o.support.run }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
+    ...(o.check === undefined ? {} : { check: o.check }),
   });
   // Not fatal: the menu works without it; support sees the log line.
   const server =

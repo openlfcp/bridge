@@ -12,6 +12,7 @@ import type {
 } from "@openlfcp/shared-objects/service-control";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { retryHelperOp } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
 import {
   type BridgeDatabase,
@@ -515,7 +516,7 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.questions[qid]?.superseded).toEqual({ by: "answered" });
   });
 
-  it("the menu's IPC answer: the shell's answer command reaches the same admission", async () => {
+  it("the menu's IPC answer, Obsidian closed: the shell's answer command reaches the same admission, applied in C", async () => {
     const events: Record<string, unknown>[] = [];
     let tell: ((e: unknown) => void) | undefined;
     const { c, cc, qid } = await setup((e) => tell?.(e));
@@ -557,8 +558,15 @@ describe("E-042: questions in C, answers through control_exec", () => {
         error: { code: "failed", detail: "already_answered" },
       },
     ]);
-    expect(new ControlExec(db).answerTo(qid)).toMatchObject({ author: MENU_AUTHOR });
-    expect(c.s.questions[qid]?.resolved).toMatchObject({ choice: "accept" });
+    const row = new ControlExec(db).answerTo(qid);
+    expect(row).toMatchObject({ author: MENU_AUTHOR, state: "applied" });
+    // No plugin client wrote anything: the answer is the host's, never an entry of C.answers.
+    expect(c.s.answers).toEqual({});
+    expect(c.s.questions[qid]?.resolved).toEqual({
+      answerId: row?.id,
+      choice: "accept",
+      at: expect.any(String),
+    });
     // The shell hears the question gone.
     expect(events.filter((e) => e.type === "question")).toEqual([
       {
@@ -567,9 +575,77 @@ describe("E-042: questions in C, answers through control_exec", () => {
         questionId: qid,
         bindingId: "b1",
         kind: "unlink-deleted",
+        counts: { deleted_in_apple: 2 },
+        items: [],
+        options: ["accept", "recreate"],
         resolved: true,
       },
     ]);
+  });
+
+  it("the menu's IPC retry: [Try again] lifts helper_unavailable through control_exec, within TryAgain's limits", async () => {
+    const events: Record<string, unknown>[] = [];
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: c.port,
+      questions: new Questions(db),
+      ops: { "retry-helper": retryHelperOp({ db }) },
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    holds.set("b1", "helper_unavailable");
+    await cc.tick();
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const host = new AppHost({
+      home,
+      version: "0.6.0-test",
+      pid: 1,
+      exit: () => {},
+      start: async () => ({ stop: async () => {}, retry: (b) => cc.retry(b) }),
+      sections: () => [],
+      write: (l) => events.push(JSON.parse(l)),
+      log: () => {},
+    });
+    await host.begin();
+    const send = async (cmd: Record<string, unknown>) => {
+      host.input(`${JSON.stringify({ v: 1, ...cmd })}\n`);
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    };
+    await send({ id: "1", cmd: "retry", bindingId: "b1" });
+    expect(holds.has("b1", "helper_unavailable")).toBe(false);
+    // Held again at once: the next try is too soon (once per 15 minutes).
+    holds.set("b1", "helper_unavailable");
+    await send({ id: "2", cmd: "retry", bindingId: "b1" });
+    await send({ id: "3", cmd: "retry", bindingId: "nope" });
+    expect(holds.has("b1", "helper_unavailable")).toBe(true);
+    expect(events.filter((e) => e.type === "reply")).toEqual([
+      { v: 1, type: "reply", id: "1", ok: true, result: { state: "applied" } },
+      {
+        v: 1,
+        type: "reply",
+        id: "2",
+        ok: false,
+        error: { code: "failed", detail: "not_permitted" },
+      },
+      {
+        v: 1,
+        type: "reply",
+        id: "3",
+        ok: false,
+        error: { code: "failed", detail: "unknown_binding" },
+      },
+    ]);
+    const rows = db
+      .prepare("SELECT op, author, state FROM control_exec WHERE kind = 'request' ORDER BY rowid")
+      .all();
+    expect(rows).toEqual([
+      { op: "retry-helper", author: MENU_AUTHOR, state: "applied" },
+      { op: "retry-helper", author: MENU_AUTHOR, state: "rejected" },
+    ]);
+    expect(c.s.requests).toEqual({});
   });
 
   it("question and menu answer ids are UUIDv7 (SERVICE-CONTROL-PROFILE-01 Uuid)", async () => {
@@ -647,7 +723,15 @@ describe("E-042: questions in C, answers through control_exec", () => {
       status: () => ({ state: "running" }),
     });
     const { qid } = asked(c);
-    const open = { questionId: qid, bindingId: "b1", kind: "unlink-deleted", resolved: false };
+    const open = {
+      questionId: qid,
+      bindingId: "b1",
+      kind: "unlink-deleted",
+      counts: { deleted_in_apple: 2 },
+      items: [],
+      options: ["accept", "recreate"],
+      resolved: false,
+    };
     await later.tick();
     expect(told).toEqual([open]);
     expect(later.openQuestions()).toEqual([open]);

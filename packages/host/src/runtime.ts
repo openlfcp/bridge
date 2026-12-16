@@ -43,6 +43,13 @@ export interface RunningProcess {
    * answer in `C`. The outcome of its row.
    */
   answer?(questionId: string, choice: string): Promise<{ state: string; code?: string }>;
+  /**
+   * The menu's [Try again] (IPC `retry`, E-008): op retry-helper through the same control_exec
+   * admission as one in `C`, with its limits (E-043). The outcome of its row.
+   */
+  retry?(bindingId: string): Promise<{ state: string; code?: string }>;
+  /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
+  controlWrites?(): { readonly at?: number; readonly error?: string } | undefined;
   /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
   onQuestion?(listener: (e: QuestionEvent) => void): () => void;
 }
