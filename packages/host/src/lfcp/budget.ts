@@ -18,10 +18,11 @@
 // WebSocket actually opened takes a slot.
 //
 // The SDK's upgrade probe (asking why a WebSocket failed before it opened) is one more upgrade
-// request, which the server may accept: it takes a slot. When the failed WebSocket took the last
-// slot of the minute, the probe waits for room, so a 429 there still moves the backoff on and
-// gives its Retry-After; the SDK holds the connection CONNECTING meanwhile. While a 429 backoff
-// runs, or once its session is stopped, the failure is reported without the probe.
+// request, which the server may accept: it takes a slot, and it is made at once or not at all
+// (a later one could miss a 429 that has since cleared). When the failed WebSocket took the last
+// slot of the minute, there is no room for it: the failure is taken for a 429 (the server's limit
+// is the likely cause there), so the jittered backoff still starts. While a 429 backoff runs, or
+// once its session is stopped, the failure is reported without the probe.
 
 import {
   connectionNetwork,
@@ -39,8 +40,6 @@ export const BUDGET_WINDOW_MS = 62_000;
 export const LATE_MS = BUDGET_WINDOW_MS - 60_000;
 export const JITTER_MIN_MS = 5000;
 export const JITTER_MAX_MS = 5 * 60_000;
-/** How often an upgrade probe waiting for room checks whether its session stopped. */
-const PROBE_POLL_MS = 1000;
 
 /** Full jitter after the `n`-th 429 in a row (n ≥ 1): uniform in [5 s, min(5 min, 5 s · 2ⁿ)]. */
 export function fullJitter(n: number, random: () => number = Math.random): number {
@@ -156,18 +155,17 @@ export class ConnectionBudget {
   }
 
   /**
-   * The upgrade probe within the budget: it waits until a connection made now would be within
-   * the budget (it takes the slot), and it tells the budget about a 429. While a 429 backoff
-   * runs, or once `stopped()`, nothing is learnt (undefined).
+   * The upgrade probe within the budget: made now when a connection made now would be within the
+   * budget (it takes the slot), and it tells the budget about a 429. Without room (the failed
+   * WebSocket took the minute's last slot), the failure counts as a 429 and nothing is learnt
+   * (undefined). While a 429 backoff runs, or once `stopped()`, nothing is learnt either.
    */
   probe(inner: UpgradeProbe, stopped: () => boolean = () => false): UpgradeProbe {
     return async (url, protocols) => {
-      for (;;) {
-        if (stopped() || this.#quietUntil > this.now()) return undefined;
-        const wait = this.#earliest(0) - this.now();
-        // No await between this check and the probe's slot.
-        if (wait <= 0) break;
-        await this.#sleep(Math.min(wait, PROBE_POLL_MS));
+      if (stopped() || this.#quietUntil > this.now()) return undefined;
+      if (this.#earliest(0) > this.now()) {
+        this.rateLimited();
+        return undefined;
       }
       this.note();
       const r = await inner(url, protocols);

@@ -2,8 +2,8 @@
 // limit lowered below the bridge's: four sessions sharing one budget, each reconnecting fast,
 // open at most 6 new WebSockets in any minute; each 429 leaves a full-jitter backoff within
 // 5 s…5 min, and no WebSocket is opened inside it. The upgrade probes (a second upgrade after a
-// failed one) count as new connections too; a WebSocket refused on the minute's last slot is
-// still probed once there is room, so its 429 counts. The jitter draws are fixed at the middle of their
+// failed one) count as new connections too; a WebSocket refused on the minute's last slot is not
+// probed (no room) but counted as a 429 at once. The jitter draws are fixed at the middle of their
 // range, so the second minute's connections come within the test's 90 s. Skipped without
 // LFCP_SERVER_BIN; takes about 90 s.
 
@@ -56,10 +56,9 @@ describe.skipIf(skip !== undefined)(
       const opened: number[] = [];
       /** WebSockets that failed before they opened; whether the minute's slots were all taken. */
       const failed: { at: number; full: boolean }[] = [];
-      const probed: number[] = [];
       // Two connections of the bridge's other flows this minute: the four sessions take the
-      // minute's last slots, so the WebSockets the server refuses are probed only once there is
-      // room, and their 429s still count.
+      // minute's last slots, so the WebSockets the server refuses there are not probed, and
+      // their failures count as 429s.
       const start = Date.now();
       for (let i = 0; i < NEW_PER_MINUTE - 4; i++) {
         budget.note();
@@ -89,7 +88,6 @@ describe.skipIf(skip !== undefined)(
           },
           upgradeProbe: (u, p) => {
             opened.push(Date.now());
-            probed.push(Date.now());
             return nodeUpgradeProbe()(u, p);
           },
         });
@@ -111,13 +109,16 @@ describe.skipIf(skip !== undefined)(
         expect(b).toBeGreaterThanOrEqual(JITTER_MIN_MS);
         expect(b).toBeLessThanOrEqual(JITTER_MAX_MS);
       }
-      // The WebSockets refused on the minute's last slots were probed a window later, within the
-      // budget, and their 429s held the next connections back.
+      // A WebSocket refused on the minute's last slot is not probed (no room) but counts as a 429
+      // at once: right after it, a 429 backoff runs (its own, or one already running).
       const lastSlots = failed.filter((f) => f.full && f.at < start + 30_000);
       expect(lastSlots.length).toBeGreaterThan(0);
-      const later = start + BUDGET_WINDOW_MS - 2000;
-      expect(probed.filter((t) => t >= later).length).toBeGreaterThanOrEqual(lastSlots.length);
-      expect(budget.refusedAt.filter((t) => t >= later).length).toBeGreaterThan(0);
+      for (const f of lastSlots)
+        expect(
+          budget.refusedAt.some(
+            (t, i) => t <= f.at + 1000 && t + (budget.backoffs[i] as number) > f.at + 1000,
+          ),
+        ).toBe(true);
       budget.refusedAt.forEach((t, i) => {
         const next = opened.find((o) => o > t);
         if (next !== undefined)

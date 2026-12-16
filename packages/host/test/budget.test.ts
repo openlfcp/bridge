@@ -149,15 +149,7 @@ describe("ConnectionBudget", () => {
 
   it("makes the upgrade probe only within the budget, and it takes a slot", async () => {
     const c = clock();
-    const slept: number[] = [];
-    const b = new ConnectionBudget({
-      now: c.now,
-      random: () => 0,
-      sleep: async (ms) => {
-        slept.push(ms);
-        c.advance(ms);
-      },
-    });
+    const b = new ConnectionBudget({ now: c.now, random: () => 0 });
     let probes = 0;
     const probe = b.probe(async () => {
       probes++;
@@ -168,29 +160,38 @@ describe("ConnectionBudget", () => {
     // Inside the 429's backoff: no probe.
     expect(await probe("wss://server.test/", [])).toBeUndefined();
     expect(probes).toBe(1);
-    // After it, with the failed WebSocket on the minute's last slot: the probe waits for room,
-    // and its 429 still moves the backoff on, with its Retry-After.
+    // After it, with the failed WebSocket on the minute's last slot: no probe (no room), and the
+    // failure counts as a 429, so the backoff still moves on.
     c.advance(120_000);
     while (b.planned.length < NEW_PER_MINUTE) b.note();
-    const full = c.now();
-    expect((await probe("wss://server.test/", []))?.status).toBe(429);
-    expect(probes).toBe(2);
-    expect(b.refused).toBe(2);
-    expect(c.now()).toBe(full + BUDGET_WINDOW_MS);
-    expect(densest(b.planned)).toBeLessThanOrEqual(NEW_PER_MINUTE);
-    expect(b.reserve()).toBe(120_000);
+    expect(await probe("wss://server.test/", [])).toBeUndefined();
+    expect([probes, b.refused, b.planned.length]).toEqual([1, 2, NEW_PER_MINUTE]);
+    expect(b.quietUntil - c.now()).toBeGreaterThanOrEqual(JITTER_MIN_MS);
   });
 
-  it("gives up an upgrade probe waiting for room once its session is stopped", async () => {
+  it("backs off a WebSocket failed on a staggered window's last slot", async () => {
     const c = clock();
-    let stopped = false;
-    const b = new ConnectionBudget({
-      now: c.now,
-      sleep: async (ms) => {
-        c.advance(ms);
-        stopped = true;
-      },
+    const b = new ConnectionBudget({ now: c.now, random: () => 0.5 });
+    let probes = 0;
+    const probe = b.probe(async () => {
+      probes++;
+      return undefined;
     });
+    for (let i = 0; i < NEW_PER_MINUTE - 1; i++) b.note();
+    c.advance(BUDGET_WINDOW_MS - 1000);
+    // The last slot: its WebSocket is refused by a limit that clears half a second later.
+    b.note();
+    const last = c.now();
+    c.advance(500);
+    expect(await probe("wss://server.test/", [])).toBeUndefined();
+    expect([probes, b.refused]).toEqual([0, 1]);
+    // The next connection waits the 429's jittered backoff, not only for the window's room.
+    expect(c.now() + b.reserve() - last).toBeGreaterThanOrEqual(JITTER_MIN_MS);
+  });
+
+  it("makes no upgrade probe once its session is stopped", async () => {
+    const c = clock();
+    const b = new ConnectionBudget({ now: c.now });
     for (let i = 0; i < NEW_PER_MINUTE; i++) b.note();
     let probes = 0;
     const probe = b.probe(
@@ -198,7 +199,7 @@ describe("ConnectionBudget", () => {
         probes++;
         return { status: 429 } as never;
       },
-      () => stopped,
+      () => true,
     );
     expect(await probe("wss://server.test/", [])).toBeUndefined();
     expect([probes, b.refused, b.planned.length]).toEqual([0, 0, NEW_PER_MINUTE]);
