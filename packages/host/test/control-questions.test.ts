@@ -648,6 +648,23 @@ describe("E-042: questions in C, answers through control_exec", () => {
     expect(c.s.requests).toEqual({});
   });
 
+  it("the menu's retry runs while C is unreadable (the helper is local)", async () => {
+    const c = fakeC();
+    const cc = new ControlClient({
+      db,
+      installation: "i1",
+      port: { ...c.port, state: () => undefined },
+      questions: new Questions(db),
+      ops: { "retry-helper": retryHelperOp({ db }) },
+      service: () => ({ instance: "x" }),
+      status: () => ({ state: "running" }),
+    });
+    holds.set("b1", "helper_unavailable");
+    expect(await cc.retry("b1")).toEqual({ state: "applied" });
+    expect(holds.has("b1", "helper_unavailable")).toBe(false);
+    expect(await cc.retry("nope")).toEqual({ state: "rejected", code: "unknown_binding" });
+  });
+
   it("question and menu answer ids are UUIDv7 (SERVICE-CONTROL-PROFILE-01 Uuid)", async () => {
     const { cc, qid } = await setup();
     const v7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

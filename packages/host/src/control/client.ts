@@ -512,7 +512,8 @@ export class ControlClient {
   async retry(binding: string): Promise<{ state: string; code?: string }> {
     const s = this.#o.port.state();
     const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
-    if (s === undefined || b === undefined) return { state: "rejected", code: "unknown_binding" };
+    // A local op: it runs while `C` is unreadable too (the binding's row is the host's own).
+    if (b === undefined) return { state: "rejected", code: "unknown_binding" };
     const now = this.#now();
     const id = generateObjectId({ now });
     const at = iso(now);
@@ -558,13 +559,13 @@ export class ControlClient {
     };
   }
 
-  #run(row: ExecRow, s: ServiceControlValidation): void {
+  #run(row: ExecRow, s: ServiceControlValidation | undefined): void {
     if (this.#running.has(row.id) || this.#stopping) return;
     if ((this.#retry.get(row.id)?.at ?? Number.NEGATIVE_INFINITY) > this.#now()) return;
     const entry =
       row.kind === "request"
-        ? (s.requests[row.id] ?? this.#menuRequestOf(row))
-        : this.#answerOf(row, s);
+        ? (s?.requests[row.id] ?? this.#menuRequestOf(row))
+        : s && this.#answerOf(row, s);
     const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#answer;
     if (entry === undefined || h === undefined) return;
     const effect = () =>
