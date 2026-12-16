@@ -190,6 +190,8 @@ export class BaseConnect {
         // as for that base. Not known (the server not reachable): nothing ends, ask again later.
         const was = await this.#poll(h);
         if (was === "connected" || was === "consumed") return this.#answerBase(l, h);
+        // A shutdown began during the poll: the older attempt stays, nothing new starts (A§6.3).
+        if (this.#closed) return "waiting";
         if (was === "unsettled") {
           this.#o.emit({ type: "pairing", state: "waiting", reason: "network" });
           return "waiting";
@@ -262,6 +264,7 @@ export class BaseConnect {
     }
     const link = this.#link;
     if (link?.attempt !== h.attempt) return "waiting";
+    if (this.#closed) return "waiting";
     const node = await this.#node(h);
     let r: Awaited<ReturnType<typeof requestPairing>>;
     try {
