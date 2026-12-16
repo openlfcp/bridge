@@ -9,7 +9,7 @@ questions in the UI for these cases are planned for 0.7.
 The runbook follows the recovery matrix of the architecture (§7.3), row by row. The commands in the
 code blocks are executed by the L2 test `packages/host/test/support-matrix.test.ts` through
 `support.sock` on the states `needs-attention.test.ts` defines, and the test fails when a command
-below is never executed or a command it executes is not written here. Running every command on a
+below is never executed in the state of its own section. Running every command on a
 packaged artifact is the acceptance of the packaged smoke, not of this document.
 
 ## How the commands run
@@ -97,8 +97,9 @@ search. None of these is retried silently.
 
 ## `ambiguous_match`, `shared_item`
 
-**Means.** Several reminders claim one task (`ambiguous_match`), or a reminder is shared with other
-people (`shared_item`). The link is quarantined.
+**Means.** `ambiguous_match`: several reminders claim one task. `shared_item`: the links of two
+tasks claim the same reminder (one reminder, two tasks; it does not mean a reminder shared with
+other people). In both cases the links are quarantined and only those tasks stop.
 
 **Commands.**
 
@@ -108,11 +109,23 @@ lfcp-bridge quarantine link <reminder> <link>
 lfcp-bridge quarantine ignore <reminder> <link>
 ```
 
-**Person's choice.** `quarantine list` prints the candidates with the exact `link` and `ignore`
-command for each. The person keeps one reminder (`link`) and the others are ignored (`ignore`), or
-decides that a reminder must not be synced (`ignore`).
+**Person's choice.** `quarantine list` prints each quarantined link with the exact `link` and
+`ignore` command for each candidate reminder.
 
-**Done when.** `quarantine list` is empty for the link and the link is `linked`.
+- `ambiguous_match`: one entry. The person keeps one reminder (`link`) and the others are ignored
+  (`ignore`), or decides that a reminder must not be synced (`ignore`).
+- `shared_item`: two entries, marked `(shared_item)`, that show the same `reminder <id>`. Those two
+  entries are the two claims; `links --binding <b>` shows them as two `quarantine (shared_item)` rows
+  with that reminder. Open the reminder in Reminders and compare it with the two tasks in the plugin:
+  the task the reminder was made for owns it (its title matches; the other task's entry also lists
+  a reminder of its own among its candidates). For the other task run
+  `quarantine ignore <reminder> <other task>`; the next pass matches that task again without this
+  reminder. Then run `quarantine link <reminder> <owning task>` to close the owner's entry.
+
+**Done when.** `quarantine list` prints `nothing in quarantine` and both links are `linked`
+(`links --binding <b>`). After the next pass `status` no longer shows `shared_item` or
+`ambiguous_match` for the binding; if the collision is still there, the entries come back in
+`quarantine list` and the two steps are repeated.
 
 **Refusals.** A candidate without a stable `externalId` (for example a reminder not yet synced to
 iCloud) cannot be ignored, so a `link` that would have to ignore it is refused with "cannot be
@@ -128,7 +141,7 @@ only**; the rest of the binding syncs.
 **Commands.**
 
 ```sh
-lfcp-bridge links
+lfcp-bridge links --binding <b>
 lfcp-bridge resume --accept import_ambiguous --binding <b>
 ```
 
@@ -153,8 +166,15 @@ lfcp-bridge bind --resolve-list <b> <listId>
 lfcp-bridge bind --resolve-list <b> none
 ```
 
-**Person's choice.** Look for the list ("LFCP · …") in Reminders. It exists: give its id
-(`<listId>`). It does not: `none` (the list is created again).
+**Person's choice.** `doctor` prints the candidate ids on the binding's line:
+`bootstrap waits for a person: unknown list …; lists titled "LFCP · …": <id>[, <id>]` (`none` when
+Reminders has no list with that title; `doctor` prints the line only while Reminders answers, so
+fix access first). The ids are the EventKit ids of the lists that carry exactly the binding's
+title. Match one to the intended list in Reminders: the bridge's list is the one with that title
+and no reminders in it, because the marker is written after the list. If there is exactly one, give
+its id (`<listId>`). If the user made lists with the same title, rename or delete those, run
+`doctor` again and give the remaining id. If `doctor` shows `none`, answer `none` (the list is
+created again).
 
 **Done when.** The bootstrap continues and the binding goes on to the next step.
 
@@ -171,14 +191,20 @@ answer; an id that is not a list; a list that could not be read completely (`doc
 ```sh
 lfcp-bridge bind --retry-marker <b>
 lfcp-bridge bind --resolve-marker <b> <markerId>
+lfcp-bridge bind --resolve-marker <b> none
 ```
 
 **Person's choice.** `--retry-marker` reads the list. If it finds markers it is refused with
 `marker_exists` and prints their ids: the person picks the one this bridge wrote and runs
 `--resolve-marker <b> <markerId>`. If none exists, `--retry-marker` writes the marker again (or
-`--resolve-marker <b> none` records that none was written).
+`--resolve-marker <b> none` records that none was written and writes it).
 
-**Done when.** The binding is `active`.
+**Done when.** The bootstrap is finished: the code is gone and `status` shows the binding as
+`pending_dry_run`. The binding is not `active` yet. The activation is the dry run and the
+approval, and at this head no app-side command does it: `support.sock` does not accept the 0.5
+`dry-run` and `approve`, and the app has no approval step for a bootstrap that support finished.
+The activation step stays unavailable; do not run those two commands on the user's machine outside
+the app. Tell the user the binding is bound and waiting for approval.
 
 **Refusals.** `marker_exists` (above); markers not readable (`doctor`, try again); a binding that is
 not waiting on this answer.
@@ -217,8 +243,12 @@ lfcp-bridge doctor
 Devices) and delete its service reminder in Reminders. Do not delete the marker before that bridge
 is off.
 
-**Done when.** The next pass or the next `doctor` no longer names it and the hold is lifted by the
-bridge itself. There is no command that lifts this hold.
+**Done when.** The ownership check of the next pass finds only this bridge's marker and lifts the
+persisted hold by itself. There is no command that lifts this hold, and `doctor` is read-only, so
+it does not lift it: after the marker is gone it can still print `holds: foreign_bridge` for the
+binding until that pass. Verify with `doctor` after the pass: no `another bridge marks this
+section` and no `holds: foreign_bridge`. If either is still there, the other bridge's marker is
+still in the list.
 
 **Refusals.** None: `doctor` is read-only.
 
@@ -232,20 +262,31 @@ bridge itself. There is no command that lifts this hold.
 lfcp-bridge migrate status
 lfcp-bridge migrate resume <id>
 lfcp-bridge migrate abort <id>
+lfcp-bridge migrate resume
+lfcp-bridge migrate abort
 ```
 
 `migrate resume` and `migrate abort` without `<id>` take the only unfinished migration.
 
-**Person's choice.** `status` shows the phase. Resume when the new installation can catch up;
-abort when the move should not happen (the old installation stays the owner).
+**Person's choice.** `status` shows the phase, and the choice depends on it.
 
-**Done when.** The migration is finished or `aborted` (`migrate status` shows the phase), and the
-hold is gone.
+- `pairing`, `catching_up`: resume when the new installation can catch up; abort when the move
+  should not happen (the old installation stays the owner). These are the only phases where abort
+  is accepted.
+- `switching` and later (`switched`, `closing`): abort is refused ("after switching only forward").
+  The only way is `migrate resume`, which goes on from the stored phase.
+- `awaiting_revocation`: the new installation owns the sections and the old device must be revoked.
+  Revoke the old device in the plugin, then run `migrate resume <id>` again; resume prints
+  `revoke the old device …` and keeps the phase until the revocation is proven. Abort is refused.
+
+**Done when.** The migration is `done` (after `awaiting_revocation` resume saw the revocation) or
+`aborted` (`migrate status` shows the phase), and the hold is gone.
 
 **Refusals.** No migration (under way, or with that id): `migrate: no migration`, not-found exit code. A
 resume that finds the new installation not live prints the block reason and exits non-zero; a
 migration the bridge aborted (work appeared during the pairing) says so, and `sections add` is run
-again later.
+again later. `migrate abort` in `switching` or later, and in a finished migration, is refused with
+the phase.
 
 ## `list_missing`
 
@@ -281,7 +322,9 @@ Fix it first: grant access in System Settings, reinstall the app. Then accept.
 
 **Done when.** The supervisor starts the helper and it answers; blocked writes go at the next pass.
 
-**Refusals.** The hold is not set for this binding or the code is not accepted by `resume`.
+**Refusals.** The code is not accepted by `resume`. A binding with no such hold is not a refusal:
+`resume` prints `no hold helper_unavailable on <b>` and exits `0`; nothing was lifted and nothing
+shows the helper has recovered, so check `doctor` and `status` before telling the user it is fixed.
 
 ## `safe_mode`
 
