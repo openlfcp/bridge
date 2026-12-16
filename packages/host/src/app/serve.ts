@@ -68,6 +68,8 @@ export interface Connector {
   tick(tccGranted: boolean): Promise<void>;
   /** At the start: what was under way is shown again. */
   resume(): void;
+  /** At the shutdown: queued work never starts; what runs settles. */
+  quiesce?(): void;
 }
 
 export const CONNECT_TICK_MS = 5000;
@@ -129,11 +131,15 @@ export class AppHost {
   #queue: Promise<void> = Promise.resolve();
   /** The support command running now: the shutdown waits for it, within its deadline. */
   #active: Promise<void> | undefined;
+  /** A connector-triggered restart holds the queue: a shutdown never waits behind it. */
+  #restarting = false;
   #ending: EndReason | undefined;
   #codeSeq = 0;
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
   readonly #connect: Connector | undefined;
   #connectTimer: ReturnType<typeof setInterval> | undefined;
+  /** The connector's work in flight (open, tick): the shutdown waits for it (A§6.3). */
+  readonly #connecting = new Set<Promise<unknown>>();
   #ended!: (r: EndReason) => void;
   /** Resolves when the host has shut down in time (the process exits with 0 then). */
   readonly ended: Promise<EndReason>;
@@ -160,7 +166,7 @@ export class AppHost {
         }
         // A support command may hold the queue for long: a shutdown never waits behind it — its
         // reply, the stop of effects and the deadline start at once (review #35-3).
-        if (this.#active !== undefined) {
+        if (this.#active !== undefined || this.#restarting) {
           const parsed = parseCommand(line);
           if (parsed.ok && parsed.envelope.command.cmd === "shutdown") {
             this.#ok(parsed.envelope.id);
@@ -192,14 +198,38 @@ export class AppHost {
   #connectTick(): Promise<void> {
     if (this.#connect === undefined || this.#ending !== undefined) return Promise.resolve();
     const granted = this.#process?.transport?.status().state === "ok";
-    return this.#connect.tick(granted).catch((e: unknown) => {
-      this.#o.log(`app: connect failed: ${failure(e)}`);
-    });
+    return this.#track(
+      this.#connect.tick(granted).catch((e: unknown) => {
+        this.#o.log(`app: connect failed: ${failure(e)}`);
+      }),
+    );
+  }
+
+  /** Remembers a connector job until it settles; the shutdown awaits the set. */
+  #track<T>(job: Promise<T>): Promise<T> {
+    const done = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#connecting.add(done);
+    void done.then(() => this.#connecting.delete(done));
+    return job;
   }
 
   /** The run process stopped and started again, in the queue (a new base installation). */
   #restartProcess(): Promise<void> {
+    this.#restarting = true;
     return this.#enqueue(async () => {
+      try {
+        await this.#restartInQueue();
+      } finally {
+        this.#restarting = false;
+      }
+    });
+  }
+
+  async #restartInQueue(): Promise<void> {
+    {
       await this.#starting;
       if (this.#ending !== undefined) return;
       const p = this.#process;
@@ -214,8 +244,9 @@ export class AppHost {
       this.#stopping = stopping;
       await stopping;
       if (this.#stopping === stopping) this.#stopping = undefined;
+      if (this.#ending !== undefined) return;
       await this.#startProcess();
-    });
+    }
   }
 
   /** The shell's code checks: a codeCheck event, answered by codeIdentity (or the deadline). */
@@ -413,7 +444,9 @@ export class AppHost {
         const connect = this.#connect !== undefined && c.url.startsWith("lfcp-bridge://connect");
         this.#o.log(`app: openURL received${connect ? " (connect)" : ""}`);
         // Not awaited: the request goes to the server (BaseConnect serializes its own steps).
-        if (connect) void this.#connect?.open(c.url).catch(() => undefined);
+        if (connect && this.#connect !== undefined) {
+          void this.#track(this.#connect.open(c.url)).catch(() => undefined);
+        }
         this.#ok(id, { handled: connect });
         return;
       }
@@ -465,6 +498,7 @@ export class AppHost {
     if (this.#ending !== undefined) return;
     this.#ending = why;
     if (this.#connectTimer !== undefined) clearInterval(this.#connectTimer);
+    this.#connect?.quiesce?.();
     this.#state = "stopping";
     this.#reason = why;
     this.#status();
@@ -488,6 +522,10 @@ export class AppHost {
       }
       // Without a run process nothing above waited for it; it never rejects.
       await this.#active;
+      // The connector's open and tick in flight finish before bridge.sqlite closes and run.lock
+      // is released; none starts now (#connectTick and openURL refuse once #ending is set). A
+      // job may start another one's tracking only before #ending, so the set only shrinks here.
+      while (this.#connecting.size > 0) await Promise.all([...this.#connecting]);
       clearTimeout(deadline);
       this.#ended(why);
     })();
