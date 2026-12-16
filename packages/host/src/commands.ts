@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { hostProbes, runCheck } from "./app/check.js";
+import { hostCheck } from "./app/check.js";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
 import { type AppIo, serveApp } from "./app/serve.js";
@@ -382,8 +382,7 @@ async function serveAppCommand(
       exportDiagnostics(diagnosticsSource(rt), path);
     },
     // The Check window (E-008): this host's rows; autostart as the shell sent it.
-    check: (p, autostart) =>
-      runCheck(hostProbes({ db: rt.db, process: p, now: Date.now, autostart })),
+    check: hostCheck(rt.db),
     // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
     connect: (emit, restart) =>
       new BaseConnect({

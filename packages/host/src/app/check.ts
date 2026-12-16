@@ -115,3 +115,9 @@ export function hostProbes(o: {
     },
   };
 }
+
+/** serve-app's `check` (IPC, E-008): this host's rows; autostart as the shell sent it. */
+export const hostCheck =
+  (db: BridgeDatabase, now: () => number = Date.now) =>
+  (process: RunningProcess | undefined, autostart?: string): Promise<CheckReport> =>
+    runCheck(hostProbes({ db, process, now, autostart }));
