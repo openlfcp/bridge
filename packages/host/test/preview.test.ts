@@ -99,6 +99,16 @@ describe("filter labels and exclusion reasons (QB10)", () => {
     expect(p.counts.excluded).toBe(7);
   });
 
+  it("keeps the reason of every excluded Task by id, while the examples stay bounded", () => {
+    const done = ["p", "q", "r", "s"].map((id) =>
+      task(id, { title: "Same", assignees: { [ME]: true }, status: "done" }),
+    );
+    const p = preview(input({ tasks: done, unreadable: ["zz"] }));
+    expect(p.counts.excluded).toBe(5);
+    expect(p.exclusions).toEqual({ p: "done", q: "done", r: "done", s: "done", zz: "unreadable" });
+    expect(p.examples.excluded).toHaveLength(3);
+  });
+
   it("shows a few examples, sorted by title", () => {
     const many = Array.from({ length: 6 }, (_, i) =>
       task(`t${i}`, { title: `T${5 - i}`, assignees: { [ME]: true } }),

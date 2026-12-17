@@ -92,6 +92,8 @@ export interface Preview {
     readonly excluded: number;
     readonly byReason: Readonly<Partial<Record<ExclusionReason, number>>>;
   };
+  /** The reason of every excluded Task, by TaskId (unreadable ids absent from the replica too). */
+  readonly exclusions: Readonly<Record<string, ExclusionReason>>;
   readonly examples: {
     readonly included: readonly string[];
     readonly excluded: readonly { readonly reason: ExclusionReason; readonly title: string }[];
@@ -165,6 +167,9 @@ export function preview(input: PreviewInput): Preview {
   const byReason: Partial<Record<ExclusionReason, number>> = {};
   for (const e of excluded) byReason[e.reason] = (byReason[e.reason] ?? 0) + 1;
   if (unseen.length > 0) byReason.unreadable = (byReason.unreadable ?? 0) + unseen.length;
+  const exclusions: Record<string, ExclusionReason> = {};
+  for (const e of excluded) exclusions[e.task.id] = e.reason;
+  for (const id of unseen) exclusions[id] = "unreadable";
 
   const items = included
     .map((t): PlanItem => ({ taskId: t.id, action: "create" }))
@@ -183,6 +188,7 @@ export function preview(input: PreviewInput): Preview {
       excluded: excluded.length + unseen.length,
       byReason,
     },
+    exclusions,
     examples: {
       included: [...included]
         .sort(byTitle)
