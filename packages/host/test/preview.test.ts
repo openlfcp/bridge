@@ -215,6 +215,18 @@ describe("free list name", () => {
     expect(freeListName("Work", ["lfcp · work "])).toBe("LFCP · Work 2");
   });
 
+  it("canonically equivalent Unicode titles collide", () => {
+    expect(freeListName("Cafe\u0301", ["LFCP · Caf\u00e9"]).normalize("NFC")).toBe(
+      "LFCP · Caf\u00e9 2",
+    );
+    expect(freeListName("Caf\u00e9", ["LFCP · Cafe\u0301"])).toBe("LFCP · Caf\u00e9 2");
+  });
+
+  it("a blank section title still gives a usable name", () => {
+    expect(freeListName("   ", [])).toBe("LFCP · Untitled");
+    expect(freeListName("", ["LFCP · Untitled"], false)).toBe("LFCP · Untitled 2");
+  });
+
   it("the preview names its list from the Reminders state", () => {
     expect(preview(input({ existingLists: ["LFCP · Work"] })).list).toBe("LFCP · Work 2");
   });

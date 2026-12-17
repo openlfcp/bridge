@@ -10,6 +10,9 @@
 //   filter or the list name differ, or the symmetric difference of the (TaskId, action) sets is
 //   more than 2. Exactly 1 h old and exactly 2 changes still turn on.
 // - The list name is free: "LFCP · Work", else "LFCP · Work 2", "LFCP · Work 3", … (no adopt, B17).
+//   Titles compare after NFC normalization and case folding, so canonically equivalent spellings
+//   collide (EventKit compares with Swift string equality). A blank section title becomes
+//   "Untitled", so Bootstrap accepts the name.
 
 import { createHash } from "node:crypto";
 import { type FilterMode, inFilter, type LfcpTask } from "@openlfcp/bridge-reminders/adapter";
@@ -29,6 +32,8 @@ export const PREVIEW_MAX_AGE_MS = 60 * 60 * 1000;
 export const PREVIEW_MAX_DRIFT = 2;
 /** How many example titles a preview shows per group. */
 export const PREVIEW_EXAMPLES = 3;
+/** The section part of the list name when the section title is blank. */
+export const UNTITLED_SECTION = "Untitled";
 
 /** What the first pass after Turn on does with a Task: before the list exists, only create. */
 export type PreviewAction = "create";
@@ -125,18 +130,21 @@ export function exclusionReason(
   return mode === "mine" ? "unassigned" : "unassigned_no_due";
 }
 
-/** The first list title with `base` that no existing list has (case-insensitive). */
+const titleKey = (t: string): string => t.trim().normalize("NFC").toLowerCase();
+
+/** The first list title with `base` that no existing list has (canonically, case-insensitive). */
 export function freeListName(
   section: string,
   existing: readonly string[],
   verification = false,
 ): string {
-  const base = `${verification ? VERIFY_PREFIX : LIST_PREFIX}${section.trim()}`;
-  const taken = new Set(existing.map((t) => t.trim().toLowerCase()));
-  if (!taken.has(base.toLowerCase())) return base;
+  const title = section.trim() || UNTITLED_SECTION;
+  const base = `${verification ? VERIFY_PREFIX : LIST_PREFIX}${title}`;
+  const taken = new Set(existing.map(titleKey));
+  if (!taken.has(titleKey(base))) return base;
   for (let n = 2; ; n++) {
     const name = `${base} ${n}`;
-    if (!taken.has(name.toLowerCase())) return name;
+    if (!taken.has(titleKey(name))) return name;
   }
 }
 

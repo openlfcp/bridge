@@ -164,6 +164,15 @@ describe("bind", () => {
     expect(listsTitled(store, "LFCP · Work 2")).toHaveLength(1);
   });
 
+  it("accepts the free name the preview picks for a blank section title", async () => {
+    const { boot } = await rig();
+    const listName = freeListName("   ", []);
+    expect(await boot.bind({ ...bindReq, section: "   ", listName })).toMatchObject({
+      state: "pending_dry_run",
+      title: "LFCP · Untitled",
+    });
+  });
+
   it("an explicit name outside the bridge's prefix is refused before anything is written", async () => {
     const { db, store, boot } = await rig();
     const lists = store.lists.size;
