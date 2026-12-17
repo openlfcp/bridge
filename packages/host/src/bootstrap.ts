@@ -39,6 +39,11 @@ export interface BindRequest {
   readonly resourceId: string;
   /** The section title: the list is "LFCP · <section>" (verification: "LFCP Verify · <section>"). */
   readonly section: string;
+  /**
+   * The exact list title, e.g. the free name a preview chose ("LFCP · Work 2", A§6.1). It must
+   * start with the prefix the default title would have; without it the title is the default.
+   */
+  readonly listName?: string;
   readonly filter?: "default" | "mine" | "all";
   readonly verification?: boolean;
 }
@@ -148,8 +153,18 @@ export class Bootstrap {
       if (existing.state === "bootstrapping") return this.resume(existing.id);
       return { state: "refused", reason: "already_bound", bindingId: existing.id };
     }
+    const prefix = req.verification ? VERIFY_PREFIX : LIST_PREFIX;
+    if (
+      req.listName !== undefined &&
+      (!req.listName.startsWith(prefix) || req.listName.trim().length <= prefix.trim().length)
+    )
+      return {
+        state: "refused",
+        reason: "forbidden_list",
+        detail: `the list name must start with "${prefix}"`,
+      };
     const id = `b_${randomUUID().slice(0, 8)}`;
-    const title = `${req.verification ? VERIFY_PREFIX : LIST_PREFIX}${req.section}`;
+    const title = req.listName ?? `${prefix}${req.section}`;
     this.#d.db
       .prepare(
         `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_title, filter_mode,
