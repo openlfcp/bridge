@@ -10,13 +10,7 @@ import { join } from "node:path";
 import type { LfcpTask } from "@openlfcp/bridge-reminders/adapter";
 import { FakePerson, FakeStore, FakeTransport } from "@openlfcp/bridge-reminders/fake";
 import { MemoryKV } from "@openlfcp/bridge-reminders/transport";
-import { generateObjectId, type PrincipalId, type ResourceId, toBase64url } from "@openlfcp/core";
-import { principalRef } from "@openlfcp/shared-objects";
-import {
-  type ServiceControlIntent,
-  ServiceControlReplica,
-  type ServiceControlSignerClass,
-} from "@openlfcp/shared-objects/service-control";
+import { toBase64url } from "@openlfcp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LIST_PREFIX } from "../src/bootstrap.js";
 import {
@@ -36,83 +30,15 @@ import {
   turnOnOp,
 } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
+import { replicaC } from "./support/replica-c.js";
 
-const id = (n: number) => new Uint8Array(32).fill(n);
-const A = id(1) as unknown as PrincipalId; // C's root
-const B = id(2) as unknown as PrincipalId; // the bridge
-const P = id(3) as unknown as PrincipalId; // a personal device of A
-const C = id(4) as unknown as ResourceId;
-const X = id(9); // the paired section
+const X = new Uint8Array(32).fill(9); // the paired section
 const XHEX = Buffer.from(X).toString("hex");
 const XREF = toBase64url(X);
 const T0 = Date.parse("2026-12-18T10:00:00Z");
-const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 const ME = "root-me";
 const INSTANCE = "bridge-l2";
-
-/** `C` in memory: every change admitted by the profile as the server's clients would admit it. */
-function replicaC() {
-  const replica = ServiceControlReplica.empty({ resource: C, root: A, genesisSigner: A });
-  const seq = new Map<string, number>();
-  const write = (
-    signer: PrincipalId,
-    signerClass: ServiceControlSignerClass,
-    intents: readonly ServiceControlIntent[],
-  ) => {
-    const k = toBase64url(signer as unknown as Uint8Array);
-    const actorSeq = (seq.get(k) ?? 0) + 1;
-    replica.write({ signer, signerClass, actorSeq }, intents);
-    seq.set(k, actorSeq);
-  };
-  write(A, "root", [{ intent: "initialize", attemptId: "attempt-1", createdAt: iso(T0) }]);
-  write(A, "root", [
-    {
-      intent: "approval.create",
-      approval: {
-        role: "base",
-        resource: toBase64url(C as unknown as Uint8Array),
-        principal: principalRef(B),
-        certDigest: toBase64url(id(5)),
-        certId: toBase64url(id(6)),
-        generation: 0,
-        origin: "attempt-1",
-        at: iso(T0),
-      },
-    },
-  ]);
-  const rejected: string[] = [];
-  const port: ControlPort = {
-    state: () => replica.validate(),
-    authorOf: (container, key) =>
-      replica
-        .creatorsOf(container, key)
-        .find((c) => c.writerClass === "root" || c.writerClass === "personal")?.signer,
-    commit: async (intents) => {
-      try {
-        write(B, "service-device", intents);
-        return { kind: "acknowledged" };
-      } catch (e) {
-        rejected.push(String(e));
-        return { kind: "rejected", reason: String(e) };
-      }
-    },
-  };
-  /** A personal device writes `requests/<rid>` of `op` on X. */
-  const ask = (op: string, args: Record<string, unknown> = {}) => {
-    const rid = generateObjectId();
-    write(P, "personal", [
-      {
-        intent: "request.create",
-        rid,
-        request: { op, binding: XREF, args, client: { app: "obsidian", protocol: 1 }, at: iso(T0) },
-      },
-    ]);
-    return rid;
-  };
-  const entry = () => port.state()?.bindings[XREF] as Record<string, unknown> | undefined;
-  const event = (rid: string) => port.state()?.events[rid];
-  return { port, ask, entry, event, rejected };
-}
+const replica = () => replicaC(T0, XREF);
 
 const task = (tid: string, over: Partial<LfcpTask> = {}): LfcpTask => ({
   id: tid,
@@ -254,7 +180,7 @@ const later = async (cc: ControlClient) => {
 };
 
 /** The preview of X, shown in C; the args of its Turn on. */
-async function previewed(c: ReturnType<typeof replicaC>, cc: ControlClient) {
+async function previewed(c: ReturnType<typeof replica>, cc: ControlClient) {
   const rid = c.ask("preview");
   await settle(cc);
   expect(c.event(rid)).toMatchObject({ state: "applied" });
@@ -271,7 +197,7 @@ const listsTitled = (title: string) => [...store.lists.values()].filter((l) => l
 
 describe("E-033.3: turn-on (A§6.1)", () => {
   it("preview → Turn on: turning-on, the list under the free name and the marker, active with strict 24 h, on", async () => {
-    const c = replicaC();
+    const c = replica();
     const run = process();
     const cc = client(c.port, { current: CERTIFIED }, run.p);
     const args = await previewed(c, cc);
@@ -319,7 +245,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("drift: a new preview is kept and published, then rejected{snapshot_changed}", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
     const args = await previewed(c, cc);
     // Three more Tasks the filter includes: three pairs added (> PREVIEW_MAX_DRIFT).
@@ -351,7 +277,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("a small change (within the drift rule) binds; a preview replaced by a later one is snapshot_changed", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
     const first = await previewed(c, cc);
     now += BINDING_WRITE_MS;
@@ -373,7 +299,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("an uncertified OS: the preview has no Turn on, and turn-on is rejected{uncertified}", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: UNCERTIFIED });
     const args = await previewed(c, cc);
     expect(c.entry()).toMatchObject({
@@ -389,7 +315,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("a section not paired, or bad args, is rejected{not_permitted}", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
     const args = await previewed(c, cc);
     const bad = c.ask("turn-on", { previewId: args.previewId });
@@ -403,7 +329,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("an unknown outcome of the list: the binding shows needs-attention, the request failed", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
     const args = await previewed(c, cc);
     const rid = c.ask("turn-on", args);
@@ -422,7 +348,7 @@ describe("E-033.3: turn-on (A§6.1)", () => {
   });
 
   it("a restart mid-way: the bootstrap goes on from its durable step", async () => {
-    const c = replicaC();
+    const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
     const args = await previewed(c, cc);
     const rid = c.ask("turn-on", args);
