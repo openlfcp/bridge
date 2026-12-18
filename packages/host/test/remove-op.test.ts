@@ -9,21 +9,30 @@ import { toBase64url, toHex } from "@openlfcp/core";
 import { principalRef } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BINDING_WRITE_MS,
   BridgeProcess,
   ControlClient,
   Holds,
   Journal,
+  type PreviewSource,
+  previewBindings,
+  previewOp,
   REMOVE_WAIT_MS,
   type RemoveProcess,
   removedLifecycle,
   removeOp,
   resumeBindingOp,
+  storedPreview,
+  type TurnOnGate,
+  turnOnOp,
 } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
+import { sectionView } from "../src/reconcile/section-view.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 import { replicaC } from "./support/replica-c.js";
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000342";
+const CERTIFIED: TurnOnGate = { writes: true, state: "certified" };
 const T0 = Date.parse("2026-12-18T10:00:00Z");
 let b: Bridge;
 let p: BridgeProcess | undefined;
@@ -45,22 +54,21 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
   const proc = new BridgeProcess({
     db: b.db,
     transport: b.t,
-    installations: [
-      {
-        id: "i",
-        host: new Proxy(b.host, {
-          get(target, key) {
-            if (key === "isLive") return () => true;
-            const v = Reflect.get(target, key, target);
-            return typeof v === "function" ? v.bind(target) : v;
-          },
-        }),
-        receipt: (r, op) => receiptOf(b.storage, r, op),
-        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-        me: principalRef(b.root),
-        createdBy: b.root,
-      },
-    ],
+    // "i2": the section's new installation after a reconnect (pair-section, A§4.3), same host.
+    installations: ["i", "i2"].map((id) => ({
+      id,
+      host: new Proxy(b.host, {
+        get(target, key) {
+          if (key === "isLive") return () => true;
+          const v = Reflect.get(target, key, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+      receipt: (r: string, op: string) => receiptOf(b.storage, r, op),
+      access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+      me: principalRef(b.root),
+      createdBy: b.root,
+    })),
     instanceId: INSTANCE,
     writesVerified: () => true,
     stopped: () => false,
@@ -73,13 +81,42 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
   await proc.start();
   const ref = toBase64url(b.R);
   const c = replicaC(T0, ref);
+  // The section as preview and Turn on read it (a reconnect after Remove, A§6.3).
+  const source: PreviewSource = {
+    section: async () => {
+      const view = sectionView(b.host, b.R);
+      return view === undefined
+        ? undefined
+        : { view: { ...view, live: true }, title: "Inbox", me: principalRef(b.root) };
+    },
+    lists: async () => (await b.t.lists()).lists.map((l) => l.title),
+  };
   const client = (process: RemoveProcess) =>
     new ControlClient({
       db: b.db,
       installation: "i",
       port: c.port,
       lifecycle: () => removedLifecycle(b.db, "i", now),
+      previews: () => previewBindings(b.db, "i", CERTIFIED),
       ops: {
+        preview: previewOp({
+          db: b.db,
+          installation: "i",
+          source,
+          shown: (r) => c.shown(r).preview,
+          now: () => now,
+        }),
+        "turn-on": turnOnOp({
+          db: b.db,
+          journal: new Journal(b.db),
+          installation: "i",
+          source,
+          gate: () => CERTIFIED,
+          shown: (r) => c.shown(r),
+          process: () => proc,
+          instanceId: INSTANCE,
+          now: () => now,
+        }),
         "resume-binding": resumeBindingOp({
           db: b.db,
           journal: new Journal(b.db),
@@ -401,5 +438,86 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     expect(
       b.db.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM control_exec").get(),
     ).toEqual({ state: "applied", ended: 1 });
+  });
+
+  it("Remove → reconnect: a new binding at generation + 1, a new installation and list; old intents never run", async () => {
+    const { proc, c, cc, settle, ref } = await setup();
+    await proc.idle();
+    await b.task("Buy milk");
+    // Work of the old binding the person confirms leaving behind.
+    b.db
+      .prepare(
+        `INSERT INTO intents (id, binding_id, task_id, installation_id, direction, kind, fields_json,
+           basis_json, payload_json, operation_id, state, created_at)
+         VALUES ('x1', 'b', 't-x1', 'i', 'to_apple', 'update', '[]', '{}', '{}', 'op', 'prepared', ?)`,
+      )
+      .run(new Date(T0).toISOString());
+    const removed = c.ask("remove", { ack: true }, { generation: 0 });
+    await settle();
+    await settle();
+    expect(c.event(removed)).toMatchObject({ state: "applied" });
+    expect(state()).toBe("removed");
+    expect(marker()).toHaveLength(0);
+
+    // The plugin revoked the old pairing; pair-section made X a new installation (A§4.3).
+    b.db
+      .prepare(
+        "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i2', 'd2', 'p2', 'r', 'l', ?)",
+      )
+      .run(new Date(now).toISOString());
+    b.db
+      .prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)")
+      .run(JSON.stringify({ installation: "i2", x: toHex(b.R), operation: "op2", ready: true }));
+    const until = async (ok: () => boolean, what: string) => {
+      for (let i = 0; i < 20 && !ok(); i++) {
+        now += BINDING_WRITE_MS;
+        await cc.tick();
+        await new Promise((r) => setTimeout(r, 0));
+        await proc.idle();
+      }
+      if (!ok()) throw new Error(`no ${what}`);
+    };
+
+    // The preview names the generation Turn on will give, not 0 (the one the plugin revoked).
+    const pv = c.ask("preview");
+    await until(() => c.event(pv)?.state === "applied", "preview");
+    expect(c.entry()).toMatchObject({ state: "preview", generation: 1, list: "LFCP · Inbox 2" });
+    const kept = storedPreview(b.db, toHex(b.R))?.preview;
+    const on = c.ask("turn-on", { previewId: kept?.id, planHash: kept?.planHash });
+    await until(() => c.event(on)?.state === "applied", "turn-on applied");
+    await proc.idle();
+
+    // A new binding: its own id, generation + 1, the new installation, a new list (the old one's
+    // marker is retired, B17); C shows it at that generation.
+    const fresh = b.db
+      .prepare("SELECT * FROM bindings WHERE resource_id = ? AND state <> 'removed'")
+      .get(toHex(b.R)) as Record<string, unknown>;
+    expect(fresh).toMatchObject({ state: "active", generation: 1, installation_id: "i2" });
+    expect(fresh.id).not.toBe("b");
+    expect(fresh.target_ref).not.toBe(b.list.id);
+    expect(fresh.target_title).toBe("LFCP · Inbox 2");
+    expect(c.entry()).toMatchObject({ state: "on", generation: 1, list: "LFCP · Inbox 2" });
+    expect(b.db.prepare("SELECT state, generation FROM bindings WHERE id = 'b'").get()).toEqual({
+      state: "removed",
+      generation: 0,
+    });
+    expect(c.port.state()?.lifecycle).toMatchObject({
+      bindings: [{ binding: ref, generation: 0 }],
+    });
+    // The new binding's first pass filled the new list; the old list got nothing.
+    expect(b.reminders(fresh.target_ref as string).map((r) => r.title)).toContain("Buy milk");
+    expect(b.reminders(b.list.id).map((r) => r.title)).not.toContain("Buy milk");
+
+    // Nothing carries over (all keyed by binding_id): the old intent stays the old binding's, and
+    // is never executed — not by the new binding's passes, a recovery, or a direct run.
+    expect(
+      b.db.prepare("SELECT binding_id AS b, state FROM intents WHERE id = 'x1'").get(),
+    ).toEqual({ b: "b", state: "prepared" });
+    await proc.pass(fresh.id as string);
+    expect(await b.e.recoverAll()).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ kind: "applied" })]),
+    );
+    expect(await b.e.run("x1")).toMatchObject({ kind: "skipped" });
+    expect(intentState()).toBe("prepared");
   });
 });
