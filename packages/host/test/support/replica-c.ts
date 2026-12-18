@@ -65,14 +65,25 @@ export function replicaC(t0: number, x: string) {
       }
     },
   };
-  /** P writes `requests/<rid>` of `op` on X. */
-  const ask = (op: string, args: Record<string, unknown> = {}) => {
+  /** P writes `requests/<rid>` of `op` on X; `extra`: more fields of the request (generation). */
+  const ask = (
+    op: string,
+    args: Record<string, unknown> = {},
+    extra: Record<string, unknown> = {},
+  ) => {
     const rid = generateObjectId();
     write(P, "personal", [
       {
         intent: "request.create",
         rid,
-        request: { op, binding: x, args, client: { app: "obsidian", protocol: 1 }, at: iso(t0) },
+        request: {
+          op,
+          binding: x,
+          args,
+          client: { app: "obsidian", protocol: 1 },
+          at: iso(t0),
+          ...extra,
+        },
       },
     ]);
     return rid;

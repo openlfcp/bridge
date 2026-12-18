@@ -35,6 +35,9 @@ export const HOLD_REASONS = Object.freeze([
   // §8.2, the hang analysis G1: the helper stalled twice on this binding's list within the restart
   // window; only this binding pauses (no pass reads its list), the others go on.
   "helper_stall",
+  // A§6.3, E11: the person turned the binding off (Turn off; Remove's first step). Nothing runs and
+  // passes are dry; the installation, the marker, the links and the bases stay. Turn on lifts it.
+  "user_off",
 ] as const);
 
 export type HoldReason = (typeof HOLD_REASONS)[number];
