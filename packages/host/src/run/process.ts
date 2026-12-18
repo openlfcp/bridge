@@ -326,9 +326,16 @@ export class BridgeProcess {
     // Before start() subscribes: the start opens it with the others.
     if (!this.#subscribed) return true;
     const mine = this.#bindings().filter((b) => b.installation_id === inst.id);
-    for (const b of mine) {
-      const R = resourceId(fromHex(b.resource_id));
-      if (!inst.host.isOpen(R)) await inst.host.open(R);
+    try {
+      for (const b of mine) {
+        const R = resourceId(fromHex(b.resource_id));
+        if (!inst.host.isOpen(R)) await inst.host.open(R);
+      }
+    } catch (e) {
+      // Not registered when it failed: the caller closes its storage, and a retry opens it anew.
+      this.#installations.delete(inst.id);
+      await inst.host.stop().catch(() => {});
+      throw e;
     }
     // stop() came meanwhile: the host is not started, its storage is the caller's to close.
     if (this.#stopping) {

@@ -280,6 +280,51 @@ describe("an installation opened while the process runs (E-033.2)", () => {
     }
   });
 
+  it("a failed open of its sections leaves it unregistered: the storage is closed, a retry reopens it", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    let fail = true;
+    // The failed attempt's host (the harness's one is shared with the retry): its stop is counted.
+    let stopped = 0;
+    const proc = processOf({
+      later: true,
+      // The harness's section is open already: while failing, it reads as not open yet.
+      host: (key, target) =>
+        key === "isOpen"
+          ? (R: Parameters<typeof target.isOpen>[0]) => !fail && target.isOpen(R)
+          : key === "open"
+            ? async (R: Parameters<typeof target.open>[0]) => {
+                if (fail) throw new Error("open failed");
+                return target.open(R);
+              }
+            : key === "stop" && fail
+              ? async () => {
+                  stopped += 1;
+                }
+              : undefined,
+    });
+    await proc.start();
+    const closed: string[] = [];
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({ ports, close: () => closed.push(id) }),
+    });
+    try {
+      await expect(runtime.open("i")).rejects.toThrow(/open failed/);
+      expect(closed).toEqual(["i"]);
+      expect(stopped).toBe(1);
+      expect(proc.installation("i")).toBeUndefined();
+      fail = false;
+      await runtime.open("i");
+      expect(proc.installation("i")).toBe(ports);
+      await quiet(proc);
+      expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+      expect(closed).toEqual(["i"]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("is refused once the process is stopping", async () => {
     b = await bridge();
     const proc = processOf({ later: true });
