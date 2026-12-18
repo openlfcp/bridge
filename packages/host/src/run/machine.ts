@@ -55,6 +55,7 @@ import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-sect
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
 import { Questions } from "../control/questions.js";
 import { retryHelperOp } from "../control/retry-helper.js";
+import { turnOnOp } from "../control/turn-on-op.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
@@ -500,10 +501,13 @@ export function hostControl(o: {
   };
   readonly status: ControlClientOptions["status"];
   readonly process: () => BridgeProcess | undefined;
+  /** STOP is present: Turn on's bootstrap makes no effect (B16). */
+  readonly stopped?: () => boolean;
   readonly onQuestion?: ControlClientOptions["onQuestion"];
-  /** Tests: the client's tick and jitter. */
+  /** Tests: the client's tick, jitter and clock. */
   readonly tickMs?: number;
   readonly random?: () => number;
+  readonly now?: () => number;
 }): ControlClient {
   const { db, journal } = o;
   const control = o.ports.control;
@@ -534,6 +538,7 @@ export function hostControl(o: {
     budget: o.budget,
     ...(o.tickMs === undefined ? {} : { tickMs: o.tickMs }),
     ...(o.random === undefined ? {} : { random: o.random }),
+    ...(o.now === undefined ? {} : { now: o.now }),
     service: () => ({
       instance: o.service.instance,
       kind: "reminders",
@@ -562,6 +567,25 @@ export function hostControl(o: {
         shown: (ref) =>
           (control.state()?.bindings[ref] as { preview?: { id?: unknown } } | undefined)?.preview
             ?.id as string | undefined,
+      }),
+      "turn-on": turnOnOp({
+        db,
+        journal,
+        installation: o.ports.id,
+        source: o.source,
+        gate: () => ({ writes: o.decision().writes, state: o.decision().state }),
+        shown: (ref) => {
+          const b = control.state()?.bindings[ref] as
+            | { state?: unknown; preview?: { id?: unknown } }
+            | undefined;
+          return {
+            ...(typeof b?.state === "string" ? { state: b.state } : {}),
+            ...(typeof b?.preview?.id === "string" ? { preview: b.preview.id } : {}),
+          };
+        },
+        process: () => o.process(),
+        instanceId: o.service.instance,
+        ...(o.stopped === undefined ? {} : { stopped: o.stopped }),
       }),
       "retry-helper": retryHelperOp({
         db,
@@ -804,6 +828,7 @@ export async function machineProcess(o: {
                 ? { state: "unavailable", message: "helper_unavailable" }
                 : { state: "running" },
         process: () => process,
+        stopped: () => stopState(paths.home) !== undefined,
         onQuestion: (e) => {
           for (const l of questionListeners) l(e);
         },

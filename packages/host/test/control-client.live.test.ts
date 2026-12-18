@@ -209,7 +209,7 @@ describe.skipIf(skip !== undefined)("ControlClient, live", { timeout: 180_000 },
       const s0 = rootC.state();
       expect(s0?.service).toMatchObject({ kind: "reminders", protocol: { ops: ["check"] } });
       expect(s0?.status).toMatchObject({ state: "running", heartbeatAt: iso(T0) });
-      expect(s0?.bindings[REF1]).toMatchObject({ state: "active", generation: 0 });
+      expect(s0?.bindings[REF1]).toMatchObject({ state: "on", generation: 0 });
       // service, binding and status: one unit.
       expect(units.map((u) => u.map((i) => i.intent))).toEqual([
         ["service.put", "binding.put", "status.put"],

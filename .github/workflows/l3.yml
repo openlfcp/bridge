@@ -8,6 +8,8 @@ name: L3
 #
 # E-041c: macos-15 and the R3-1b scenarios (packages/host/test/restore.l3.test.ts). E-053 adds
 # the runners to the matrix (macos-15-intel, macos-26), the scenario list and its report.
+# E-033.3: preview → Turn on (packages/host/test/turn-on.l3.test.ts); its "LFCP · L3 …" lists are
+# removed with the verification lists. It runs on macos-15-intel and macos-26 too.
 on:
   workflow_dispatch:
   # Its own files changed: the L3 setup is checked where it changes (workflow_dispatch reaches only
@@ -28,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15]
+        runner: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -67,7 +69,7 @@ jobs:
         run: scripts/l3/tcc-grant.sh "$L3_HELPER_APP" "$L3_PERSON_APP"
       - name: L3 tests
         run: pnpm exec vitest run .l3.test.ts --reporter=default --reporter=junit --outputFile.junit="$L3_OUT/junit.xml"
-      - name: Remove the verification lists
+      - name: Remove the verification and turn-on lists
         if: always()
         run: |
           [ -d "$L3_PERSON_APP" ] || exit 0

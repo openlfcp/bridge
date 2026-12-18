@@ -14,9 +14,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { AppleItem } from "@openlfcp/bridge-reminders";
+import type { AppleItem, ListRef } from "@openlfcp/bridge-reminders";
 import { MemoryKV } from "@openlfcp/bridge-reminders/transport";
-import { EventKitTransport } from "@openlfcp/bridge-transport-eventkit";
+import { EventKitTransport, type WriteMode } from "@openlfcp/bridge-transport-eventkit";
 import type { BridgeRig } from "./bridge.js";
 
 const run = promisify(execFile);
@@ -82,27 +82,87 @@ export interface EventKitRig extends BridgeRig {
   until(ok: (items: readonly AppleItem[]) => boolean, what: string): Promise<readonly AppleItem[]>;
 }
 
-/** A new "LFCP Verify · <title> <time>" list and the transport to it, open. */
-export async function eventKitRig(title: string): Promise<EventKitRig> {
+/** The helper launched as the bridge launches it, in write mode `writes`, on the lists `prefix`…. */
+async function openHelper(writes: WriteMode, prefix: string): Promise<EventKitTransport> {
   const transport = new EventKitTransport({
     appPath: HELPER as string,
     launch: "open",
     backend: "eventkit",
-    writes: "verification",
+    writes,
   });
   const status = await transport.open({
     installationKey: "l3",
     state: new MemoryKV(),
-    scope: { listTitlePrefixes: [PREFIX], listIds: [] },
+    scope: { listTitlePrefixes: [prefix], listIds: [] },
   });
   if (status.state !== "ok") {
     await transport.close();
     throw new Error(`EventKit transport: ${JSON.stringify(status)}`);
   }
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  return transport;
+}
+
+const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+
+/** Waits until `read` gives what `ok` expects (another process's save reaches it a little later). */
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: string): Promise<T> {
+  const end = Date.now() + 30_000;
+  for (;;) {
+    const now = await read();
+    if (ok(now)) return now;
+    if (Date.now() > end)
+      throw new Error(`EventKit did not show ${what} in 30 s: ${JSON.stringify(now)}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+export interface EventKitAccount extends BridgeRig {
+  /** The title of the section to bind: "LFCP · <section>" is the taken `list`. */
+  readonly section: string;
+  readonly transport: EventKitTransport;
+  /** The reminders of a list, once the helper reads what `ok` expects. */
+  until(
+    list: string,
+    ok: (items: readonly AppleItem[]) => boolean,
+    what: string,
+  ): Promise<readonly AppleItem[]>;
+}
+
+/**
+ * The account of a binding being turned on (A§6.1, L3): the helper in bootstrap mode on the
+ * "LFCP · " lists, and a list "LFCP · L3 <title> <time>" already there, so the name the preview
+ * takes first is taken. Closing it deletes every list of that title (the person app deletes
+ * "LFCP · L3 " lists).
+ */
+export async function eventKitAccount(title: string): Promise<EventKitAccount> {
+  const transport = await openHelper("bootstrap", "LFCP · ");
+  const section = `L3 ${title} ${stampNow()}`;
+  const list = await transport.createList({ opKey: randomUUID(), title: `LFCP · ${section}` });
+  return {
+    id: transport.id,
+    transport,
+    list,
+    section,
+    until: (id, ok, what) =>
+      until(async () => (await transport.snapshot(id as ListRef)).items, ok, what),
+    async close() {
+      try {
+        const { lists } = await transport.lists();
+        for (const l of lists)
+          if (l.title.startsWith(list.title)) await person("delete-list", l.id);
+      } finally {
+        await transport.close();
+      }
+    },
+  };
+}
+
+/** A new "LFCP Verify · <title> <time>" list and the transport to it, open. */
+export async function eventKitRig(title: string): Promise<EventKitRig> {
+  const transport = await openHelper("verification", PREFIX);
   const list = await transport.createList({
     opKey: randomUUID(),
-    title: `${PREFIX}${title} ${stamp}`,
+    title: `${PREFIX}${title} ${stampNow()}`,
   });
   transport.setWriteScope({ listTitlePrefixes: [PREFIX], listIds: [list.id] });
   const items = async () => (await transport.snapshot(list.id)).items;
@@ -118,15 +178,7 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
       delete: async (id) => void (await person("delete", id)),
     },
     items,
-    async until(ok, what) {
-      const end = Date.now() + 30_000;
-      for (;;) {
-        const now = await items();
-        if (ok(now)) return now;
-        if (Date.now() > end) throw new Error(`EventKit did not show ${what} in 30 s`);
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    },
+    until: (ok, what) => until(items, ok, what),
     async close() {
       try {
         await person("delete-list", list.id);

@@ -61,6 +61,10 @@ export interface BridgeOptions {
    * stop from a bridge-wide one: `second.task()` / `second.sync()`. Fake account only.
    */
   readonly second?: boolean;
+  /** No binding `b`: the test makes its own (the turn-on op, L3); `syncOf(id)` passes it. */
+  readonly unbound?: boolean;
+  /** The OS write gate's decision (A§9.1), as the run process gives it; default: the transport's. */
+  readonly writes?: () => boolean;
 }
 
 export async function bridge(o: BridgeOptions = {}) {
@@ -95,18 +99,19 @@ export async function bridge(o: BridgeOptions = {}) {
   db.prepare(
     "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i', 'd', 'p', 'r', 'l', ?)",
   ).run(now);
-  db.prepare(
-    `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, filter_mode, state,
+  if (o.unbound !== true)
+    db.prepare(
+      `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, filter_mode, state,
        strict_until, verification, created_at) VALUES ('b', 'i', ?, 'apple-reminders', ?, ?, ?, 'active', ?, ?, ?)`,
-  ).run(
-    toHex(R),
-    o.rig?.id ?? "fake",
-    list.id,
-    o.filter ?? "all",
-    o.strict === true ? new Date(Date.now() + 86_400_000).toISOString() : null,
-    o.rig?.verification === true ? 1 : 0,
-    now,
-  );
+    ).run(
+      toHex(R),
+      o.rig?.id ?? "fake",
+      list.id,
+      o.filter ?? "all",
+      o.strict === true ? new Date(Date.now() + 86_400_000).toISOString() : null,
+      o.rig?.verification === true ? 1 : 0,
+      now,
+    );
   let R2: ResourceId | undefined;
   let S2: string | undefined;
   if (list2 !== undefined) {
@@ -151,6 +156,7 @@ export async function bridge(o: BridgeOptions = {}) {
         accessCheckedNow: () => true,
         offlineCommitAllowed: () => true,
         connected: () => false,
+        ...(o.writes === undefined ? {} : { writes: o.writes }),
       },
       handler: bridgeHandler({ timeZone: TZ }),
       // The rig's account is a test's own (L3: verification lists only, the helper's gate).
@@ -252,6 +258,7 @@ export async function bridge(o: BridgeOptions = {}) {
     executor,
     storage: m.storage,
     second,
+    syncOf,
     /** A Task in the section, assigned to me unless `unassigned`. */
     task(title: string, over: { due?: string; unassigned?: boolean } = {}): Promise<Task> {
       return taskIn(R, S, title, over);

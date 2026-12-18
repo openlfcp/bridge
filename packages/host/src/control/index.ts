@@ -79,3 +79,4 @@ export {
   reasonOfKind,
 } from "./questions.js";
 export { type BindingStatus, bindingStatus, markCompleteCheck, nextGeneration } from "./status.js";
+export { STRICT_MS, type TurnOnOptions, type TurnOnProcess, turnOnOp } from "./turn-on-op.js";
