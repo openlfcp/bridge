@@ -82,10 +82,10 @@ export type Admitted = { readonly fresh: boolean; readonly row: ExecRow };
 export interface ControlExecOptions {
   /**
    * Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction.
-   * `false`: D_X is approved and recorded already (consumed) — nothing dropped, the row goes on
-   * to `ready` (A§4.4).
+   * `true` when dropped; `false`: D_X is approved and recorded already (consumed) — nothing
+   * dropped, the row goes on to `ready` (A§4.4).
    */
-  readonly dropUnapprovedDevice?: (row: ExecRow) => boolean | void;
+  readonly dropUnapprovedDevice?: (row: ExecRow) => boolean;
 }
 
 /** `events.detail` of an applied request cancelled after its first effect (A§3.3). */
