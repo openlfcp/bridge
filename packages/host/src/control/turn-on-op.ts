@@ -241,10 +241,11 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
         // Certification lost: before the list nothing was made (the binding is removed). After it
         // the binding stays bootstrapping at its step and the request stays open: it runs again
         // (with backoff) and the marker step continues once the gate certifies again.
-        if (r.reason === "uncertified")
-          return bindingOf(o.db, x) === undefined
-            ? { state: "rejected", code: "uncertified" }
-            : { repeat: "uncertified" };
+        if (r.reason === "uncertified" && bindingOf(o.db, x) === undefined)
+          return { state: "rejected", code: "uncertified" };
+        // STOP is a pause: a retained binding keeps the request open the same way.
+        if ((r.reason === "uncertified" || r.reason === "stop") && bindingOf(o.db, x) !== undefined)
+          return { repeat: "helper_unavailable" };
         return { state: "failed", code: "not_permitted" };
     }
   };
