@@ -127,6 +127,7 @@ const client = (
   gate: { current: TurnOnGate },
   run = process().p,
   certTest = false,
+  stopped: () => boolean = () => false,
 ) => {
   let n = 0;
   const newId = () => `pv-${++n}`;
@@ -161,6 +162,7 @@ const client = (
           };
         },
         process: () => run,
+        stopped,
         instanceId: INSTANCE,
         now: () => now,
         newId,
@@ -371,6 +373,74 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     expect(c.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
     expect(bindingRow()?.state).toBe("removed");
     expect(listsTitled("LFCP · Work 2")).toHaveLength(0);
+    await cc.stop();
+  });
+
+  it("certification lost after the list and before the marker: the request stays open and the marker step continues once certified again", async () => {
+    const c = replica();
+    const run = process();
+    const gate = { current: CERTIFIED };
+    const cc = client(c.port, gate, run.p);
+    const args = await previewed(c, cc);
+    // The gate is withdrawn right after the list is created, before the marker.
+    const createList = transport.createList.bind(transport);
+    transport.createList = async (op) => {
+      const made = await createList(op);
+      gate.current = UNCERTIFIED;
+      return made;
+    };
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    await later(cc);
+    await settle(cc);
+    expect(listsTitled("LFCP · Work 2")).toHaveLength(1);
+    expect(bindingRow()).toMatchObject({ state: "bootstrapping", bootstrap_step: "marker" });
+    const markers = () =>
+      [...store.items.values()].filter((i) => i.linkUrl === markerUrl(INSTANCE, XHEX));
+    expect(markers()).toHaveLength(0);
+    // Not failed: the request stays open, and a new Turn on is still refused.
+    expect(c.event(rid)).toMatchObject({ state: "executing", code: "helper_unavailable" });
+    const again = c.ask("turn-on", args);
+    await settle(cc);
+    expect(c.event(again)).toMatchObject({ state: "rejected", code: "not_permitted" });
+
+    // Certification returns: the marker step continues, the binding is on.
+    gate.current = CERTIFIED;
+    for (let i = 0; i < 6; i++) await later(cc);
+    expect(markers()).toHaveLength(1);
+    expect(listsTitled("LFCP · Work 2")).toHaveLength(1);
+    expect(bindingRow()).toMatchObject({ state: "active", bootstrap_step: "done" });
+    expect(c.event(rid)).toMatchObject({ state: "applied" });
+    expect(run.passes).toHaveLength(1);
+    await cc.stop();
+  });
+
+  it("STOP set after the list and before the marker: the request stays open and the marker step continues once STOP is cleared", async () => {
+    const c = replica();
+    const run = process();
+    const gate = { current: CERTIFIED };
+    let stop = false;
+    const cc = client(c.port, gate, run.p, false, () => stop);
+    const args = await previewed(c, cc);
+    const createList = transport.createList.bind(transport);
+    transport.createList = async (op) => {
+      const made = await createList(op);
+      stop = true;
+      return made;
+    };
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    await later(cc);
+    await settle(cc);
+    const markers = () =>
+      [...store.items.values()].filter((i) => i.linkUrl === markerUrl(INSTANCE, XHEX));
+    expect(markers()).toHaveLength(0);
+    expect(c.event(rid)).toMatchObject({ state: "executing", code: "helper_unavailable" });
+    stop = false;
+    for (let i = 0; i < 6; i++) await later(cc);
+    expect(markers()).toHaveLength(1);
+    expect(bindingRow()).toMatchObject({ state: "active", bootstrap_step: "done" });
+    expect(c.event(rid)).toMatchObject({ state: "applied" });
     await cc.stop();
   });
 
