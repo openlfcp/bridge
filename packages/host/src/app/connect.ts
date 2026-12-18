@@ -475,14 +475,21 @@ export class BaseConnect {
         } else {
           // A current request the SDK journaled but we have not read back is a rival all the same.
           const cur = this.#handshake();
+          let unread = false;
           if (
             cur !== undefined &&
             cur.installation !== h.installation &&
             cur.operation === undefined
-          )
-            await this.#recover(cur);
+          ) {
+            try {
+              await this.#recover(cur);
+            } catch {
+              // Its installation cannot be opened now: it is kept and read again later (#pollSuperseded).
+              unread = true;
+            }
+          }
           const principal = node.installation.signer.descriptor.principalId;
-          rivals = this.#o.db.transaction(() => this.#record(h, toHex(principal)))();
+          rivals = this.#o.db.transaction(() => this.#record(h, toHex(principal), unread))();
           outcome = "connected";
         }
       } else if (r.kind === "approved") outcome = "consumed";
@@ -525,7 +532,7 @@ export class BaseConnect {
    * In the caller's transaction: `won` is recorded as the base and, in the same commit, every
    * other attempt in flight (the current handshake, the kept ones) is marked as a rival (F5).
    */
-  #record(won: Handshake, principal: string): Rivals {
+  #record(won: Handshake, principal: string, unread = false): Rivals {
     this.#o.db
       .prepare(
         `INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -543,10 +550,25 @@ export class BaseConnect {
     this.#setMeta("connect.base.c", won.c);
     const cur = this.#handshake();
     const others = this.#superseded().filter((x) => x.installation !== won.installation);
-    const current = cur !== undefined && cur.installation !== won.installation ? cur : undefined;
+    const other = cur !== undefined && cur.installation !== won.installation ? cur : undefined;
+    // Its request may be in the SDK journal, unreadable now: kept, and answered once it is read.
+    const kept = other !== undefined && other.operation === undefined && unread;
+    const current = kept ? undefined : other;
     // Not requested yet: no J exists, nothing to wait for.
-    const waiting = current?.operation !== undefined ? [current] : [];
-    this.#saveAllSuperseded([...others, ...waiting].map((x) => ({ ...x, lost: true })));
+    const waiting = kept || current?.operation !== undefined ? [other as Handshake] : [];
+    // The callbacks still to send are recorded with the decision: a stop before they are sent
+    // leaves them to #pollSuperseded.
+    this.#saveAllSuperseded(
+      [...others, ...waiting].map((x) => ({
+        ...x,
+        lost: true,
+        ...(x === other
+          ? { answer: "current" as const }
+          : x.lost !== true
+            ? { answer: "other" as const }
+            : {}),
+      })),
+    );
     if (cur !== undefined)
       this.#o.db.prepare("DELETE FROM meta WHERE key = 'connect.handshake'").run();
     return { current, others };
@@ -570,6 +592,20 @@ export class BaseConnect {
       // A base recorded in this very loop (by an earlier entry) turns the rest into rivals.
       try {
         let now = this.#superseded().find((x) => x.installation === h.installation);
+        if (now !== undefined && now.operation === undefined && now.settled !== true) {
+          // Kept while its journal could not be read: its request is taken up now, or it has none.
+          const found = await this.#recover(now);
+          now = this.#superseded().find((x) => x.installation === h.installation);
+          if (found === undefined && now !== undefined) {
+            if (now.answer !== undefined) {
+              const base = this.#base();
+              if (base?.c === undefined) continue;
+              await this.#answerRival(now, { root: base.root, c: base.c }, now.answer);
+            }
+            this.#settle(now);
+            continue;
+          }
+        }
         if (now?.answer !== undefined) {
           const base = this.#base();
           if (base?.c !== undefined) {
