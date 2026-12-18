@@ -18,6 +18,7 @@
 import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import type { BatchStatus, Receipt } from "@openlfcp/client";
 import { fromHex, type PrincipalId, type ResourceId, resourceId, toHex } from "@openlfcp/core";
+import { legacyPendingBindings } from "../app/legacy-unbind.js";
 import type { ControlPort } from "../control/client.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
@@ -610,6 +611,8 @@ export class BridgeProcess {
   #writable(bindingId: string): boolean {
     const b = this.#binding(bindingId);
     if (b === undefined) return false;
+    // A binding of 0.5 waits for its unbind (E-036): it neither applies nor delivers meanwhile.
+    if (legacyPendingBindings(this.#o.db).has(bindingId)) return false;
     if (b.verification === 1) return true;
     return !this.#certificationMode() && this.#o.writesVerified();
   }

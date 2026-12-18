@@ -25,6 +25,16 @@ interface Record05 {
   bindings: string[];
 }
 
+/** The bindings of 0.5 that wait for their unbind: they do not sync (apply, deliver) until then. */
+export function legacyPendingBindings(db: BridgeDatabase): ReadonlySet<string> {
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(KEY) as
+    | { value: string }
+    | undefined;
+  if (row === undefined) return new Set();
+  const r = JSON.parse(row.value) as Record05;
+  return r.state === "pending" ? new Set(r.bindings) : new Set();
+}
+
 export interface LegacyUnbindOptions {
   readonly db: BridgeDatabase;
   readonly journal: Journal;
