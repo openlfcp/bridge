@@ -74,6 +74,8 @@ describe.skipIf(skip !== undefined)("the turn-on op, live", { timeout: 300_000 }
     try {
       await waitFor("turn-on applied", () => w.event(rid)?.state === "applied", 120_000);
       await waitFor("P sees on", () => w.shown()?.state === "on", 30_000);
+      // The watcher may not have sampled it yet.
+      seen.add(w.shown()?.state);
     } finally {
       clearInterval(watch);
     }
