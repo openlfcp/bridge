@@ -13,7 +13,10 @@
 // |           | `remove{ack:true}` goes past it.                                                 |
 // | unbinding | `unbind` while the installation is still active (bootstrap.ts): the marker        |
 // |           | retired, or `markerRetired:false{reason}` (no TCC, no list…); the binding is      |
-// |           | `removed`. Its intents, conflicts and evidence stay in bridge.sqlite, inert:      |
+// |           | `removed`. The retire's key is the op's, recorded as sent before it goes out: a   |
+// |           | lost answer (or a restart) is recovered, never resent (B19); unknown stays a      |
+// |           | `markerRetired:false{unknown_outcome, opKey}` for support.                        |
+// |           | Its intents, conflicts and evidence stay in bridge.sqlite, inert:                 |
 // |           | `permits` wants an active binding and the executor skips a removed one's intents. |
 // | lifecycle | `C.lifecycle` names `{binding: X, generation}` (removedLifecycle): the plugin     |
 // |           | revokes the section's Principal (A§5.3). Applied once `C` shows it.               |
@@ -137,13 +140,17 @@ export function removeOp(o: RemoveOptions): OpHandler {
       .run(iso(now()), iso(now()), binding);
 
   const unbind = async (id: string, b: Binding): Promise<OpOutcome | undefined> => {
-    let detail: { markerRetired: boolean; reason?: string };
+    let detail: { markerRetired: boolean; reason?: string; opKey?: string };
     if (b.state === "removed") {
       // Unbound before a crash cut the phase short: what became of the marker is not known.
       detail = { markerRetired: false, reason: "unknown" };
     } else {
       const p = o.process();
       if (p === undefined) return { repeat: "helper_unavailable" };
+      // The key is the op's, recorded as sent before the write goes out: after a lost answer or a
+      // restart recover settles it and nothing is sent again (B19).
+      const opKey = `unbind:${b.id}:${id}`;
+      const sent = (JSON.parse(opOf(id)?.detail ?? "{}") as { sent?: string }).sent === opKey;
       const r = await p.exclusive(async () => {
         const boot = new Bootstrap({
           db,
@@ -154,7 +161,11 @@ export function removeOp(o: RemoveOptions): OpHandler {
           now,
         });
         try {
-          return await boot.unbind(b.id);
+          return await boot.unbind(b.id, {
+            opKey,
+            sent,
+            sending: () => phase(id, "unbinding", JSON.stringify({ sent: opKey })),
+          });
         } finally {
           await p.writesChanged();
         }
@@ -163,7 +174,11 @@ export function removeOp(o: RemoveOptions): OpHandler {
       if (r.refused !== undefined) return { repeat: "helper_unavailable" };
       detail = r.retired
         ? { markerRetired: true }
-        : { markerRetired: false, reason: r.failed ?? r.denied?.[0] ?? "no_marker" };
+        : {
+            markerRetired: false,
+            reason: r.failed ?? r.denied?.[0] ?? "no_marker",
+            ...(r.failed === undefined ? {} : { opKey }),
+          };
     }
     phase(id, "lifecycle", JSON.stringify(detail));
     return undefined;

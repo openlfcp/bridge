@@ -72,43 +72,44 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
   await proc.start();
   const ref = toBase64url(b.R);
   const c = replicaC(T0, ref);
-  const process = stub === undefined ? proc : stub(proc);
-  const cc = new ControlClient({
-    db: b.db,
-    installation: "i",
-    port: c.port,
-    lifecycle: () => removedLifecycle(b.db, "i", now),
-    ops: {
-      remove: removeOp({
-        db: b.db,
-        journal: new Journal(b.db),
-        process: () => process,
-        instanceId: INSTANCE,
-        published: (r, generation) =>
-          (
+  const client = (process: RemoveProcess) =>
+    new ControlClient({
+      db: b.db,
+      installation: "i",
+      port: c.port,
+      lifecycle: () => removedLifecycle(b.db, "i", now),
+      ops: {
+        remove: removeOp({
+          db: b.db,
+          journal: new Journal(b.db),
+          process: () => process,
+          instanceId: INSTANCE,
+          published: (r, generation) =>
             (
-              c.port.state()?.lifecycle as {
-                bindings?: { binding?: string; generation?: number }[];
-              }
-            )?.bindings ?? []
-          ).some((x) => x.binding === r && x.generation === generation),
-        now: () => now,
+              (
+                c.port.state()?.lifecycle as {
+                  bindings?: { binding?: string; generation?: number }[];
+                }
+              )?.bindings ?? []
+            ).some((x) => x.binding === r && x.generation === generation),
+          now: () => now,
+        }),
+      },
+      service: () => ({
+        instance: INSTANCE,
+        kind: "reminders",
+        label: "Test Mac",
+        platform: "macos",
+        app: "0.6.0",
+        artifactSliceId: "",
+        macos: "15.0",
+        cert: { state: "certified", manifestSeq: 0, certTestMode: false },
+        capacity: { sections: 1, max: 8, devicesFree: 7 },
       }),
-    },
-    service: () => ({
-      instance: INSTANCE,
-      kind: "reminders",
-      label: "Test Mac",
-      platform: "macos",
-      app: "0.6.0",
-      artifactSliceId: "",
-      macos: "15.0",
-      cert: { state: "certified", manifestSeq: 0, certTestMode: false },
-      capacity: { sections: 1, max: 8, devicesFree: 7 },
-    }),
-    status: () => ({ state: "running" }),
-    now: () => now,
-  });
+      status: () => ({ state: "running" }),
+      now: () => now,
+    });
+  const cc = client(stub === undefined ? proc : stub(proc));
   const settle = async (step = 1_000) => {
     for (let i = 0; i < 3; i++) {
       await cc.tick();
@@ -117,8 +118,31 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
       now += step;
     }
   };
-  return { proc, c, cc, settle, ref };
+  return { proc, c, cc, settle, ref, client };
 }
+
+/** The run process with `apply`/`recover` of its transport replaced. */
+const faulty =
+  (f: {
+    apply?: (op: { opKey: string }) => Promise<never>;
+    recover?: (k: string) => unknown;
+    /** Without the process's lock (a call that never ends must not hold it). */
+    unlocked?: true;
+  }) =>
+  (proc: BridgeProcess): RemoveProcess => ({
+    exclusive: (fn) => (f.unlocked ? fn() : proc.exclusive(fn)),
+    writesChanged: () => proc.writesChanged(),
+    transport: new Proxy(proc.transport, {
+      get(target, key) {
+        if (key === "apply" && f.apply) return f.apply;
+        if (key === "recover" && f.recover) return f.recover;
+        const v = Reflect.get(target, key, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }),
+  });
+const opDetail = () =>
+  (b.db.prepare("SELECT detail_json AS d FROM lifecycle_ops").get() as { d: string | null }).d;
 
 const marker = () => b.reminders(b.list.id).filter((r) => r.completed);
 const state = () =>
@@ -237,5 +261,78 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     // The marker stays when it could not be retired.
     expect(marker()).toHaveLength(1);
     expect(c.port.state()?.lifecycle).toMatchObject({ bindings: [{ binding: ref }] });
+  });
+
+  it("a lost retire answer is never resent: its persisted key is recovered, unknown is recorded (B19)", async () => {
+    const keys: string[] = [];
+    const recovered: string[] = [];
+    const { c, settle } = await setup(
+      faulty({
+        apply: async (op) => {
+          keys.push(op.opKey);
+          // Recorded as sent before it went out.
+          expect(JSON.parse(opDetail() ?? "{}")).toEqual({ sent: op.opKey });
+          throw Object.assign(new Error("lost"), { name: "OutcomeUnknownError" });
+        },
+        recover: async (k) => {
+          recovered.push(k);
+          return { state: "unknown" };
+        },
+      }),
+    );
+    const r1 = c.ask("remove", {}, { generation: 0 });
+    for (let i = 0; i < 3; i++) await settle();
+    expect(keys).toEqual([`unbind:b:${r1}`]);
+    expect(recovered).toEqual(keys);
+    const ev = c.event(r1) as { state: string; detail?: string };
+    expect(ev.state).toBe("applied");
+    expect(JSON.parse(ev.detail ?? "{}")).toEqual({
+      markerRetired: false,
+      reason: "unknown_outcome",
+      opKey: keys[0],
+    });
+    expect(state()).toBe("removed");
+    expect(marker()).toHaveLength(1);
+  });
+
+  it("a restart after the retire was sent recovers the same key and sends nothing again", async () => {
+    const keys: string[] = [];
+    // The first process sends and never hears back (it dies with the call in flight).
+    const { c, cc, settle, client, proc } = await setup(
+      faulty({
+        apply: (op) => {
+          keys.push(op.opKey);
+          return new Promise<never>(() => {});
+        },
+        unlocked: true,
+      }),
+    );
+    const r1 = c.ask("remove", {}, { generation: 0 });
+    await settle();
+    expect(keys).toEqual([`unbind:b:${r1}`]);
+    void cc.stop();
+    const recovered: string[] = [];
+    const next = client(
+      faulty({
+        apply: async (op) => {
+          keys.push(op.opKey);
+          throw new Error("resent");
+        },
+        recover: async (k) => {
+          recovered.push(k);
+          return { state: "done", result: {} };
+        },
+      })(proc),
+    );
+    for (let i = 0; i < 6; i++) {
+      await next.tick();
+      await new Promise((r) => setTimeout(r, 0));
+      now += 1_000;
+    }
+    expect(keys).toHaveLength(1);
+    expect(recovered).toEqual(keys);
+    expect(c.event(r1)).toMatchObject({ state: "applied" });
+    expect((c.event(r1) as { detail?: string }).detail).toBeUndefined();
+    expect(state()).toBe("removed");
   });
 });
