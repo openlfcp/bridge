@@ -100,6 +100,59 @@ export async function installationPorts(
 }
 
 /**
+ * The installations opened while the process runs (E-033.2: a section pair-section records; E-034,
+ * E-036): `open(id)` opens the recorded installation and hands it to the running process, without
+ * a restart — once (an open under way is shared, an open one is a no-op). After `releasing()` none
+ * is opened; `close()` waits for the opens under way and closes the storage of those opened.
+ */
+export function runtimeInstallations(o: {
+  readonly process: () => BridgeProcess | undefined;
+  readonly open: (id: string) => Promise<{ readonly ports?: InstallationPorts; close(): void }>;
+  readonly opened?: (id: string) => void;
+}): { open(id: string): Promise<void>; releasing(): void; close(): Promise<void> } {
+  const runtime: { close(): void }[] = [];
+  const opening = new Map<string, Promise<void>>();
+  let releasing = false;
+  const open = (id: string): Promise<void> => {
+    if (o.process()?.installation(id) !== undefined) return Promise.resolve();
+    const pending = opening.get(id);
+    if (pending !== undefined) return pending;
+    const run = (async () => {
+      const process = o.process();
+      if (releasing || process === undefined) return;
+      const opened = await o.open(id);
+      if (opened.ports === undefined || releasing) {
+        opened.close();
+        return;
+      }
+      try {
+        if (!(await process.addInstallation(opened.ports))) {
+          opened.close();
+          return;
+        }
+      } catch (e) {
+        opened.close();
+        throw e;
+      }
+      runtime.push(opened);
+      o.opened?.(id);
+    })().finally(() => opening.delete(id));
+    opening.set(id, run);
+    return run;
+  };
+  return {
+    open,
+    releasing: () => {
+      releasing = true;
+    },
+    close: async () => {
+      await Promise.allSettled([...opening.values()]);
+      for (const r of runtime.splice(0)) r.close();
+    },
+  };
+}
+
+/**
  * The ports of one active installation, opened while the process runs: a section installation
  * pair-section recorded (A§4.3), without a restart. `ports` is undefined when the installation is
  * not active or has no paired section yet; close() closes its storage either way.
@@ -513,37 +566,13 @@ export async function machineProcess(o: {
   let stopRefresh: (() => void) | undefined;
   const controls: ControlClient[] = [];
   const questionListeners = new Set<(e: QuestionEvent) => void>();
-  // The section installations pair-section records while the process runs (E-033.2): opened at
-  // once, without a restart; closed with the others.
-  const runtime: { close(): void }[] = [];
-  const opening = new Map<string, Promise<void>>();
-  let releasing = false;
-  const openSection = (id: string): Promise<void> => {
-    if (process?.installation(id) !== undefined) return Promise.resolve();
-    const pending = opening.get(id);
-    if (pending !== undefined) return pending;
-    const run = (async () => {
-      if (releasing || process === undefined) return;
-      const o = await openInstallation(db, id, { budget: bridgeBudget });
-      if (o.ports === undefined || releasing) {
-        o.close();
-        return;
-      }
-      try {
-        if (!(await process.addInstallation(o.ports))) {
-          o.close();
-          return;
-        }
-      } catch (e) {
-        o.close();
-        throw e;
-      }
-      runtime.push(o);
-      journal.append("info", "installation.opened", { params: { installation: id } });
-    })().finally(() => opening.delete(id));
-    opening.set(id, run);
-    return run;
-  };
+  // The section installations pair-section records while the process runs (E-033.2).
+  const runtime = runtimeInstallations({
+    process: () => process,
+    open: (id) => openInstallation(db, id, { budget: bridgeBudget }),
+    opened: (id) => journal.append("info", "installation.opened", { params: { installation: id } }),
+  });
+  const openSection = runtime.open;
   // What the preview op reads (E-033.2): the section through its own installation, opened here if
   // pair-section's open failed, and the titles of the Reminders lists.
   const previewSource: PreviewSource = {
@@ -567,13 +596,12 @@ export async function machineProcess(o: {
     },
   };
   const release = async () => {
-    releasing = true;
+    runtime.releasing();
     await Promise.allSettled(controls.map((c) => c.stop()));
     stopRefresh?.();
     await transport?.close().catch(() => {});
     await supervisor.stop().catch(() => {});
-    await Promise.allSettled([...opening.values()]);
-    for (const r of runtime.splice(0)) r.close();
+    await runtime.close();
     opened?.close();
   };
   try {

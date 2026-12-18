@@ -9,18 +9,33 @@ import { join } from "node:path";
 import { receiptOf } from "@openlfcp/client";
 import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { pairSectionOp, sectionInstallation } from "../src/control/pair-section.js";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
+import { ConnectionBudget } from "../src/lfcp/budget.js";
 import { deliver } from "../src/lfcp/delivery.js";
 import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
 import { currentLfcp } from "../src/reconcile/handler.js";
+import { sectionView } from "../src/reconcile/section-view.js";
+import { runtimeInstallations } from "../src/run/machine.js";
 import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
+
+// pair-section's approval (E-033.2): the SDK's completePairing, when a test sets it.
+const sdk = vi.hoisted(() => ({ completePairing: undefined as undefined | (() => unknown) }));
+vi.mock("@openlfcp/client", async (actual) => {
+  const real = await actual<typeof import("@openlfcp/client")>();
+  return {
+    ...real,
+    completePairing: (...a: Parameters<typeof real.completePairing>) =>
+      sdk.completePairing === undefined ? real.completePairing(...a) : sdk.completePairing(),
+  };
+});
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
 let b: Bridge;
@@ -182,6 +197,87 @@ describe("an installation opened while the process runs (E-033.2)", () => {
     await new Promise((x) => setTimeout(x, 20));
     await quiet(proc);
     expect(reminders()[0]?.title).toBe("Buy bread");
+  });
+
+  it("a section pair-section records is opened by the running process, without a restart", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    const x = toHex(b.R);
+    // pair-section's journal: D_X asked for X (requestPairing done), the approval comes now.
+    b.db
+      .prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)")
+      .run(JSON.stringify({ installation: "section-1", x, operation: "op-1" }));
+    sdk.completePairing = async () => ({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: b.R, status: "ready" }],
+    });
+    const closed: string[] = [];
+    // The machine's handoff (runMachine): the recorded installation's storage, opened by id.
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({
+        ...(sectionInstallation(b.db, x) === id ? { ports: { ...ports, id } } : {}),
+        close: () => closed.push(id),
+      }),
+    });
+    const dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-rt-"));
+    try {
+      const pair = pairSectionOp({
+        db: b.db,
+        installation: "i",
+        installations: dir,
+        budget: new ConnectionBudget(),
+        write: async () => {},
+        written: () => true,
+        published: () => "request-ready",
+        open: async () =>
+          ({
+            close: () => {},
+            flow: {},
+            installation: { signer: { descriptor: { principalId: new Uint8Array(32) } } },
+          }) as never,
+        opened: runtime.open,
+      });
+      expect(proc.installation("section-1")).toBeUndefined();
+      const out = await pair.run({
+        row: { id: "r1", state: "request-ready" } as never,
+        entry: {
+          op: "pair-section",
+          binding: Buffer.from(b.R).toString("base64url"),
+          args: { link: "lfcp://pair?x#secret" },
+          client: { app: "obsidian", protocol: 1 },
+          at: "2026-11-19T09:59:00Z",
+        },
+        effect: () => true,
+      });
+      expect(out).toEqual({ step: "ready" });
+      // The same running process holds it now: its section reads through it (the preview's).
+      const inst = proc.installation("section-1");
+      expect(inst?.id).toBe("section-1");
+      if (inst === undefined) throw new Error("not opened");
+      expect(sectionView(inst.host, b.R)?.tasks.map((t) => t.title)).toEqual(["Buy milk"]);
+      // A second run of the row (a restart of the row, not of the process) opens it once.
+      expect(
+        await pair.run({
+          row: { id: "r1", state: "ready" } as never,
+          entry: {
+            op: "pair-section",
+            binding: Buffer.from(b.R).toString("base64url"),
+            args: {},
+          } as never,
+          effect: () => true,
+        }),
+      ).toEqual({ wait: true });
+      expect(proc.installation("section-1")).toBe(inst);
+      expect(closed).toEqual([]);
+    } finally {
+      sdk.completePairing = undefined;
+      await runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("is refused once the process is stopping", async () => {
