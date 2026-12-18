@@ -10,7 +10,7 @@ public struct ShellButton: Equatable {
   public enum Action: Equatable {
     case send(ShellCommand)
     case decideLater, exportDiagnostics, contactSupport, openSystemSettings, openLoginItems
-    case retryCheck, close, showInFinder, proceed
+    case retryCheck, close, showInFinder, proceed, acknowledgeLegacy05
   }
   public let title: String
   public let action: Action
