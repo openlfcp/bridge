@@ -144,13 +144,27 @@ export class Bootstrap {
   // ---------- public ----------
 
   async bind(req: BindRequest): Promise<BindOutcome> {
+    const made = this.prepare(req);
+    return made.state === "prepared" ? this.resume(made.bindingId) : made;
+  }
+
+  /**
+   * The binding row of `req` at step scan, no effect yet: `resume` carries it out (Turn on
+   * publishes the binding as turning-on in between, A§6.1). The section's bootstrap under way is
+   * taken as it is; a bound section or a list name without the prefix is refused.
+   */
+  prepare(
+    req: BindRequest,
+  ):
+    | { readonly state: "prepared"; readonly bindingId: string }
+    | Extract<BindOutcome, { state: "refused" }> {
     const existing = this.#d.db
       .prepare(
         "SELECT * FROM bindings WHERE resource_id = ? AND adapter = 'apple-reminders' AND state <> 'removed'",
       )
       .get(req.resourceId) as BindingRow | undefined;
     if (existing !== undefined) {
-      if (existing.state === "bootstrapping") return this.resume(existing.id);
+      if (existing.state === "bootstrapping") return { state: "prepared", bindingId: existing.id };
       return { state: "refused", reason: "already_bound", bindingId: existing.id };
     }
     const prefix = req.verification ? VERIFY_PREFIX : LIST_PREFIX;
@@ -181,7 +195,7 @@ export class Bootstrap {
         req.verification ? 1 : 0,
         this.#iso(),
       );
-    return this.resume(id);
+    return { state: "prepared", bindingId: id };
   }
 
   /** Continues a bootstrap from its durable step (after a crash, or after a person resolved). */
