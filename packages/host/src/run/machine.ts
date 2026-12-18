@@ -19,6 +19,7 @@
 
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
+import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import {
   EventKitTransport,
   type HelperLink,
@@ -38,11 +39,17 @@ import { SERVICE_CONTROL_PROFILE_ID } from "@openlfcp/shared-objects/service-con
 import { openNodeInstallation } from "@openlfcp/storage-node";
 import type { ShellCode } from "../app/serve.js";
 import { ManifestCache } from "../artifact/cache.js";
+import type { GateDecision } from "../artifact/gate.js";
 import { TRUSTED_MANIFEST_KEYS } from "../artifact/keys.js";
 import { refreshGate, WriteGate } from "../artifact/write-gate.js";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
-import { ControlClient, type QuestionEvent } from "../control/client.js";
+import {
+  ControlClient,
+  type ControlClientOptions,
+  type ControlPort,
+  type QuestionEvent,
+} from "../control/client.js";
 import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
@@ -432,6 +439,143 @@ export function menuRouting(
   };
 }
 
+/**
+ * What the preview op reads (E-033.2): the section through its own installation, opened here if
+ * pair-section's open failed, and the titles of the Reminders lists.
+ */
+export function previewSourceOf(o: {
+  readonly process: () => BridgeProcess | undefined;
+  /** Opens a section installation pair-section recorded (runtimeInstallations' open). */
+  readonly open: (id: string) => Promise<void>;
+  readonly transport: () => Pick<RemindersTransport, "lists"> | undefined;
+}): PreviewSource {
+  return {
+    section: async (id, x) => {
+      await o.open(id);
+      const ports = o.process()?.installation(id);
+      if (ports === undefined) return undefined;
+      const R = resourceId(fromHex(x));
+      await ports.host.open(R);
+      const view = sectionView(ports.host, R);
+      if (view === undefined) return undefined;
+      return {
+        view,
+        title: ports.host.replica(R)?.snapshot().title.value ?? "",
+        ...(ports.me === undefined ? {} : { me: ports.me }),
+      };
+    },
+    lists: async () => {
+      const l = await o
+        .transport()
+        ?.lists()
+        .catch(() => undefined);
+      return l?.complete === true ? l.lists.map((x) => x.title) : undefined;
+    },
+  };
+}
+
+/**
+ * The runtime client of an installation's `C` (E-030c) with its ops: pair-section (E-032), whose
+ * D_X connects through the bridge's budget and is opened by the running process once recorded;
+ * preview (E-033.2), whose kept previews offer Turn on by the write gate's decision when
+ * published; retry-helper. Not started.
+ */
+export function hostControl(o: {
+  readonly db: BridgeDatabase;
+  readonly ports: InstallationPorts & { readonly control: ControlPort };
+  /** Where pair-section makes the section installations. */
+  readonly installations: string;
+  readonly budget: ConnectionBudget;
+  readonly journal: Journal;
+  /** Opens a section installation pair-section recorded (runtimeInstallations' open). */
+  readonly openSection: (id: string) => Promise<void>;
+  readonly source: PreviewSource;
+  /** The write gate's last decision (A§9.1). */
+  readonly decision: () => Pick<GateDecision, "writes" | "state" | "artifactSliceId">;
+  readonly service: {
+    readonly instance: string;
+    readonly label: string;
+    readonly app: string;
+    readonly macos: string;
+  };
+  readonly status: ControlClientOptions["status"];
+  readonly process: () => BridgeProcess | undefined;
+  readonly onQuestion?: ControlClientOptions["onQuestion"];
+  /** Tests: the client's tick and jitter. */
+  readonly tickMs?: number;
+  readonly random?: () => number;
+}): ControlClient {
+  const { db, journal } = o;
+  const control = o.ports.control;
+  const sections = () => sectionsTaken(db).size;
+  // pair-section (E-032): its D_X connects through the bridge's budget; a cancel before the
+  // consume drops it.
+  const pair = pairSectionOp({
+    db,
+    installation: o.ports.id,
+    installations: o.installations,
+    budget: o.budget,
+    write: (intents) => client.write(intents),
+    written: (rid) => control.state()?.pairing[rid] !== undefined,
+    published: (rid) => control.state()?.events[rid]?.state,
+    opened: (id) =>
+      o.openSection(id).catch((e) => {
+        journal.append("error", "installation.open_failed", {
+          params: { installation: id, code: errorCode(e) },
+        });
+        throw e;
+      }),
+  });
+  const client: ControlClient = new ControlClient({
+    db,
+    installation: o.ports.id,
+    port: control,
+    exec: new ControlExec(db, { dropUnapprovedDevice: (row) => pair.drop(row.id) }),
+    budget: o.budget,
+    ...(o.tickMs === undefined ? {} : { tickMs: o.tickMs }),
+    ...(o.random === undefined ? {} : { random: o.random }),
+    service: () => ({
+      instance: o.service.instance,
+      kind: "reminders",
+      label: o.service.label,
+      platform: "macos",
+      app: o.service.app,
+      artifactSliceId: o.decision().artifactSliceId ?? "",
+      macos: o.service.macos,
+      cert: { state: o.decision().state, manifestSeq: 0, certTestMode: false },
+      capacity: {
+        sections: sections(),
+        max: MAX_SECTIONS,
+        devicesFree: Math.max(0, MAX_SECTIONS - sections()),
+      },
+    }),
+    status: o.status,
+    // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
+    previews: () =>
+      previewBindings(db, o.ports.id, { writes: o.decision().writes, state: o.decision().state }),
+    ops: {
+      "pair-section": pair,
+      preview: previewOp({
+        db,
+        installation: o.ports.id,
+        source: o.source,
+        shown: (ref) =>
+          (control.state()?.bindings[ref] as { preview?: { id?: unknown } } | undefined)?.preview
+            ?.id as string | undefined,
+      }),
+      "retry-helper": retryHelperOp({
+        db,
+        pass: (b, before) => o.process()?.passInBackground(b, before),
+        lifted: (reason, binding) => o.process()?.holdLifted(reason, binding),
+      }),
+    },
+    questions: new Questions(db),
+    ...(o.onQuestion === undefined ? {} : { onQuestion: o.onQuestion }),
+    onError: (e) => journal.append("error", "control.failed", { params: { code: errorCode(e) } }),
+  });
+  return client;
+}
+
 export async function machineProcess(o: {
   readonly db: BridgeDatabase;
   readonly config: BridgeConfig;
@@ -573,28 +717,11 @@ export async function machineProcess(o: {
     opened: (id) => journal.append("info", "installation.opened", { params: { installation: id } }),
   });
   const openSection = runtime.open;
-  // What the preview op reads (E-033.2): the section through its own installation, opened here if
-  // pair-section's open failed, and the titles of the Reminders lists.
-  const previewSource: PreviewSource = {
-    section: async (id, x) => {
-      await openSection(id);
-      const ports = process?.installation(id);
-      if (ports === undefined) return undefined;
-      const R = resourceId(fromHex(x));
-      await ports.host.open(R);
-      const view = sectionView(ports.host, R);
-      if (view === undefined) return undefined;
-      return {
-        view,
-        title: ports.host.replica(R)?.snapshot().title.value ?? "",
-        ...(ports.me === undefined ? {} : { me: ports.me }),
-      };
-    },
-    lists: async () => {
-      const l = await transport?.lists().catch(() => undefined);
-      return l?.complete === true ? l.lists.map((x) => x.title) : undefined;
-    },
-  };
+  const previewSource = previewSourceOf({
+    process: () => process,
+    open: openSection,
+    transport: () => transport,
+  });
   const release = async () => {
     runtime.releasing();
     await Promise.allSettled(controls.map((c) => c.stop()));
@@ -647,49 +774,24 @@ export async function machineProcess(o: {
     process = started;
     await started.start();
     // The runtime client of C (E-030c); its ops come with E-031…E-036.
-    const sections = () => sectionsTaken(db).size;
     for (const p of opened.ports) {
       const control = p.control;
       if (control === undefined) continue;
-      // pair-section (E-032): its D_X connects through the bridge's budget; a cancel before the
-      // consume drops it.
-      const pair = pairSectionOp({
+      const client = hostControl({
         db,
-        installation: p.id,
+        ports: { ...p, control },
         installations: paths.installations,
         budget: bridgeBudget,
-        write: (intents) => client.write(intents),
-        written: (rid) => control.state()?.pairing[rid] !== undefined,
-        published: (rid) => control.state()?.events[rid]?.state,
-        opened: (id) =>
-          openSection(id).catch((e) => {
-            journal.append("error", "installation.open_failed", {
-              params: { installation: id, code: errorCode(e) },
-            });
-            throw e;
-          }),
-      });
-      const client: ControlClient = new ControlClient({
-        db,
-        installation: p.id,
-        port: control,
-        exec: new ControlExec(db, { dropUnapprovedDevice: (row) => pair.drop(row.id) }),
-        budget: bridgeBudget,
-        service: () => ({
+        journal,
+        openSection,
+        source: previewSource,
+        decision: () => gate.decision,
+        service: {
           instance: config.bridgeInstanceId,
-          kind: "reminders",
           label: hostname(),
-          platform: "macos",
           app: o.app?.version ?? "",
-          artifactSliceId: gate.decision.artifactSliceId ?? "",
           macos: macOS,
-          cert: { state: gate.decision.state, manifestSeq: 0, certTestMode: false },
-          capacity: {
-            sections: sections(),
-            max: MAX_SECTIONS,
-            devicesFree: Math.max(0, MAX_SECTIONS - sections()),
-          },
-        }),
+        },
         // The global status (A§3.5, UX П4): Safe Mode stops every binding; the helper restarting
         // within its budget is "Reconnecting to Reminders…" (A§7.2), without buttons; its budget
         // spent, "Reminders isn't responding" with [Try again] (the bindings' retry-helper).
@@ -701,31 +803,10 @@ export async function machineProcess(o: {
               : supervisor.state === "unavailable"
                 ? { state: "unavailable", message: "helper_unavailable" }
                 : { state: "running" },
-        // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
-        previews: () =>
-          previewBindings(db, p.id, { writes: gate.decision.writes, state: gate.decision.state }),
-        ops: {
-          "pair-section": pair,
-          preview: previewOp({
-            db,
-            installation: p.id,
-            source: previewSource,
-            shown: (ref) =>
-              (control.state()?.bindings[ref] as { preview?: { id?: unknown } } | undefined)
-                ?.preview?.id as string | undefined,
-          }),
-          "retry-helper": retryHelperOp({
-            db,
-            pass: (b, before) => process?.passInBackground(b, before),
-            lifted: (reason, binding) => process?.holdLifted(reason, binding),
-          }),
-        },
-        questions: new Questions(db),
+        process: () => process,
         onQuestion: (e) => {
           for (const l of questionListeners) l(e);
         },
-        onError: (e) =>
-          journal.append("error", "control.failed", { params: { code: errorCode(e) } }),
       });
       controls.push(client);
       client.start();
