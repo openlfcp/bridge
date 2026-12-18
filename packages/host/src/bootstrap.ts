@@ -342,9 +342,15 @@ export class Bootstrap {
    * ownership not checked) the binding is still removed and the marker stays — `denied` says why.
    * When permitted, the helper's narrow write mode is switched on first (each command opens a
    * transport with writes off, review PR 9 r2 P2-1); a retire the transport refuses is a partial
-   * unbind too — `failed` names its code.
+   * unbind too — `failed` names its code. `opKey` is the caller's persisted key; `sending` runs
+   * before the write is sent; `sent`: an earlier call sent it and its outcome was never recorded.
+   * A lost or refused answer is never resent (B19): recover says done, else `failed` names
+   * `not_started` or `unknown_outcome` and the marker is left for a person.
    */
-  async unbind(bindingId: string): Promise<{
+  async unbind(
+    bindingId: string,
+    o: { readonly opKey?: string; readonly sending?: () => void; readonly sent?: boolean } = {},
+  ): Promise<{
     readonly retired: boolean;
     readonly refused?: readonly Denial[];
     readonly denied?: readonly Denial[];
@@ -356,21 +362,28 @@ export class Bootstrap {
     if (blocking.length > 0) return { retired: false, refused: blocking };
     let retired = false;
     let failed: string | undefined;
-    if (denials.length === 0 && b.target_ref !== null) {
+    const opKey = o.opKey ?? `unbind:${bindingId}:${randomUUID().slice(0, 8)}`;
+    if (o.sent === true) [retired, failed] = await this.#recoverRetire(opKey);
+    else if (denials.length === 0 && b.target_ref !== null) {
       const url = markerUrl(this.#d.instanceId, b.resource_id);
       const found = await this.#d.transport.find({ url }, [b.target_ref as ListRef]);
       const marker = found.items[0];
       if (marker !== undefined) {
         await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
-        const r = await this.#d.transport.apply({
-          opKey: `unbind:${bindingId}:${randomUUID().slice(0, 8)}`,
-          kind: "marker_retire",
-          ref: marker.ref,
-          markerUrl: url,
-          expect: { rev: marker.rev },
-        });
-        retired = r.ok;
-        if (!r.ok) failed = r.code;
+        o.sending?.();
+        try {
+          const r = await this.#d.transport.apply({
+            opKey,
+            kind: "marker_retire",
+            ref: marker.ref,
+            markerUrl: url,
+            expect: { rev: marker.rev },
+          });
+          retired = r.ok;
+          if (!r.ok) failed = r.code;
+        } catch {
+          [retired, failed] = await this.#recoverRetire(opKey);
+        }
       }
     }
     this.#d.db.prepare("UPDATE bindings SET state = 'removed' WHERE id = ?").run(bindingId);
@@ -380,7 +393,7 @@ export class Bootstrap {
         text: "Binding removed; the list and its reminders stay.",
         retired,
         denied: denials,
-        ...(failed === undefined ? {} : { failed }),
+        ...(failed === undefined ? {} : { failed, opKey }),
       },
     });
     return {
@@ -455,7 +468,7 @@ export class Bootstrap {
   async #gate(b: BindingRow, effect: "list_create" | "marker_create"): Promise<void> {
     const denials = permits(await this.#context(this.#binding(b.id), "bootstrap", effect));
     if (denials.length > 0) throw refusalOf(denials);
-    if (this.#d.certified?.() === false)
+    if (b.verification !== 1 && this.#d.certified?.() === false)
       throw new Refused("uncertified", "the write gate does not certify this macOS");
     await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
   }
@@ -562,6 +575,17 @@ export class Bootstrap {
     }
     this.#doneMarker(b.id, r.ref);
     return undefined;
+  }
+
+  /** A marker_retire whose answer is lost: only recover=done counts as retired (B19). */
+  async #recoverRetire(opKey: string): Promise<[boolean, string | undefined]> {
+    try {
+      const r = await this.#d.transport.recover(opKey);
+      if (r.state === "done") return [true, undefined];
+      return [false, r.state === "not_started" ? "not_started" : "unknown_outcome"];
+    } catch {
+      return [false, "unknown_outcome"];
+    }
   }
 
   /** "done" (proven), "retry" (not started), "unknown" (unknown_outcome recorded). */

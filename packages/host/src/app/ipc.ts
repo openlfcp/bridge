@@ -66,7 +66,7 @@ export type ErrorCode =
   | "unknown_command"
   /** A known cmd with a missing or wrong field. */
   | "bad_arguments"
-  /** Known, not built yet (remove: E-034; answer without a run process that answers). */
+  /** Known, not built yet (answer, retry or remove without a run process that runs them). */
   | "not_implemented"
   /** The host is shutting down: nothing new starts. */
   | "shutting_down"
@@ -147,7 +147,12 @@ export type Event =
       readonly type: "reply";
       readonly id: string | null;
       readonly ok: false;
-      readonly error: { readonly code: ErrorCode; readonly detail?: string };
+      readonly error: {
+        readonly code: ErrorCode;
+        readonly detail?: string;
+        /** What the failure carries beyond its detail (remove: the `unresolved_work` counts). */
+        readonly data?: Readonly<Record<string, unknown>>;
+      };
     };
 
 export type Parsed =

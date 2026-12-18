@@ -54,12 +54,14 @@ import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
 import { Questions } from "../control/questions.js";
+import { removedLifecycle, removeOp } from "../control/remove-op.js";
 import { retryHelperOp } from "../control/retry-helper.js";
 import { resumeBindingOp, turnOffOp } from "../control/turn-off-op.js";
 import { turnOnOp } from "../control/turn-on-op.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
+import { certificationTest } from "../db/instance-flags.js";
 import { Journal } from "../db/journal.js";
 import { stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
@@ -411,7 +413,7 @@ export class ListStalls {
 /** The menu's commands and Check's `C` row across the `C`s (one per installation). */
 export function menuRouting(
   controls: readonly ControlClient[],
-): Required<Pick<RunningProcess, "answer" | "retry" | "controlWrites">> {
+): Required<Pick<RunningProcess, "answer" | "retry" | "remove" | "controlWrites">> {
   return {
     // The menu's answer goes to the `C` that asked the question.
     answer: async (qid, choice) =>
@@ -422,6 +424,12 @@ export function menuRouting(
     // [Try again] goes to the `C` of the binding.
     retry: async (bindingId) =>
       (await controls.find((c) => c.owns(bindingId))?.retry(bindingId)) ?? {
+        state: "rejected",
+        code: "unknown_binding",
+      },
+    // Remove from Reminders goes to the `C` of the binding (A§6.3).
+    remove: async (bindingId, ack) =>
+      (await controls.find((c) => c.owns(bindingId))?.remove(bindingId, ack)) ?? {
         state: "rejected",
         code: "unknown_binding",
       },
@@ -559,7 +567,11 @@ export function hostControl(o: {
       app: o.service.app,
       artifactSliceId: o.decision().artifactSliceId ?? "",
       macos: o.service.macos,
-      cert: { state: o.decision().state, manifestSeq: 0, certTestMode: false },
+      cert: {
+        state: o.decision().state,
+        manifestSeq: 0,
+        certTestMode: certificationTest(db),
+      },
       capacity: {
         sections: sections(),
         max: MAX_SECTIONS,
@@ -569,11 +581,17 @@ export function hostControl(o: {
     status: o.status,
     // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
     previews: () =>
-      previewBindings(db, o.ports.id, { writes: o.decision().writes, state: o.decision().state }),
+      previewBindings(db, o.ports.id, {
+        writes: o.decision().writes || certificationTest(db),
+        state: o.decision().state,
+      }),
+    // The removed bindings whose Principal the plugin revokes (A§6.3 step 5).
+    lifecycle: () => removedLifecycle(db, o.ports.id, (o.now ?? Date.now)()),
     ops: {
       "pair-section": pair,
       preview: previewOp({
         db,
+        certTest: () => certificationTest(db),
         installation: o.ports.id,
         source: o.source,
         shown: (ref) =>
@@ -586,6 +604,7 @@ export function hostControl(o: {
         installation: o.ports.id,
         source: o.source,
         gate: () => ({ writes: o.decision().writes, state: o.decision().state }),
+        certTest: () => certificationTest(db),
         shown: (ref) => {
           const b = control.state()?.bindings[ref] as
             | { state?: unknown; preview?: { id?: unknown } }
@@ -601,6 +620,22 @@ export function hostControl(o: {
       }),
       "turn-off": turnOffOp(toggle),
       "resume-binding": resumeBindingOp(toggle),
+      remove: removeOp({
+        db,
+        journal,
+        process: () => o.process(),
+        instanceId: o.service.instance,
+        ...(o.stopped === undefined ? {} : { stopped: o.stopped }),
+        published: (ref, generation) =>
+          (
+            (
+              control.state()?.lifecycle as {
+                bindings?: { binding?: string; generation?: unknown }[];
+              }
+            )?.bindings ?? []
+          ).some((x) => x.binding === ref && Number(x.generation) === generation),
+        ...(o.now === undefined ? {} : { now: o.now }),
+      }),
       "retry-helper": retryHelperOp({
         db,
         pass: (b, before) => o.process()?.passInBackground(b, before),

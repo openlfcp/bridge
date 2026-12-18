@@ -21,6 +21,7 @@ import { keptGate } from "./artifact/write-gate.js";
 import { type BindOutcome, Bootstrap } from "./bootstrap.js";
 import { bridgePaths } from "./config.js";
 import { HOLD_REASONS, type HoldReason } from "./db/holds.js";
+import { certificationTest, setCertificationTest } from "./db/instance-flags.js";
 import { Journal } from "./db/journal.js";
 import { resume, stop, stopState } from "./db/stop.js";
 import { recordHostCrash } from "./diag/crash.js";
@@ -405,7 +406,7 @@ async function serveAppCommand(
           protocol: { v: 1, ops: [], questionKinds: [] },
           artifactSliceId: "",
           macos: "",
-          cert: { state: "uncertified", manifestSeq: 0, certTestMode: false },
+          cert: { state: "uncertified", manifestSeq: 0, certTestMode: certificationTest(rt.db) },
           capacity: { sections: 0, max: 8, devicesFree: 8 },
         }),
         open: (dir) => openNodeInstallation(dir, { network }),
@@ -714,7 +715,8 @@ async function run(
         resourceId: resolved.resourceId,
         section: resolved.title,
         ...(filter === "mine" || filter === "all" || filter === "default" ? { filter } : {}),
-        verification: name === "verify" || opts.get("verification") === true,
+        verification:
+          name === "verify" || opts.get("verification") === true || certificationTest(rt.db),
       });
       const code = bindResult(r, env);
       if (name === "verify" && code === EXIT.OK)
@@ -855,9 +857,15 @@ async function run(
     case "certification-test":
       if (positional[0] !== "on" && positional[0] !== "off")
         return usage(env, "lfcp-bridge certification-test on|off");
-      // A§9.4: the instance's certification_test flag comes with E-050.
-      env.err(`certification-test ${positional[0]}: not available in this build (E-050)`);
-      return EXIT.USAGE;
+      // A§9.4: the instance's flag; bindings made in the mode stay verification bindings after off.
+      setCertificationTest(rt.db, positional[0] === "on");
+      bumpControl(rt.db);
+      env.out(
+        positional[0] === "on"
+          ? "certification test mode: on (new bindings are verification bindings)"
+          : "certification test mode: off (existing verification bindings stay; Remove them when done)",
+      );
+      return EXIT.OK;
     case "service": {
       const action = positional[0];
       if (action === "install") {
@@ -1107,6 +1115,7 @@ function diagnosticsSource(rt: Runtime): DiagnosticsSource {
     home: rt.paths.home,
     config: rt.config,
     version: VERSION,
+    certTestMode: () => certificationTest(rt.db),
     // A§7.3, §11: the needs-attention code of each live binding.
     needsAttention: () =>
       (

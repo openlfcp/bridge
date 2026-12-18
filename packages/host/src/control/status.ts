@@ -66,3 +66,16 @@ export function nextGeneration(db: BridgeDatabase, binding: string): number {
       .get(binding) as { generation: number }
   ).generation;
 }
+
+/**
+ * The open lifecycle op of a binding (A§6.3, A§3 `bindings/<X>.lifecycle`): its op and phase, so a
+ * plugin can tell a Remove's wait from an ordinary pause. `undefined` when no op is open.
+ */
+export function openLifecycle(
+  db: BridgeDatabase,
+  binding: string,
+): { readonly op: string; readonly phase: string } | undefined {
+  return db
+    .prepare("SELECT op, phase FROM lifecycle_ops WHERE binding_id = ? AND ended_at IS NULL")
+    .get(binding) as { op: string; phase: string } | undefined;
+}

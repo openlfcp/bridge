@@ -362,6 +362,15 @@ export class Executor {
    */
   async #exclusive(id: string, f: () => Promise<Outcome>): Promise<Outcome> {
     if (this.#running.has(id)) return { kind: "in_flight" };
+    // A removed binding's intents stay inert (A§6.3 step 4): never sent, recovered or finalized
+    // again, whatever their state — a person reads them with the support CLI.
+    const inert = this.#o.db
+      .prepare(
+        `SELECT i.state FROM intents i JOIN bindings b ON b.id = i.binding_id
+          WHERE i.id = ? AND b.state = 'removed'`,
+      )
+      .get(id) as { state: string } | undefined;
+    if (inert !== undefined) return { kind: "skipped", state: inert.state };
     this.#running.add(id);
     try {
       return await f();

@@ -806,6 +806,35 @@ describe("ControlClient", () => {
     expect(puts()).toHaveLength(before + 2);
   });
 
+  it("an open lifecycle op's phase is on bindings[X].lifecycle, and gone when the op ends (A§6.3)", async () => {
+    const c = fakeC();
+    const cc = client(c.port);
+    await cc.tick();
+    expect(c.s.bindings[REF1]).not.toHaveProperty("lifecycle");
+    const puts = () => c.commits.flat().filter((i) => i.intent === "binding.put");
+    const before = puts().length;
+    const at = new Date(now).toISOString();
+    db.prepare(
+      "INSERT INTO lifecycle_ops (id, op, binding_id, generation, phase, started_at, updated_at) VALUES ('l1', 'remove', 'b1', 0, 'waiting', ?, ?)",
+    ).run(at, at);
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({ lifecycle: { op: "remove", phase: "waiting" } });
+    db.prepare("UPDATE lifecycle_ops SET phase = 'unbinding' WHERE id = 'l1'").run();
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({ lifecycle: { op: "remove", phase: "unbinding" } });
+    db.prepare("UPDATE lifecycle_ops SET ended_at = ? WHERE id = 'l1'").run(at);
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts().at(-1)).toMatchObject({ fields: { lifecycle: null } });
+    expect(c.s.bindings[REF1]).not.toHaveProperty("lifecycle");
+    // No null written for a field `C` does not hold.
+    now += BINDING_WRITE_MS;
+    await cc.tick();
+    expect(puts()).toHaveLength(before + 3);
+  });
+
   it("keeps the unknown fields of a binding's nested maps; no write when nothing known changed", async () => {
     const c = fakeC();
     const cc = client(c.port);

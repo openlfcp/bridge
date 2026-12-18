@@ -13,6 +13,7 @@ import { listenSupport, SUPPORT_SOCKET } from "../src/app/support.js";
 import { bridgePaths } from "../src/config.js";
 import { openBridgeDatabase } from "../src/db/database.js";
 import { Holds } from "../src/db/holds.js";
+import { certificationTest } from "../src/db/instance-flags.js";
 import { Journal } from "../src/db/journal.js";
 import { Runs } from "../src/executor/safe-mode.js";
 import { EXIT, main } from "../src/index.js";
@@ -203,14 +204,15 @@ describe("safe-mode reset (A§7.3)", () => {
   });
 });
 
-describe("certification-test (until E-050)", () => {
-  it("on and off say it is not in this build; anything else is a usage error", async () => {
+describe("certification-test (A§9.4, E-050)", () => {
+  it("on and off set the instance flag; anything else is a usage error", async () => {
     const a = await app({ up: true });
-    for (const sub of ["on", "off"]) {
-      const r = await client(a.path, ["certification-test", sub]);
-      expect(r.code).toBe(EXIT.USAGE);
-      expect(r.err).toEqual([`certification-test ${sub}: not available in this build (E-050)`]);
-    }
+    const flag = () => certificationTest(a.db);
+    expect(flag()).toBe(false);
+    const on = await client(a.path, ["certification-test", "on"]);
+    expect([on.code, flag()]).toEqual([EXIT.OK, true]);
+    const off = await client(a.path, ["certification-test", "off"]);
+    expect([off.code, flag()]).toEqual([EXIT.OK, false]);
     expect((await client(a.path, ["certification-test"])).err).toEqual([
       "usage: lfcp-bridge certification-test on|off",
     ]);
