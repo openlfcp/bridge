@@ -209,6 +209,8 @@ export class BridgeProcess {
   #gate: Promise<void> | undefined;
   /** The commands in exclusive(): stop() waits for them. */
   readonly #commands = new Set<Promise<void>>();
+  /** The mode follow-ups of the control looks still on their way to a pass: idle() waits for them. */
+  readonly #following = new Set<Promise<void>>();
 
   constructor(options: BridgeProcessOptions) {
     this.#o = options;
@@ -494,6 +496,7 @@ export class BridgeProcess {
 
   /** Every pass scheduled or running is done (tests, a clean stop). */
   async idle(): Promise<void> {
+    await Promise.all([...this.#following]);
     while (this.#running.size > 0 || this.#scheduled.size > 0) {
       await Promise.allSettled([...this.#running.values()]);
       if (this.#running.size === 0 && this.#scheduled.size > 0)
@@ -750,7 +753,29 @@ export class BridgeProcess {
     if (lifts.length > 0) this.#o.onHoldsLifted?.(new Set(lifts.map((l) => l.reason)), lifts);
     // The flag of certification test mode (A§9.4) changes in another process: the helper's write
     // mode follows it before the passes, which would otherwise run in the previous mode.
-    this.#background(this.writesChanged().then(() => this.passAll()));
+    this.#background(this.#followModeThenPassAll());
+  }
+
+  /**
+   * The helper's write mode follows the flag, then every binding passes. It waits for the host's
+   * command in flight (a Turn on bootstrap holds the helper in its own mode) before it moves the mode.
+   */
+  async #followModeThenPassAll(): Promise<void> {
+    const done = (async () => {
+      await this.#gate;
+      await this.writesChanged();
+      await this.passAll();
+    })();
+    const settled = done.then(
+      () => {},
+      () => {},
+    );
+    this.#following.add(settled);
+    try {
+      await done;
+    } finally {
+      this.#following.delete(settled);
+    }
   }
 
   /** The holds seen at the last look that `holds` no longer has. */
@@ -779,7 +804,8 @@ export class BridgeProcess {
     // Seen: the next look does not take the same lift for another command.
     this.#controlSeen = this.#controlState();
     this.#o.onHoldsLifted?.(new Set([reason, ...lifts.map((l) => l.reason)]), lifts);
-    this.#background(this.passAll());
+    // The flag may have changed with the hold lifted: the next look skips that sequence.
+    this.#background(this.#followModeThenPassAll());
   }
 
   /**
