@@ -223,7 +223,8 @@ type BindingRow = {
 };
 /** The author of an answer given in the menu (IPC), the host's own. */
 export const MENU_AUTHOR = "host:menu";
-const resourceRef = (hex: string) => {
+/** `bindings/<ref>` of a section's Resource ID in hex; undefined when it is not one. */
+export const resourceRef = (hex: string) => {
   try {
     return /^[0-9a-f]{64}$/.test(hex) ? toBase64url(fromHex(hex)) : undefined;
   } catch {

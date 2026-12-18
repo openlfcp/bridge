@@ -244,6 +244,9 @@ export class LinkApplier {
     const recreating = answers.recreating(bindingId);
     return db
       .transaction((): LinkApplyResult => {
+        // Turned off while the global finds were awaited (A§6.3): links and bases stay as they
+        // are.
+        if (holds.has(bindingId, "user_off")) return { kind: "held", holds: ["user_off"] };
         const admitted = new Limits(db, undefined, this.#now).admit(bindingId, planned, extra);
         const stopped: HoldReason[] = admitted.ok ? [] : [...admitted.holds];
         // An accepted anomaly: this pass's unlinks are journaled as accepted, its imports become
