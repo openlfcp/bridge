@@ -314,6 +314,23 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     await cc.stop();
   });
 
+  it("certification lost after the binding was prepared: rejected{uncertified}, nothing made", async () => {
+    const c = replica();
+    const gate = { current: CERTIFIED };
+    const cc = client(c.port, gate);
+    const args = await previewed(c, cc);
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    expect(bindingRow()?.state).toBe("bootstrapping");
+    gate.current = UNCERTIFIED;
+    await later(cc);
+    await settle(cc);
+    expect(c.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
+    expect(bindingRow()?.state).toBe("removed");
+    expect(listsTitled("LFCP · Work 2")).toHaveLength(0);
+    await cc.stop();
+  });
+
   it("a section not paired, or bad args, is rejected{not_permitted}", async () => {
     const c = replica();
     const cc = client(c.port, { current: CERTIFIED });

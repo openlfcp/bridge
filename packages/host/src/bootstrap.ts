@@ -58,6 +58,8 @@ export type BindRefusal =
   | "already_bound"
   | "marker_exists"
   | "not_unknown"
+  /** The write gate no longer certifies this OS (A§6.2, §9.1). */
+  | "uncertified"
   /** permits() of PR 7 refused the effect; detail lists its denials. */
   | "denied";
 
@@ -96,6 +98,8 @@ export interface BootstrapDeps {
   readonly instanceId: string;
   /** STOP is present (checked before every effect). */
   readonly stopped: () => boolean;
+  /** The write gate certifies this OS now (A§6.2): asked before every effect; absent — always. */
+  readonly certified?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -451,6 +455,8 @@ export class Bootstrap {
   async #gate(b: BindingRow, effect: "list_create" | "marker_create"): Promise<void> {
     const denials = permits(await this.#context(this.#binding(b.id), "bootstrap", effect));
     if (denials.length > 0) throw refusalOf(denials);
+    if (this.#d.certified?.() === false)
+      throw new Refused("uncertified", "the write gate does not certify this macOS");
     await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
   }
 
