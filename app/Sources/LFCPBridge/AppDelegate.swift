@@ -198,9 +198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
           if case .failed(let why) = report { self?.log.info("shell: code check failed: \(why)") }
           if self?.supervisor.send(.codeIdentity(requestId: id, report)) != nil {
             self?.codeChecks += 1
+            // The gate decides right after this answer: read the new cert.state then, not an
+            // hour later (A§9.3a: the stop notice comes when the state takes effect).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.probeCertState() }
           }
         }
       }
+    case .status(let st, _, _):
+      // Hello's probe can come before the run process has a gate decision: ask again once
+      // the host has settled (started, resumed).
+      if st != state.host && (st == .running || st == .paused) { probeCertState() }
     case .pairing(let st, let code, let reason):
       log.info("connect: \(st) \(reason ?? "")")
       if let text = Connect.message(state: st, code: code, reason: reason) { codeWindow.show(text) }
