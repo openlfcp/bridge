@@ -705,7 +705,9 @@ describe("migration 12: lifecycle_ops, control_exec.detail and the hold user_off
     op("l3", null, "uninstall");
     expect(() => op("l4", "b1")).toThrow(/UNIQUE/);
     expect(() => op("l5", "nope")).toThrow(/FOREIGN KEY/);
-    expect(() => op("l6", null, "turn-off")).toThrow(/CHECK/);
+    // A Turn off keeps its phase beside Remove and Uninstall; an unknown op does not.
+    op("l6", null, "turn-off");
+    expect(() => op("l8", null, "pause")).toThrow(/CHECK/);
     d.prepare("UPDATE lifecycle_ops SET ended_at = ? WHERE id = 'l1'").run(now);
     op("l7", "b1");
     expect(migrateTo(d, 11)).toEqual([11]);

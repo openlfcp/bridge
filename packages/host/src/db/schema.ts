@@ -549,20 +549,21 @@ const V11: Migration = {
   down: ["DROP TABLE try_again", "DROP TABLE needs_attention"],
 };
 
-// Version 12 (A§6.3, E-034): `lifecycle_ops`, the phases of a Remove (per binding), an Uninstall
-// or a Disconnect that go on after a restart — `binding_id` null for the bridge's own steps; at
-// most one open op per binding. Its `phase` is the op's (waiting, unresolved, unbinding, …): a
-// later phase needs no migration. `control_exec.detail` is the event's detail that is not a code
-// (A§6.3: `unresolved_work` counts, `markerRetired:false{reason}`). Turn off has no row: it is the
-// binding's hold `user_off` alone. Down drops both; a `user_off` hold stays in binding_holds and
-// an older bridge keeps the binding stopped (no effect under any hold), the safe side.
+// Version 12 (A§6.3, E-034): `lifecycle_ops`, the phases of a Turn off or a Remove (per
+// binding), an Uninstall or a Disconnect that go on after a restart — `binding_id` null for the
+// bridge's own steps; at most one open op per binding. Its `phase` is the op's (waiting,
+// unresolved, unbinding, …): a later phase needs no migration. `control_exec.detail` is the event's
+// detail that is not a code (A§6.3: `unresolved_work` counts, `markerRetired:false{reason}`). A
+// Turn off may keep its phase here too; the pause itself is the binding's hold `user_off`. Down
+// drops both; a `user_off` hold stays in binding_holds and an older bridge keeps the binding
+// stopped (no effect under any hold), the safe side.
 const V12: Migration = {
   version: 12,
   name: "lifecycle_ops and control_exec detail",
   up: [
     `CREATE TABLE lifecycle_ops (
       id TEXT PRIMARY KEY,
-      op TEXT NOT NULL CHECK (op IN ('remove','uninstall','disconnect')),
+      op TEXT NOT NULL CHECK (op IN ('turn-off','remove','uninstall','disconnect')),
       binding_id TEXT REFERENCES bindings(id),
       generation INTEGER,
       request_id TEXT,
