@@ -67,7 +67,7 @@ export interface ControlPort {
  */
 export type OpOutcome =
   | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
-  | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
+  | { readonly repeat: "network" | "helper_unavailable" | "server_429" | "uncertified" }
   | { readonly wait: true }
   /** pair-section's steps (A§4.3): the row moves on and stays open. */
   | { readonly step: "request-ready" | "ready" };

@@ -14,7 +14,8 @@
 //   (B16, B17), then the binding is active with strict limits for 24 h (E16, A§8) and its first
 //   pass is asked. The request is applied once `C` shows the binding past turning-on.
 // - The write gate is asked again before each effect of the bootstrap (A§6.2): lost before the
-//   list, the request is rejected{uncertified} and nothing is made; lost after it, failed{uncertified}.
+//   list, the request is rejected{uncertified} and nothing is made; lost after it, the request stays
+//   open (executing, uncertified) and the marker step continues once the gate certifies again.
 // - An unknown outcome of the list or the marker (an answer lost: crash, timeout) stays for a
 //   person (E19): the binding shows needs-attention, the request is failed{unresolved_work}.
 // - Effects are durable (control_exec.effect_started_at, the binding row and its bootstrap step):
@@ -237,11 +238,13 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
           if (kept === undefined) return { state: "failed", code: "snapshot_changed" };
           return recompute(run, ref, x, kept, true);
         }
-        // Certification lost: before the list nothing was made (the binding is removed).
+        // Certification lost: before the list nothing was made (the binding is removed). After it
+        // the binding stays bootstrapping at its step and the request stays open: it runs again
+        // (with backoff) and the marker step continues once the gate certifies again.
         if (r.reason === "uncertified")
           return bindingOf(o.db, x) === undefined
             ? { state: "rejected", code: "uncertified" }
-            : { state: "failed", code: "uncertified" };
+            : { repeat: "uncertified" };
         return { state: "failed", code: "not_permitted" };
     }
   };
