@@ -45,6 +45,7 @@ import {
   validateControlChain,
 } from "@openlfcp/wire";
 import { expect } from "vitest";
+import { LIST_PREFIX, VERIFY_PREFIX } from "../../src/bootstrap.js";
 import { sectionInstallation } from "../../src/control/pair-section.js";
 import {
   type BridgeDatabase,
@@ -250,7 +251,7 @@ export async function world(dir: string, url: string, name: string) {
     await transport.open({
       installationKey: "base",
       state: transportStateKV(db, "fake", "base"),
-      scope: { listTitlePrefixes: ["LFCP · "], listIds: [] as ListRef[] },
+      scope: { listTitlePrefixes: [LIST_PREFIX, VERIFY_PREFIX], listIds: [] as ListRef[] },
     });
     let process: BridgeProcess | undefined;
     const runtime = runtimeInstallations({

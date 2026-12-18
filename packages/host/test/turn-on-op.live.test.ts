@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fromHex, resourceId } from "@openlfcp/core";
 import { afterAll, describe, expect, it } from "vitest";
+import { setCertificationTest } from "../src/db/instance-flags.js";
 import { STRICT_MS, storedPreview } from "../src/index.js";
 import { sectionView } from "../src/reconcile/section-view.js";
 import {
@@ -139,6 +140,50 @@ describe.skipIf(skip !== undefined)("the turn-on op, live", { timeout: 300_000 }
     expect(w.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
     expect(bindingOf(host, w)).toBeUndefined();
     expect(listsTitled(w, "LFCP · Work 2")).toHaveLength(0);
+    await host.stop();
+    await w.close();
+  });
+
+  it("an uncertified OS gate without the mode: C shows cert.certTestMode false (A§9.4)", async () => {
+    const { w, host } = await previewed("cert-mode-off", UNCERTIFIED);
+    expect(host.control.state()?.service).toMatchObject({
+      cert: { state: "uncertified", certTestMode: false },
+    });
+    expect(w.shown()).toMatchObject({ preview: { turnOn: false, blocked: "uncertified" } });
+    await host.stop();
+    await w.close();
+  });
+
+  it("certification test mode on an uncertified OS: C shows certTestMode, Verify list, verification binding, Turn on", async () => {
+    const server = await startServer();
+    servers.push(server);
+    const w = await world(dir, server.url, "cert-mode-on");
+    const host = await w.start(UNCERTIFIED, { now: fast() });
+    setCertificationTest(host.db, true);
+    await paired(w, host);
+    await waitFor(
+      "certTestMode in C",
+      () =>
+        (host.control.state()?.service as { cert?: { certTestMode?: boolean } } | undefined)?.cert
+          ?.certTestMode === true,
+      60_000,
+    );
+    expect(host.control.state()?.service).toMatchObject({
+      cert: { state: "uncertified", certTestMode: true },
+    });
+    const rid = await w.ask();
+    await waitFor("preview applied", () => w.event(rid)?.state === "applied", 60_000);
+    expect(w.shown()).toMatchObject({
+      state: "preview",
+      list: "LFCP Verify · Work",
+      preview: { turnOn: true, blocked: "" },
+    });
+    const kept = storedPreview(host.db, w.xHex)?.preview;
+    if (kept === undefined) throw new Error("no preview kept");
+    const on = await w.ask("turn-on", { previewId: kept.id, planHash: kept.planHash });
+    await waitFor("turn-on final", () => w.event(on)?.state === "applied", 60_000);
+    expect(bindingOf(host, w)).toMatchObject({ state: "active", verification: 1 });
+    expect(listsTitled(w, "LFCP Verify · Work")).toHaveLength(1);
     await host.stop();
     await w.close();
   });
