@@ -7,36 +7,35 @@ import { createInterface } from "node:readline";
 const log = new URL("commands.jsonl", import.meta.url);
 const emit = (o) => process.stdout.write(`${JSON.stringify({ v: 1, ...o })}\n`);
 const question = {
-	type: "question",
-	questionId: "q1",
-	bindingId: "home",
-	kind: "import",
-	counts: { new: 2 },
-	items: ["Milk", "Eggs"],
-	options: ["accept", "suppress"],
+  type: "question",
+  questionId: "q1",
+  bindingId: "home",
+  kind: "import",
+  counts: { new: 2 },
+  items: ["Milk", "Eggs"],
+  options: ["accept", "suppress"],
 };
 
 emit({ type: "hello", version: "0.0.0-fake", pid: process.pid });
 emit({
-	type: "status",
-	state: "running",
-	sections: [
-		{ bindingId: "work", title: "LFCP · Work", state: "partly_synced" },
-		{ bindingId: "home", title: "LFCP · Home", state: "active" },
-	],
+  type: "status",
+  state: "running",
+  sections: [
+    { bindingId: "work", title: "LFCP · Work", state: "partly_synced" },
+    { bindingId: "home", title: "LFCP · Home", state: "active" },
+  ],
 });
 emit(question);
 
 for await (const line of createInterface({ input: process.stdin })) {
-	let c;
-	try {
-		c = JSON.parse(line);
-	} catch {
-		continue;
-	}
-	appendFileSync(log, `${JSON.stringify(c)}\n`);
-	emit({ type: "reply", id: c.id, ok: true });
-	if (c.cmd === "answer" && c.questionId === "q1")
-		emit({ ...question, resolved: true });
-	if (c.cmd === "shutdown") process.exit(0);
+  let c;
+  try {
+    c = JSON.parse(line);
+  } catch {
+    continue;
+  }
+  appendFileSync(log, `${JSON.stringify(c)}\n`);
+  emit({ type: "reply", id: c.id, ok: true });
+  if (c.cmd === "answer" && c.questionId === "q1") emit({ ...question, resolved: true });
+  if (c.cmd === "shutdown") process.exit(0);
 }
