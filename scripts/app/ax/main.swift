@@ -88,7 +88,9 @@ case ("press", 4):
 case ("front", 3):
   let e = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
   guard e == .success else { fail("AXFrontmost: AXError \(e.rawValue)") }
-  guard poll(10, { running.isActive ? true : nil }) != nil else { fail("\(argv[2]) is not active") }
+  // Read back through AX: NSRunningApplication.isActive is not kept up to date in a CLI.
+  let front = { (value(app, kAXFrontmostAttribute) as? Bool) == true ? true : nil }
+  guard poll(10, front) != nil else { fail("\(argv[2]) is not frontmost") }
 case ("menu", 3), ("menu", 4):
   guard let bar = value(app, "AXExtrasMenuBar"), let item = children(bar as! AXUIElement).first
   else { fail("no status item in AXExtrasMenuBar") }
