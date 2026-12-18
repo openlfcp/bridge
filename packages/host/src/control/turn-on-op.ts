@@ -142,8 +142,10 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       section: sectionTitle(read.title),
       existingLists: lists,
     });
-    if (refusal(ref, argsOf(entry)) !== undefined)
-      return { state: "stale", code: "stale_generation" };
+    const code = refusal(ref, argsOf(entry));
+    // Certification lost while X was read: nothing is made yet (A§9.1).
+    if (code === "uncertified") return { state: "rejected", code };
+    if (code !== undefined) return { state: "stale", code: "stale_generation" };
     if (!effect()) return { state: "stale", code: "stale_generation" };
     // A later preview replaced the approved one while X was read.
     const again = storedPreview(o.db, x);

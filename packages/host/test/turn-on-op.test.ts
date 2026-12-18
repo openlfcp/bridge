@@ -339,6 +339,22 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     await cc.stop();
   });
 
+  it("certification lost while X is read: rejected{uncertified}, nothing made", async () => {
+    const c = replica();
+    const gate = { current: CERTIFIED };
+    const cc = client(c.port, gate);
+    const args = await previewed(c, cc);
+    duringRead = () => {
+      gate.current = UNCERTIFIED;
+    };
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    expect(c.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
+    expect(bindingRow()).toBeUndefined();
+    expect(listsTitled("LFCP · Work 2")).toHaveLength(0);
+    await cc.stop();
+  });
+
   it("a preview replacing the approved one while X is read: snapshot_changed, nothing bound", async () => {
     const c = replica();
     const cc = client(c.port, { current: CERTIFIED });
