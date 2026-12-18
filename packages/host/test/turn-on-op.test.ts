@@ -12,7 +12,7 @@ import { FakePerson, FakeStore, FakeTransport } from "@openlfcp/bridge-reminders
 import { MemoryKV } from "@openlfcp/bridge-reminders/transport";
 import { toBase64url } from "@openlfcp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { LIST_PREFIX } from "../src/bootstrap.js";
+import { LIST_PREFIX, VERIFY_PREFIX } from "../src/bootstrap.js";
 import {
   BINDING_WRITE_MS,
   type BridgeDatabase,
@@ -83,7 +83,7 @@ beforeEach(async () => {
   await transport.open({
     installationKey: "base",
     state: new MemoryKV(),
-    scope: { listTitlePrefixes: [LIST_PREFIX], listIds: [] },
+    scope: { listTitlePrefixes: [LIST_PREFIX, VERIFY_PREFIX], listIds: [] },
   });
 });
 afterEach(async () => {
@@ -122,7 +122,12 @@ const process = () => {
   return { p, passes, modes: () => modes };
 };
 
-const client = (port: ControlPort, gate: { current: TurnOnGate }, run = process().p) => {
+const client = (
+  port: ControlPort,
+  gate: { current: TurnOnGate },
+  run = process().p,
+  certTest = false,
+) => {
   let n = 0;
   const newId = () => `pv-${++n}`;
   const shown = (ref: string) =>
@@ -136,6 +141,7 @@ const client = (port: ControlPort, gate: { current: TurnOnGate }, run = process(
         db,
         installation: "base",
         source,
+        certTest: () => certTest,
         shown: (ref) => shown(ref)?.preview?.id,
         now: () => now,
         newId,
@@ -146,6 +152,7 @@ const client = (port: ControlPort, gate: { current: TurnOnGate }, run = process(
         installation: "base",
         source,
         gate: () => gate.current,
+        certTest: () => certTest,
         shown: (ref) => {
           const b = shown(ref);
           return {
@@ -159,7 +166,8 @@ const client = (port: ControlPort, gate: { current: TurnOnGate }, run = process(
         newId,
       }),
     },
-    previews: () => previewBindings(db, "base", gate.current),
+    previews: () =>
+      previewBindings(db, "base", { ...gate.current, writes: gate.current.writes || certTest }),
     service: () => ({
       instance: INSTANCE,
       kind: "reminders",
@@ -168,7 +176,7 @@ const client = (port: ControlPort, gate: { current: TurnOnGate }, run = process(
       app: "0.6.0",
       artifactSliceId: "",
       macos: "15.0",
-      cert: { state: gate.current.state, manifestSeq: 0, certTestMode: false },
+      cert: { state: gate.current.state, manifestSeq: 0, certTestMode: certTest },
       capacity: { sections: 1, max: 8, devicesFree: 7 },
     }),
     status: () => ({ state: "running" }),
@@ -319,6 +327,33 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     expect(c.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
     expect(bindingRow()).toBeUndefined();
     expect(listsTitled("LFCP · Work 2")).toHaveLength(0);
+    await cc.stop();
+  });
+
+  it("certification test mode on an uncertified OS: Verify list, verification binding, normal Turn on (A§9.4)", async () => {
+    const c = replica();
+    const cc = client(c.port, { current: UNCERTIFIED }, process().p, true);
+    const args = await previewed(c, cc);
+    expect(c.entry()).toMatchObject({
+      state: "preview",
+      list: "LFCP Verify · Work",
+      preview: { turnOn: true, blocked: "" },
+    });
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    expect(bindingRow()).toMatchObject({ state: "bootstrapping", verification: 1 });
+    await later(cc);
+    await settle(cc);
+    expect(bindingRow()).toMatchObject({
+      state: "active",
+      verification: 1,
+      target_title: "LFCP Verify · Work",
+    });
+    expect(listsTitled("LFCP Verify · Work")).toHaveLength(1);
+    await later(cc);
+    await settle(cc);
+    expect(c.event(rid)).toMatchObject({ state: "applied" });
+    expect(c.rejected).toEqual([]);
     await cc.stop();
   });
 

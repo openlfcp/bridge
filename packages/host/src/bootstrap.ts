@@ -455,7 +455,7 @@ export class Bootstrap {
   async #gate(b: BindingRow, effect: "list_create" | "marker_create"): Promise<void> {
     const denials = permits(await this.#context(this.#binding(b.id), "bootstrap", effect));
     if (denials.length > 0) throw refusalOf(denials);
-    if (this.#d.certified?.() === false)
+    if (b.verification !== 1 && this.#d.certified?.() === false)
       throw new Refused("uncertified", "the write gate does not certify this macOS");
     await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
   }
