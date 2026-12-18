@@ -52,6 +52,7 @@ import { fromHex, type ResourceId, toHex } from "@openlfcp/core";
 import { type NodeInstallation, openNodeInstallation } from "@openlfcp/storage-node";
 import { deviceFingerprint } from "@openlfcp/wire";
 import type { BridgeDatabase } from "../db/database.js";
+import type { ConnectionBudget } from "../lfcp/budget.js";
 import { SectionHost } from "../lfcp/section-host.js";
 import type { Event } from "./ipc.js";
 
@@ -179,6 +180,8 @@ export interface BaseConnectOptions {
   readonly service?: () => Readonly<Record<string, unknown>>;
   /** The SectionHost's tick of a rival's removal (default 1 s). */
   readonly sectionTickMs?: number;
+  /** The bridge's connection budget (A§5.2): a rival's removal connects within it too. */
+  readonly budget?: ConnectionBudget;
 }
 
 export class BaseConnect {
@@ -806,6 +809,7 @@ export class BaseConnect {
       storage: node.storage,
       secrets: node.secrets,
       tickMs: this.#o.sectionTickMs ?? 1000,
+      ...(this.#o.budget === undefined ? {} : { budget: this.#o.budget }),
     });
     const port = await host.openControl(resource);
     const seen = async (done: (s: NonNullable<ReturnType<typeof port.state>>) => boolean) => {

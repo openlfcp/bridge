@@ -409,6 +409,7 @@ async function serveAppCommand(
           capacity: { sections: 0, max: 8, devicesFree: 8 },
         }),
         open: (dir) => openNodeInstallation(dir, { network }),
+        budget: bridgeBudget,
       });
     },
     io: env.app ?? {
