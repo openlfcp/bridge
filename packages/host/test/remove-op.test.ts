@@ -17,6 +17,7 @@ import {
   type InstallationPorts,
   Journal,
   type PreviewSource,
+  pairSectionOp,
   previewBindings,
   previewOp,
   REMOVE_WAIT_MS,
@@ -28,6 +29,7 @@ import {
   type TurnOnGate,
   turnOnOp,
 } from "../src/index.js";
+import { ConnectionBudget } from "../src/lfcp/budget.js";
 import { markerUrl } from "../src/ownership.js";
 import { sectionView } from "../src/reconcile/section-view.js";
 import { type Bridge, bridge } from "./support/bridge.js";
@@ -448,6 +450,29 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     const { proc, c, cc, settle, ref } = await setup();
     await proc.idle();
     await b.task("Buy milk");
+    // X's original pairing (A§4.3): installation "i", recorded and active.
+    b.db
+      .prepare("INSERT INTO meta (key, value) VALUES ('section.r0', ?)")
+      .run(JSON.stringify({ installation: "i", x: toHex(b.R), operation: "op1", ready: true }));
+    const pair = pairSectionOp({
+      db: b.db,
+      installation: "i",
+      installations: "/nonexistent",
+      budget: new ConnectionBudget(),
+      write: async () => {},
+      written: () => false,
+      published: () => undefined,
+      newId: () => "i2",
+    });
+    const pairing = {
+      op: "pair-section",
+      binding: ref,
+      args: { link: "lfcp://pair" },
+      client: { app: "obsidian", protocol: 1 },
+      at: new Date(T0).toISOString(),
+    } as never;
+    // E11: one Principal per section while the binding is on.
+    expect(pair.check?.(pairing, undefined)).toEqual({ state: "rejected", code: "not_permitted" });
     // Work of the old binding the person confirms leaving behind.
     b.db
       .prepare(
@@ -463,15 +488,26 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     expect(state()).toBe("removed");
     expect(marker()).toHaveLength(0);
 
-    // The plugin revoked the old pairing; pair-section made X a new installation (A§4.3).
+    // Remove ended the original pairing: a new one for X is admitted and takes its slot; the
+    // pairing then records X's new installation (A§4.3; the server's flow is not run here).
+    expect(pair.check?.(pairing, undefined)).toBeUndefined();
+    expect(pair.plan?.(pairing, undefined, "r1")).toEqual([]);
+    expect(
+      JSON.parse(
+        (b.db.prepare("SELECT value FROM meta WHERE key = 'section.r1'").get() as { value: string })
+          .value,
+      ),
+    ).toEqual({ installation: "i2", x: toHex(b.R) });
     b.db
       .prepare(
         "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i2', 'd2', 'p2', 'r', 'l', ?)",
       )
       .run(new Date(now).toISOString());
     b.db
-      .prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)")
+      .prepare("UPDATE meta SET value = ? WHERE key = 'section.r1'")
       .run(JSON.stringify({ installation: "i2", x: toHex(b.R), operation: "op2", ready: true }));
+    // A second pairing for X is not made (E11).
+    expect(pair.check?.(pairing, undefined)).toEqual({ state: "rejected", code: "not_permitted" });
     const until = async (ok: () => boolean, what: string) => {
       for (let i = 0; i < 20 && !ok(); i++) {
         now += BINDING_WRITE_MS;
