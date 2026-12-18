@@ -412,7 +412,7 @@ export class ListStalls {
 /** The menu's commands and Check's `C` row across the `C`s (one per installation). */
 export function menuRouting(
   controls: readonly ControlClient[],
-): Required<Pick<RunningProcess, "answer" | "retry" | "controlWrites">> {
+): Required<Pick<RunningProcess, "answer" | "retry" | "remove" | "controlWrites">> {
   return {
     // The menu's answer goes to the `C` that asked the question.
     answer: async (qid, choice) =>
@@ -423,6 +423,12 @@ export function menuRouting(
     // [Try again] goes to the `C` of the binding.
     retry: async (bindingId) =>
       (await controls.find((c) => c.owns(bindingId))?.retry(bindingId)) ?? {
+        state: "rejected",
+        code: "unknown_binding",
+      },
+    // Remove from Reminders goes to the `C` of the binding (A§6.3).
+    remove: async (bindingId, ack) =>
+      (await controls.find((c) => c.owns(bindingId))?.remove(bindingId, ack)) ?? {
         state: "rejected",
         code: "unknown_binding",
       },

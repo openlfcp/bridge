@@ -17,7 +17,8 @@
 // | retry{bindingId} | the menu's [Try again] (E-008): op retry-helper through the same         |
 // |                  | control_exec, with its limits (E-043); replied as answer                 |
 // | check            | the Check window (src/app/check.ts): ok with result, one row per check   |
-// | remove           | not_implemented until E-034                                             |
+// | remove{bindingId,ack} | Remove from Reminders (A§6.3): op remove through the same          |
+// |                  | control_exec; failed{unresolved_work} until a repeat with ack            |
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -475,12 +476,15 @@ export class AppHost {
         this.#ok(id);
         return;
       case "answer":
-      case "retry": {
+      case "retry":
+      case "remove": {
         const p = this.#process;
         const run =
           c.cmd === "answer"
             ? p?.answer?.bind(p, c.questionId, c.choice)
-            : p?.retry?.bind(p, c.bindingId);
+            : c.cmd === "retry"
+              ? p?.retry?.bind(p, c.bindingId)
+              : p?.remove?.bind(p, c.bindingId, c.ack);
         if (run === undefined) {
           this.#fail(id, "not_implemented", c.cmd);
           return;
@@ -504,9 +508,6 @@ export class AppHost {
           (report) => this.#ok(id, { ...report }),
           (e) => this.#fail(id, "failed", failure(e)),
         );
-        return;
-      case "remove":
-        this.#fail(id, "not_implemented", c.cmd);
         return;
       case "shutdown":
         this.#ok(id);

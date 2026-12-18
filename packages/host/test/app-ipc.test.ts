@@ -291,6 +291,8 @@ function harness(
     connect?: AppHostOptions["connect"];
     check?: AppHostOptions["check"];
     connectTickMs?: number;
+    /** The run process's menu remove (A§6.3). */
+    remove?: (bindingId: string, ack: boolean) => Promise<{ state: string; code?: string }>;
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -309,6 +311,7 @@ function harness(
       if (o.startGate) await o.startGate;
       if (starts <= (o.failStart ?? 0)) throw new Error("helper did not start");
       return {
+        ...(o.remove === undefined ? {} : { remove: o.remove }),
         stop: async (reason) => {
           stops.push(reason ?? "");
           if (o.stopMs) await new Promise((r) => setTimeout(r, o.stopMs));
@@ -634,6 +637,33 @@ describe("AppHost", () => {
       ["c", "not_implemented"],
       ["e", "not_implemented"],
       ["r", "not_implemented"],
+    ]);
+  });
+
+  it("remove goes to the run process's op remove; unresolved work fails until ack (A§6.3)", async () => {
+    const calls: [string, boolean][] = [];
+    const h = harness({
+      remove: async (b, ack) => {
+        calls.push([b, ack]);
+        return ack ? { state: "executing" } : { state: "rejected", code: "unresolved_work" };
+      },
+    });
+    await h.host.begin();
+    await h.send({ id: "r1", cmd: "remove", bindingId: "b1" });
+    await h.send({ id: "r2", cmd: "remove", bindingId: "b1", ack: true });
+    expect(calls).toEqual([
+      ["b1", false],
+      ["b1", true],
+    ]);
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "r1",
+        ok: false,
+        error: { code: "failed", detail: "unresolved_work" },
+      },
+      { v: 1, type: "reply", id: "r2", ok: true, result: { state: "executing" } },
     ]);
   });
 

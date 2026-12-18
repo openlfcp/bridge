@@ -66,7 +66,7 @@ export type ErrorCode =
   | "unknown_command"
   /** A known cmd with a missing or wrong field. */
   | "bad_arguments"
-  /** Known, not built yet (remove: E-034; answer without a run process that answers). */
+  /** Known, not built yet (answer, retry or remove without a run process that runs them). */
   | "not_implemented"
   /** The host is shutting down: nothing new starts. */
   | "shutting_down"
