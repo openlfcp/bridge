@@ -37,7 +37,7 @@ import { type ConnectionBudget, fullJitter } from "../lfcp/budget.js";
 import { needsAttention, shownState } from "../needs-attention.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
-import { bindingStatus } from "./status.js";
+import { bindingStatus, openLifecycle } from "./status.js";
 
 /** The longest the host stays silent in `C` while idle (E28): one unit of status and progress. */
 export const HEARTBEAT_MS = 3 * 60 * 60_000;
@@ -938,6 +938,7 @@ export class ControlClient {
       if (ref === undefined || st === undefined) continue;
       const checked = Date.parse(st.lastCompleteCheckAt ?? "");
       const attention = needsAttention(this.#o.db, b.id);
+      const op = openLifecycle(this.#o.db, b.id);
       const fields = changedFields(
         {
           // needs-attention and partly-synced over the stored state (A§6.1, §7.2–7.3).
@@ -950,6 +951,8 @@ export class ControlClient {
           refused: st.refused,
           unconfirmed: st.unconfirmed,
           needsAttention: attention === undefined ? null : { code: attention.code },
+          // The phase of an open Turn off or Remove (A§6.3); gone when the op ends.
+          lifecycle: op === undefined ? null : { op: op.op, phase: op.phase },
           // The preview it was turned on from (A§6.1): the binding's entry has none.
           preview: null,
         },
