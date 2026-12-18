@@ -62,40 +62,83 @@ import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
 
+type PortsOptions = {
+  readonly sectionHost?: Partial<SectionHostOptions>;
+  readonly now?: () => number;
+  readonly budget?: ConnectionBudget;
+};
+
 /**
  * The ports of every active installation; close() closes their storage. Their sessions and
  * identity flows share `budget`, the bridge's connection budget (A§5.2) in the run process.
  */
 export async function installationPorts(
   db: BridgeDatabase,
-  o: {
-    readonly sectionHost?: Partial<SectionHostOptions>;
-    readonly now?: () => number;
-    readonly budget?: ConnectionBudget;
-  } = {},
+  o: PortsOptions = {},
 ): Promise<{ readonly ports: readonly InstallationPorts[]; close(): void }> {
-  const now = o.now ?? Date.now;
-  const budget = o.budget;
   const rows = db
     .prepare("SELECT id, dir FROM installations WHERE status = 'active' ORDER BY created_at")
     .all() as { id: string; dir: string }[];
   const ports: InstallationPorts[] = [];
   const closers: (() => void)[] = [];
-  for (const r of rows) {
-    const network = budget?.identityNetwork();
-    const node = await (network === undefined
-      ? openNodeInstallation(r.dir)
-      : openNodeInstallation(r.dir, { network }));
-    closers.push(() => {
-      node.close();
-      network?.close?.();
-    });
+  const close = () => {
+    for (const c of closers.reverse()) c();
+  };
+  try {
+    for (const r of rows) {
+      const opened = await openInstallationRow(db, r, o);
+      closers.push(opened.close);
+      if (opened.ports !== undefined) ports.push(opened.ports);
+    }
+  } catch (e) {
+    close();
+    throw e;
+  }
+  return { ports, close };
+}
+
+/**
+ * The ports of one active installation, opened while the process runs: a section installation
+ * pair-section recorded (A§4.3), without a restart. `ports` is undefined when the installation is
+ * not active or has no paired section yet; close() closes its storage either way.
+ */
+export async function openInstallation(
+  db: BridgeDatabase,
+  id: string,
+  o: PortsOptions = {},
+): Promise<{ readonly ports?: InstallationPorts; close(): void }> {
+  const r = db
+    .prepare("SELECT id, dir FROM installations WHERE id = ? AND status = 'active'")
+    .get(id) as { id: string; dir: string } | undefined;
+  return r === undefined ? { close: () => {} } : openInstallationRow(db, r, o);
+}
+
+async function openInstallationRow(
+  db: BridgeDatabase,
+  r: { readonly id: string; readonly dir: string },
+  o: PortsOptions,
+): Promise<{ readonly ports?: InstallationPorts; close(): void }> {
+  const now = o.now ?? Date.now;
+  const budget = o.budget;
+  const closers: (() => void)[] = [];
+  const close = () => {
+    for (const c of closers.reverse()) c();
+  };
+  const network = budget?.identityNetwork();
+  const node = await (network === undefined
+    ? openNodeInstallation(r.dir)
+    : openNodeInstallation(r.dir, { network }));
+  closers.push(() => {
+    node.close();
+    network?.close?.();
+  });
+  try {
     // Idempotent: the rows of the ready paired sections an older pairing did not store.
     await storePairedResources(node);
     // The coordinator of the paired sections, whether or not each is ready (as before 0.6.0).
     const paired = await pairedResources(node);
     const url = paired[0]?.url;
-    if (url === undefined) continue;
+    if (url === undefined) return { close };
     const host = new SectionHost({
       url,
       installation: node.installation,
@@ -113,6 +156,7 @@ export async function installationPorts(
       },
       now,
     });
+    closers.push(() => access.close());
     // C on the same coordinator, opened before the host starts (A§3.3–3.5).
     const C = paired.find(
       (p) => p.profile === SERVICE_CONTROL_PROFILE_ID && p.ready && p.url === url,
@@ -120,25 +164,24 @@ export async function installationPorts(
     const control = C === undefined ? undefined : await host.openControl(C);
     const me = node.installation.signer.descriptor.principalId;
     const root = (await deviceIdentity(node))?.root;
-    ports.push({
-      id: r.id,
-      host,
-      receipt: (resource, op) => receiptOf(node.storage, resource, op),
-      access,
-      ...(root === undefined ? {} : { me: principalRef(root) }),
-      createdBy: me,
-      // §5.9: a blocked batch → the access tracker asks revocationStatus.
-      onBlocked: (hex) => void access.refused(resourceId(fromHex(hex)), "blocked"),
-      ...(control === undefined ? {} : { control }),
-    });
-    closers.push(() => access.close());
+    return {
+      ports: {
+        id: r.id,
+        host,
+        receipt: (resource, op) => receiptOf(node.storage, resource, op),
+        access,
+        ...(root === undefined ? {} : { me: principalRef(root) }),
+        createdBy: me,
+        // §5.9: a blocked batch → the access tracker asks revocationStatus.
+        onBlocked: (hex) => void access.refused(resourceId(fromHex(hex)), "blocked"),
+        ...(control === undefined ? {} : { control }),
+      },
+      close,
+    };
+  } catch (e) {
+    close();
+    throw e;
   }
-  return {
-    ports,
-    close: () => {
-      for (const c of closers.reverse()) c();
-    },
-  };
 }
 
 /** macOS's version (sw_vers), for the write gate (A§9.3); "" elsewhere. */
@@ -468,11 +511,45 @@ export async function machineProcess(o: {
   let stopRefresh: (() => void) | undefined;
   const controls: ControlClient[] = [];
   const questionListeners = new Set<(e: QuestionEvent) => void>();
+  // The section installations pair-section records while the process runs (E-033.2): opened at
+  // once, without a restart; closed with the others.
+  const runtime: { close(): void }[] = [];
+  const opening = new Map<string, Promise<void>>();
+  let releasing = false;
+  const openSection = (id: string): Promise<void> => {
+    if (process?.installation(id) !== undefined) return Promise.resolve();
+    const pending = opening.get(id);
+    if (pending !== undefined) return pending;
+    const run = (async () => {
+      if (releasing || process === undefined) return;
+      const o = await openInstallation(db, id, { budget: bridgeBudget });
+      if (o.ports === undefined || releasing) {
+        o.close();
+        return;
+      }
+      try {
+        if (!(await process.addInstallation(o.ports))) {
+          o.close();
+          return;
+        }
+      } catch (e) {
+        o.close();
+        throw e;
+      }
+      runtime.push(o);
+      journal.append("info", "installation.opened", { params: { installation: id } });
+    })().finally(() => opening.delete(id));
+    opening.set(id, run);
+    return run;
+  };
   const release = async () => {
+    releasing = true;
     await Promise.allSettled(controls.map((c) => c.stop()));
     stopRefresh?.();
     await transport?.close().catch(() => {});
     await supervisor.stop().catch(() => {});
+    await Promise.allSettled([...opening.values()]);
+    for (const r of runtime.splice(0)) r.close();
     opened?.close();
   };
   try {
@@ -532,6 +609,13 @@ export async function machineProcess(o: {
         write: (intents) => client.write(intents),
         written: (rid) => control.state()?.pairing[rid] !== undefined,
         published: (rid) => control.state()?.events[rid]?.state,
+        opened: (id) =>
+          openSection(id).catch((e) => {
+            journal.append("error", "installation.open_failed", {
+              params: { installation: id, code: errorCode(e) },
+            });
+            throw e;
+          }),
       });
       const client: ControlClient = new ControlClient({
         db,

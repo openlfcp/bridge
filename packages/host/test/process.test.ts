@@ -34,6 +34,8 @@ afterEach(async () => {
 /** A process on the harness's binding; the list carries this bridge's ownership marker. */
 /** The writes-verified flag of the processes made below (§7.6). */
 const verified = { now: false };
+/** The installation ports of the last processOf. */
+let ports: ConstructorParameters<typeof BridgeProcess>[0]["installations"][number];
 
 function processOf(
   o: {
@@ -47,6 +49,8 @@ function processOf(
     stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
     timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
+    /** The installation is not open at the start: the test adds it (addInstallation). */
+    later?: boolean;
   } = {},
 ) {
   b.db
@@ -56,28 +60,27 @@ function processOf(
     url: markerUrl(INSTANCE, toHex(b.R)),
     completed: true,
   });
+  ports = {
+    id: "i",
+    // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
+    host: new Proxy(b.host, {
+      get(target, key) {
+        if (key === "isLive") return () => true;
+        const over = o.host?.(key, target);
+        if (over !== undefined) return over;
+        const v = Reflect.get(target, key, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }),
+    receipt: (r, op) => receiptOf(b.storage, r, op),
+    access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+    me: principalRef(b.root),
+    createdBy: b.root,
+  };
   p = new BridgeProcess({
     db: b.db,
     transport: b.t,
-    installations: [
-      {
-        id: "i",
-        // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
-        host: new Proxy(b.host, {
-          get(target, key) {
-            if (key === "isLive") return () => true;
-            const over = o.host?.(key, target);
-            if (over !== undefined) return over;
-            const v = Reflect.get(target, key, target);
-            return typeof v === "function" ? v.bind(target) : v;
-          },
-        }),
-        receipt: (r, op) => receiptOf(b.storage, r, op),
-        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-        me: principalRef(b.root),
-        createdBy: b.root,
-      },
-    ],
+    installations: o.later === true ? [] : [ports],
     instanceId: INSTANCE,
     writesVerified: () => verified.now,
     stopped: o.stopped ?? (() => false),
@@ -149,6 +152,44 @@ describe("start and the write gate (B16, §7.6)", () => {
     await b.task("Buy milk");
     await processOf().start();
     expect(reminders()[0]?.linkUrl).toContain(`&b=${INSTANCE.slice(0, 8)}`);
+  });
+});
+
+describe("an installation opened while the process runs (E-033.2)", () => {
+  it("is subscribed and passed at once, without a restart; a second open is a no-op", async () => {
+    b = await bridge();
+    const task = await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    expect(reminders()).toEqual([]);
+    expect(proc.installation("i")).toBeUndefined();
+
+    expect(await proc.addInstallation(ports)).toBe(true);
+    expect(proc.installation("i")).toBe(ports);
+    await quiet(proc);
+    expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+    expect(await proc.addInstallation(ports)).toBe(false);
+
+    // Its triggers are subscribed: an edit in Apple reaches LFCP, one in LFCP reaches Apple.
+    const r = reminders()[0];
+    if (r === undefined) throw new Error("no reminder");
+    b.person.edit(r.ref, { title: "Buy oat milk" });
+    await new Promise((x) => setTimeout(x, 40));
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Buy oat milk");
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    proc.schedule("b");
+    await new Promise((x) => setTimeout(x, 20));
+    await quiet(proc);
+    expect(reminders()[0]?.title).toBe("Buy bread");
+  });
+
+  it("is refused once the process is stopping", async () => {
+    b = await bridge();
+    const proc = processOf({ later: true });
+    await proc.start();
+    await proc.stop();
+    await expect(proc.addInstallation(ports)).rejects.toThrow(/stopping/);
   });
 });
 

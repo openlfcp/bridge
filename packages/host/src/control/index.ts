@@ -35,6 +35,7 @@ export {
   type PairSection,
   type PairSectionOptions,
   pairSectionOp,
+  sectionInstallation,
   sectionsTaken,
 } from "./pair-section.js";
 export {

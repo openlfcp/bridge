@@ -176,7 +176,8 @@ export class BridgeProcess {
   readonly #ownership: OwnershipGuard;
   readonly #executor: Executor;
   readonly #links: LinkApplier;
-  readonly #installations: ReadonlyMap<string, InstallationPorts>;
+  /** Every open installation: those of the start, and each one opened since (addInstallation). */
+  readonly #installations: Map<string, InstallationPorts>;
   readonly #running = new Map<string, Promise<PassOutcome>>();
   readonly #again = new Set<string>();
   /**
@@ -197,6 +198,8 @@ export class BridgeProcess {
   #control: unknown;
   #controlSeen = "";
   #holdsSeen = new Set<string>();
+  /** start() has subscribed to the installations and started their hosts. */
+  #subscribed = false;
   /** start() has made its full pass: triggers before it are covered by that pass. */
   #ready = false;
   #runId: string | undefined;
@@ -306,6 +309,39 @@ export class BridgeProcess {
     }
   }
 
+  /** The open installation `id` (its host, its access), undefined when it is not open here. */
+  installation(id: string): InstallationPorts | undefined {
+    return this.#installations.get(id);
+  }
+
+  /**
+   * Opens an installation while the process runs (a section pair-section recorded, A§4.3): it is
+   * subscribed and its host started as at the start, its bound sections opened and passed. False
+   * when it is open already; throws once the process stops (the caller closes its storage).
+   */
+  async addInstallation(inst: InstallationPorts): Promise<boolean> {
+    if (this.#stopping) throw new Error("the run process is stopping");
+    if (this.#installations.has(inst.id)) return false;
+    this.#installations.set(inst.id, inst);
+    // Before start() subscribes: the start opens it with the others.
+    if (!this.#subscribed) return true;
+    const mine = this.#bindings().filter((b) => b.installation_id === inst.id);
+    for (const b of mine) {
+      const R = resourceId(fromHex(b.resource_id));
+      if (!inst.host.isOpen(R)) await inst.host.open(R);
+    }
+    // stop() came meanwhile: the host is not started, its storage is the caller's to close.
+    if (this.#stopping) {
+      this.#installations.delete(inst.id);
+      await inst.host.stop().catch(() => {});
+      throw new Error("the run process is stopping");
+    }
+    this.#subscribeInstallation(inst);
+    inst.host.start();
+    if (this.#ready) for (const b of mine) this.#background(this.pass(b.id), b.id);
+    return true;
+  }
+
   /** Starts the process: see the header. */
   async start(): Promise<void> {
     seedInstanceId(this.#o.db, this.#o.instanceId, this.#journal);
@@ -321,6 +357,7 @@ export class BridgeProcess {
     // pass below are covered by it.
     this.#subscribe();
     for (const i of this.#installations.values()) i.host.start();
+    this.#subscribed = true;
     await this.#ownership.checkAll();
     // §5.7 at the start, without sending: the passes below send what is still wanted (#31).
     for (const b of this.#bindings()) await this.#executor.settle(b.id);
@@ -591,46 +628,14 @@ export class BridgeProcess {
 
   // ------------------------------------------------------------------ triggers
 
+  #ofResource(r: ResourceId | null): BindingRow[] {
+    if (r === null) return this.#bindings();
+    const hex = toHex(r);
+    return this.#bindings().filter((b) => b.resource_id === hex);
+  }
+
   #subscribe(): void {
-    const ofResource = (r: ResourceId | null) => {
-      if (r === null) return this.#bindings();
-      const hex = toHex(r);
-      return this.#bindings().filter((b) => b.resource_id === hex);
-    };
-    for (const inst of this.#installations.values()) {
-      const h = inst.host;
-      this.#lifecycle.push(
-        h.onBatch((r, status) => {
-          deliver(this.#o.db, status, {
-            current: currentLfcp(() => h.replica(r)),
-            now: this.#now,
-            ...(inst.onBlocked === undefined ? {} : { onBlocked: inst.onBlocked }),
-          });
-        }),
-        ...(inst.access.onChange === undefined
-          ? []
-          : [
-              inst.access.onChange((c) => {
-                applyAccessHolds(this.#o.db, inst.id, c.resource, c.answer);
-                for (const b of ofResource(c.resource)) this.schedule(b.id);
-              }),
-            ]),
-      );
-      this.#triggers.push(
-        // Own commits change nothing to plan: their bases come with finalize.
-        h.onNodesChanged((r, e) => {
-          if (e.origin !== "local") for (const b of ofResource(r)) this.schedule(b.id);
-        }),
-        h.onRebuilt((e) => {
-          if (this.#ready)
-            for (const b of ofResource(e.resource)) this.#background(this.pass(b.id), b.id);
-        }),
-        // LIVE again: conclusions from LFCP absence are possible now.
-        h.onLiveChange((c) => {
-          if (c.live) for (const b of ofResource(c.resource)) this.schedule(b.id);
-        }),
-      );
-    }
+    for (const inst of this.#installations.values()) this.#subscribeInstallation(inst);
     const t = this.#o.transport;
     this.#triggers.push(
       // EventKit's hint is coarse: every binding.
@@ -640,6 +645,43 @@ export class BridgeProcess {
       t.onSystem((e) => {
         if (e === "wake") this.#background(this.#wake());
         else if (e === "access_changed") for (const b of this.#bindings()) this.schedule(b.id);
+      }),
+    );
+  }
+
+  /** One installation's delivery, access and pass triggers. */
+  #subscribeInstallation(inst: InstallationPorts): void {
+    const ofResource = (r: ResourceId | null) => this.#ofResource(r);
+    const h = inst.host;
+    this.#lifecycle.push(
+      h.onBatch((r, status) => {
+        deliver(this.#o.db, status, {
+          current: currentLfcp(() => h.replica(r)),
+          now: this.#now,
+          ...(inst.onBlocked === undefined ? {} : { onBlocked: inst.onBlocked }),
+        });
+      }),
+      ...(inst.access.onChange === undefined
+        ? []
+        : [
+            inst.access.onChange((c) => {
+              applyAccessHolds(this.#o.db, inst.id, c.resource, c.answer);
+              for (const b of ofResource(c.resource)) this.schedule(b.id);
+            }),
+          ]),
+    );
+    this.#triggers.push(
+      // Own commits change nothing to plan: their bases come with finalize.
+      h.onNodesChanged((r, e) => {
+        if (e.origin !== "local") for (const b of ofResource(r)) this.schedule(b.id);
+      }),
+      h.onRebuilt((e) => {
+        if (this.#ready)
+          for (const b of ofResource(e.resource)) this.#background(this.pass(b.id), b.id);
+      }),
+      // LIVE again: conclusions from LFCP absence are possible now.
+      h.onLiveChange((c) => {
+        if (c.live) for (const b of ofResource(c.resource)) this.schedule(b.id);
       }),
     );
   }
