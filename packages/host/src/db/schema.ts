@@ -16,6 +16,8 @@
 // Version 9: the cache of the artifact and certification manifests (A§9.1–9.2, E-051).
 // Version 10: the durable execution of requests and answers of `C`, and a binding's generation and
 // last complete check (A§3.4–3.5).
+// Version 11: needs-attention codes and [Try again] tries (A§7.2–7.3).
+// Version 12: the phases of Remove, Uninstall and Disconnect, and an event's detail (A§6.3).
 //
 // Beyond §3: STRICT tables, NOT NULL where a row has no meaning without the
 // value, and foreign keys to installations and bindings (PRAGMA
@@ -547,6 +549,40 @@ const V11: Migration = {
   down: ["DROP TABLE try_again", "DROP TABLE needs_attention"],
 };
 
+// Version 12 (A§6.3, E-034): `lifecycle_ops`, the phases of a Remove (per binding), an Uninstall
+// or a Disconnect that go on after a restart — `binding_id` null for the bridge's own steps; at
+// most one open op per binding. Its `phase` is the op's (waiting, unresolved, unbinding, …): a
+// later phase needs no migration. `control_exec.detail` is the event's detail that is not a code
+// (A§6.3: `unresolved_work` counts, `markerRetired:false{reason}`). Turn off has no row: it is the
+// binding's hold `user_off` alone. Down drops both; a `user_off` hold stays in binding_holds and
+// an older bridge keeps the binding stopped (no effect under any hold), the safe side.
+const V12: Migration = {
+  version: 12,
+  name: "lifecycle_ops and control_exec detail",
+  up: [
+    `CREATE TABLE lifecycle_ops (
+      id TEXT PRIMARY KEY,
+      op TEXT NOT NULL CHECK (op IN ('remove','uninstall','disconnect')),
+      binding_id TEXT REFERENCES bindings(id),
+      generation INTEGER,
+      request_id TEXT,
+      phase TEXT NOT NULL,
+      ack INTEGER NOT NULL DEFAULT 0 CHECK (ack IN (0,1)),
+      detail_json TEXT,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      ended_at TEXT
+    ) STRICT`,
+    "CREATE UNIQUE INDEX lifecycle_ops_open ON lifecycle_ops(binding_id) WHERE ended_at IS NULL",
+    "ALTER TABLE control_exec ADD COLUMN detail TEXT",
+  ],
+  down: [
+    "ALTER TABLE control_exec DROP COLUMN detail",
+    "DROP INDEX lifecycle_ops_open",
+    "DROP TABLE lifecycle_ops",
+  ],
+};
+
 /** Every migration, in order. */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V1,
@@ -560,6 +596,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V9,
   V10,
   V11,
+  V12,
 ]);
 
 /** The schema version this build writes. */

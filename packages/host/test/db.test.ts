@@ -79,6 +79,7 @@ const LATER_TABLES = [
   "control_exec",
   "needs_attention",
   "try_again",
+  "lifecycle_ops",
 ];
 
 const now = "2026-11-10T00:00:00.000Z";
@@ -677,5 +678,44 @@ describe("migration 11: needs_attention and the Try again counter (A§7.2–7.3;
     migrateTo(d, 11);
     expect(d.prepare("SELECT count(*) AS n FROM needs_attention").get()).toEqual({ n: 0 });
     expect(d.prepare("SELECT count(*) AS n FROM try_again").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 12: lifecycle_ops, control_exec.detail and the hold user_off (A§6.3; E-034)", () => {
+  const cols = (d: BridgeDatabase, t: string) =>
+    (d.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  it("forward creates the table, its one open op per binding and the detail; back drops them, user_off stays", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 11);
+    seedV1(d);
+    const before = schema(d);
+    expect(migrateTo(d, 12)).toEqual([12]);
+    expect(migrateTo(d, 12)).toEqual([]);
+    expect(cols(d, "control_exec")).toContain("detail");
+    new Holds(d).set("b1", "user_off");
+    const op = (id: string, binding: string | null, o = "remove") =>
+      d
+        .prepare(
+          "INSERT INTO lifecycle_ops (id, op, binding_id, generation, phase, started_at, updated_at) VALUES (?, ?, ?, 0, 'waiting', ?, ?)",
+        )
+        .run(id, o, binding, now, now);
+    op("l1", "b1");
+    // The bridge's own steps of an Uninstall have no binding; there may be more than one.
+    op("l2", null, "uninstall");
+    op("l3", null, "uninstall");
+    expect(() => op("l4", "b1")).toThrow(/UNIQUE/);
+    expect(() => op("l5", "nope")).toThrow(/FOREIGN KEY/);
+    expect(() => op("l6", null, "turn-off")).toThrow(/CHECK/);
+    d.prepare("UPDATE lifecycle_ops SET ended_at = ? WHERE id = 'l1'").run(now);
+    op("l7", "b1");
+    expect(migrateTo(d, 11)).toEqual([11]);
+    expect(tables(d)).not.toContain("lifecycle_ops");
+    expect(cols(d, "control_exec")).not.toContain("detail");
+    expect(schema(d)).toEqual(before);
+    // An older bridge keeps the binding turned off: no effect runs under any hold.
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost", "user_off"]);
+    expect(new Holds(d).blocked("b1")).toBe(true);
+    migrateTo(d, 12);
+    expect(d.prepare("SELECT count(*) AS n FROM lifecycle_ops").get()).toEqual({ n: 0 });
   });
 });
