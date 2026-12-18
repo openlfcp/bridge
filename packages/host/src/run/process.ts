@@ -132,7 +132,11 @@ export interface BridgeProcessOptions {
 }
 
 export type PassOutcome =
-  | { readonly kind: "dry"; readonly runId: string; readonly why: "pending_dry_run" | "gate" }
+  | {
+      readonly kind: "dry";
+      readonly runId: string;
+      readonly why: "pending_dry_run" | "gate" | "user_off";
+    }
   | { readonly kind: "refused"; readonly runId: string; readonly reason: string }
   | { readonly kind: "held"; readonly runId: string; readonly holds: readonly string[] }
   | {
@@ -522,7 +526,9 @@ export class BridgeProcess {
     // this binding's only, and without sending: a not_started intent goes after the plan and the
     // link transitions, which may supersede it (review PR 9b #31).
     if (this.#o.transport.status().state === "ok") await this.#executor.settle(b.id);
-    const apply = b.state === "active" && this.#writable(b.id);
+    // Turned off (A§6.3): planning is dry, nothing is delivered; Turn on's first pass is a normal one.
+    const off = this.#holds.has(b.id, "user_off");
+    const apply = b.state === "active" && this.#writable(b.id) && !off;
     const stalls = this.#o.stallsOf?.(b.id) ?? 0;
     const pass = new Pass({
       db: this.#o.db,
@@ -551,7 +557,7 @@ export class BridgeProcess {
       return {
         kind: "dry",
         runId: r.runId,
-        why: b.state === "pending_dry_run" ? "pending_dry_run" : "gate",
+        why: b.state === "pending_dry_run" ? "pending_dry_run" : off ? "user_off" : "gate",
       };
     }
     const applied = await this.#links.apply(b.id, r.plan, {
