@@ -1,10 +1,12 @@
-// The shell's main process (A§1, A§2.3): the status item and its menu, the host under the
+// The shell's main process (A§1, A§2.3): the status item and its menu (section rows, question
+// cards), the Check, Export diagnostics and first-run windows, the stop notice, the host under the
 // supervisor, SMAppService.agent, lfcp-bridge:// and the shutdown reasons (quit, logout; update
 // comes with Sparkle, E-056).
 
 import AppKit
 import BridgeShellCore
 import ServiceManagement
+import UniformTypeIdentifiers
 
 let agentPlist = "org.openlfcp.bridge.agent.plist"
 
@@ -40,7 +42,13 @@ final class FileLog: ShellLog {
   }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+/// A card's or a row's button on its NSMenuItem.
+final class ButtonBox: NSObject {
+  let action: ShellButton.Action
+  init(_ action: ShellButton.Action) { self.action = action }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertStateSource {
   let logs = logsDirectory()
   lazy var log = FileLog(logs.appendingPathComponent("shell.log"))
   var supervisor: HostSupervisor!
@@ -56,13 +64,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// Set when the host has ended at termination (the L5 smoke reads it).
   var hostExit: Int32??
   let loginItem = SMAppService.agent(plistName: agentPlist)
-  let codeWindow = CodeWindow()
+  let codeWindow = PanelWindow(title: "LFCP Bridge", id: "code")
+  let checkPanel = PanelWindow(title: "Check", id: "check")
+  let exportPanel = PanelWindow(title: "Export diagnostics", id: "export")
+  let firstRunPanel = PanelWindow(title: "Welcome to LFCP Bridge", id: "first-run")
+  let osVersion: String = {
+    let v = ProcessInfo.processInfo.operatingSystemVersion
+    return "\(v.majorVersion).\(v.minorVersion)"
+  }()
+  lazy var check = CheckWindow(osVersion: osVersion)
+  let export = ExportWindow()
+  let reminders = EventKitAccess()
+  var firstRun: FirstRun?
+  var stopNotice: StopNotice?
+  /// cert.state from the last Check report's manifest row (E-051 pushes it).
+  var lastCertState: String?
+  private var shownCheck = CheckWindow.State.closed
+  private var shownExport = ExportWindow.State.closed
 
   func applicationWillFinishLaunching(_ notification: Notification) {
-    let launcher = ProcessHostLauncher(
-      .bundled(
-        bundle: Bundle.main.bundleURL, inherited: ProcessInfo.processInfo.environment,
-        stderrPath: logs.appendingPathComponent("host.log").path))
+    var config = ProcessHostLauncher.Config.bundled(
+      bundle: Bundle.main.bundleURL, inherited: ProcessInfo.processInfo.environment,
+      stderrPath: logs.appendingPathComponent("host.log").path)
+    #if LFCP_TEST_HOOKS
+      config = TestHooks.host(self, config)
+    #endif
+    let launcher = ProcessHostLauncher(config)
     supervisor = HostSupervisor(launcher: launcher, scheduler: MainQueueScheduler(), log: log)
     // URLs can come before didFinishLaunching: they wait in the handoff until the host runs.
     handoff = URLHandoff(send: { [weak self] in self?.supervisor.send($0) }, log: log)
@@ -90,6 +117,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     setUpLoginItem()
     refresh()
     supervisor.start()
+    checkPanel.onPress = { [weak self] in self?.press($0, from: self?.checkPanel) }
+    exportPanel.onPress = { [weak self] in self?.press($0, from: self?.exportPanel) }
+    firstRunPanel.onPress = { [weak self] in self?.press($0, from: self?.firstRunPanel) }
+    reminders.onAnswer = { [weak self] in self?.showFirstRun() }
+    let run = FirstRun(access: reminders)
+    firstRun = run
+    // A later launch with access already granted shows nothing.
+    if run.state != .granted && run.state != .done { showFirstRun() }
+    let notice = StopNotice(
+      source: self, clock: WallClock(), osVersion: osVersion,
+      lastNotifiedAt: UserDefaults.standard.object(forKey: "stopNotifiedAt") as? Double,
+      notify: postNotification)
+    stopNotice = notice
+    evaluateStopNotice()
     #if LFCP_TEST_HOOKS
       TestHooks.start(self)
     #endif
@@ -97,6 +138,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func application(_ application: NSApplication, open urls: [URL]) {
     handoff.open(urls)
+  }
+
+  /// Back from System Settings (or reopened): the first run looks at the access again.
+  func applicationDidBecomeActive(_ notification: Notification) {
+    guard let run = firstRun, firstRunPanel.isOpen else { return }
+    run.recheck()
+    showFirstRun()
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -154,10 +202,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         replies.failed += 1
         log.info("host: command \(id ?? "?") refused: \(code ?? "?")")
       }
+    case .check(_, let report):
+      lastCertState = report.rows["manifest"]?.certState
+      evaluateStopNotice()
     default: break
     }
     state.apply(event)
     handoff.hostEvent(event)
+    check.apply(event)
+    export.apply(event)
+    firstRun?.apply(event)
+    renderWindows()
     refresh()
   }
 
@@ -166,6 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if case .backingOff = phase {
       state.host = nil
       state.reconnecting = true
+      check.hostLost()
+      export.hostLost()
+      renderWindows()
     }
     refresh()
   }
@@ -234,12 +292,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func nsItem(_ m: MenuItem) -> NSMenuItem {
     if m.isSeparator { return .separator() }
     let item = NSMenuItem(title: m.title, action: nil, keyEquivalent: "")
-    if let action = m.action, m.enabled {
+    if let button = m.button {
+      item.action = #selector(buttonAction(_:))
+      item.target = self
+      item.representedObject = ButtonBox(button)
+    } else if let action = m.action, m.enabled {
       item.action = #selector(menuAction(_:))
       item.target = self
       item.representedObject = action.rawValue
     }
-    item.isEnabled = m.enabled && m.action != nil
+    item.isEnabled = m.enabled && (m.action != nil || m.button != nil)
     item.state = m.checked ? .on : .off
     if !m.children.isEmpty {
       let sub = NSMenu()
@@ -257,10 +319,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     perform(action)
   }
 
+  @objc func buttonAction(_ sender: NSMenuItem) {
+    guard let box = sender.representedObject as? ButtonBox else { return }
+    press(box.action, from: nil)
+  }
+
   func perform(_ action: MenuAction) {
     switch action {
     case .pause: supervisor.send(.pause)
     case .resume: supervisor.send(.resume)
+    case .check: openCheck()
+    case .exportDiagnostics: exportDiagnostics()
     case .pasteLink: pasteLink()
     case .toggleStartAtLogin: toggleStartAtLogin()
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
@@ -270,6 +339,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     default:
       log.info("menu: \(action.rawValue) is not available in this build")
     }
+  }
+
+  /// A button of a card, a row or a window.
+  func press(_ action: ShellButton.Action, from panel: PanelWindow?) {
+    switch action {
+    case .send(let command):
+      if supervisor.send(command) == nil { log.info("menu: \(command.name) not sent: no host") }
+    case .decideLater: break  // The card stays; the menu has closed.
+    case .exportDiagnostics: exportDiagnostics()
+    case .contactSupport: log.info("menu: contact support is not available in this build")
+    case .openSystemSettings:
+      if let url = URL(string: FirstRun.settingsURL) { NSWorkspace.shared.open(url) }
+    case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
+    case .retryCheck: openCheck()
+    case .proceed:
+      firstRun?.proceed()
+      showFirstRun()
+    case .showInFinder:
+      if case .saved(let path) = export.state {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+      }
+    case .close:
+      if panel === checkPanel { check.close() } else if panel === exportPanel { export.close() }
+      panel?.close()
+    }
+  }
+
+  // MARK: windows
+
+  func showFirstRun() {
+    guard let run = firstRun else { return }
+    firstRunPanel.show(run.text, run.buttons)
+  }
+
+  func openCheck() {
+    check.open(autostart: loginItemState()) { supervisor.send($0) }
+    renderWindows()
+  }
+
+  func exportDiagnostics() {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = ExportWindow.suggestedName(Date())
+    panel.allowedContentTypes = [.zip]
+    NSApp.activate()
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    export.save(to: url.path) { supervisor.send($0) }
+    renderWindows()
+  }
+
+  /// The Check and Export windows as their models are, when they changed (showing activates).
+  func renderWindows() {
+    if check.state != shownCheck {
+      shownCheck = check.state
+      renderCheck()
+    }
+    if export.state != shownExport, let text = export.text {
+      exportPanel.show(text, export.buttons)
+    }
+    shownExport = export.state
+  }
+
+  private func renderCheck() {
+    switch check.state {
+    case .closed: break
+    case .checking: checkPanel.show("Checking…", check.buttons)
+    case .failed(let message): checkPanel.show(message, check.buttons)
+    case .shown(let lines, let banner):
+      let text = ([banner].compactMap { $0 } + lines.map { "\($0.mark.rawValue) \($0.text)" })
+      checkPanel.show(text.joined(separator: "\n"), lines.compactMap(\.button) + check.buttons)
+    }
+  }
+
+  // MARK: stop notice (A§9.3a)
+
+  func certState() -> String? { lastCertState }
+
+  func evaluateStopNotice() {
+    guard let notice = stopNotice else { return }
+    notice.evaluate()
+    UserDefaults.standard.set(notice.lastNotifiedAt, forKey: "stopNotifiedAt")
   }
 
   /// Paste connection link… (A§4.1): the plugin's Copy link, handed over as if it were opened.
