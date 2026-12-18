@@ -4,6 +4,7 @@
 // the ack, unbind (the marker retired or markerRetired:false{reason}), the binding removed with its
 // intents inert, and `C.lifecycle` naming it.
 
+import type { ListRef } from "@openlfcp/bridge-reminders";
 import { receiptOf } from "@openlfcp/client";
 import { toBase64url, toHex } from "@openlfcp/core";
 import { principalRef } from "@openlfcp/shared-objects";
@@ -13,6 +14,7 @@ import {
   BridgeProcess,
   ControlClient,
   Holds,
+  type InstallationPorts,
   Journal,
   type PreviewSource,
   previewBindings,
@@ -55,20 +57,22 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
     db: b.db,
     transport: b.t,
     // "i2": the section's new installation after a reconnect (pair-section, A§4.3), same host.
-    installations: ["i", "i2"].map((id) => ({
-      id,
-      host: new Proxy(b.host, {
-        get(target, key) {
-          if (key === "isLive") return () => true;
-          const v = Reflect.get(target, key, target);
-          return typeof v === "function" ? v.bind(target) : v;
-        },
+    installations: ["i", "i2"].map(
+      (id): InstallationPorts => ({
+        id,
+        host: new Proxy(b.host, {
+          get(target, key) {
+            if (key === "isLive") return () => true;
+            const v = Reflect.get(target, key, target);
+            return typeof v === "function" ? v.bind(target) : v;
+          },
+        }),
+        receipt: (r, op) => receiptOf(b.storage, r, op),
+        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+        me: principalRef(b.root),
+        createdBy: b.root,
       }),
-      receipt: (r: string, op: string) => receiptOf(b.storage, r, op),
-      access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-      me: principalRef(b.root),
-      createdBy: b.root,
-    })),
+    ),
     instanceId: INSTANCE,
     writesVerified: () => true,
     stopped: () => false,
@@ -505,7 +509,7 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
       bindings: [{ binding: ref, generation: 0 }],
     });
     // The new binding's first pass filled the new list; the old list got nothing.
-    expect(b.reminders(fresh.target_ref as string).map((r) => r.title)).toContain("Buy milk");
+    expect(b.reminders(fresh.target_ref as ListRef).map((r) => r.title)).toContain("Buy milk");
     expect(b.reminders(b.list.id).map((r) => r.title)).not.toContain("Buy milk");
 
     // Nothing carries over (all keyed by binding_id): the old intent stays the old binding's, and
