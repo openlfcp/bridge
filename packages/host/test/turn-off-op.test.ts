@@ -238,4 +238,17 @@ describe("E-034.1: Turn off / Turn on (A§6.3, T§3 Lifecycle)", () => {
     expect(b.link(task.task_id)?.state).toBe("linked");
   });
 
+  it("an active binding needing attention shows off once turned off; the code stays in needsAttention", async () => {
+    const { proc, c, cc, settle } = await setup();
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    new Holds(b.db).set("b", "ownership_lost");
+    await settle();
+    expect(c.entry()?.state).toBe("needs-attention");
+    const off = c.ask("turn-off", {}, { generation: 0 });
+    await settle();
+    expect(c.entry()?.state).toBe("off");
+    expect(c.entry()?.needsAttention).toEqual({ code: "ownership_lost" });
+    expect(c.event(off)).toMatchObject({ state: "applied" });
+    await cc.stop();
+  });
 });
