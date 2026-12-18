@@ -6,6 +6,7 @@
 // runner, a person's "Allow" on a Mac.
 //
 // Set by the L3 job (.github/workflows/l3.yml): L3_HELPER_APP and L3_PERSON_APP (the two apps),
+// L3_HELPER_NO_TCC_APP (a copy of the helper without Reminders access, scripts/l3/no-tcc-helper.sh),
 // REQUIRE_L3=1 (a missing setup fails instead of skipping: an L3 id is never skipped, T§4).
 
 import { execFile } from "node:child_process";
@@ -23,6 +24,7 @@ const run = promisify(execFile);
 const PREFIX = "LFCP Verify · ";
 const HELPER = process.env.L3_HELPER_APP;
 const PERSON = process.env.L3_PERSON_APP;
+const NO_TCC = process.env.L3_HELPER_NO_TCC_APP;
 
 /** Why the L3 tests do not run here (undefined: they do). With REQUIRE_L3=1 a reason is an error. */
 export function l3Skip(): string | undefined {
@@ -98,6 +100,31 @@ async function openHelper(writes: WriteMode, prefix: string): Promise<EventKitTr
   if (status.state !== "ok") {
     await transport.close();
     throw new Error(`EventKit transport: ${JSON.stringify(status)}`);
+  }
+  return transport;
+}
+
+/**
+ * The helper copy without Reminders access, launched as the bridge launches it (E-034.3: Remove
+ * without TCC). Its status is not ok; it is open all the same, as the bridge's helper is when the
+ * person withdrew the access. Throws with REQUIRE_L3=1 when the copy is not set.
+ */
+export async function noTccHelper(): Promise<EventKitTransport> {
+  if (NO_TCC === undefined) throw new Error("L3 required: L3_HELPER_NO_TCC_APP is not set");
+  const transport = new EventKitTransport({
+    appPath: NO_TCC,
+    launch: "open",
+    backend: "eventkit",
+    writes: "verification",
+  });
+  const status = await transport.open({
+    installationKey: "l3-no-tcc",
+    state: new MemoryKV(),
+    scope: { listTitlePrefixes: [PREFIX], listIds: [] },
+  });
+  if (status.state === "ok") {
+    await transport.close();
+    throw new Error("the helper copy without TCC has Reminders access");
   }
   return transport;
 }
