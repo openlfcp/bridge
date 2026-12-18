@@ -59,6 +59,7 @@ function processOf(
     /** Overrides of the host port (a key → its value; undefined: the real host's). */
     host?: (key: PropertyKey, target: typeof b.host) => unknown;
     stopped?: () => boolean;
+    certificationTest?: () => boolean;
     shuttingDown?: () => boolean;
     onHoldsLifted?: ConstructorParameters<typeof BridgeProcess>[0]["onHoldsLifted"];
     stallsOf?: (binding: string) => number;
@@ -98,6 +99,7 @@ function processOf(
     installations: o.later === true ? [] : [ports],
     instanceId: INSTANCE,
     writesVerified: () => verified.now,
+    ...(o.certificationTest === undefined ? {} : { certificationTest: o.certificationTest }),
     stopped: o.stopped ?? (() => false),
     ...(o.shuttingDown === undefined ? {} : { shuttingDown: o.shuttingDown }),
     timeZone: "UTC",
@@ -151,6 +153,49 @@ describe("start and the write gate (B16, §7.6)", () => {
     expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
     expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
     verified.now = false;
+  });
+
+  describe("certification_test on a certified host (A§9.4, E23)", () => {
+    /** One harness binding 'b', a verification one at the start; `ordinary` makes it ordinary beside a verification binding 'v' (another list, never passed). */
+    async function started(flag: boolean) {
+      b = await bridge();
+      await b.task("Buy milk");
+      verified.now = true;
+      const modes: string[] = [];
+      (b.t as unknown as { setWriteMode: (m: string) => Promise<void> }).setWriteMode = async (
+        m,
+      ) => {
+        modes.push(m);
+      };
+      const proc = processOf({ certificationTest: () => flag });
+      await proc.start();
+      const ordinary = () => {
+        b.db
+          .prepare(
+            "INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, verification, state, approved_at, strict_until, created_at) SELECT 'v', installation_id, ?, adapter, transport, 'LV', 1, state, approved_at, strict_until, created_at FROM bindings WHERE id = 'b'",
+          )
+          .run("ab".repeat(32));
+        b.db.prepare("UPDATE bindings SET verification = 0 WHERE id = 'b'").run();
+      };
+      return { proc, modes, ordinary };
+    }
+
+    it("flag on: mode verification, the verification binding writes, the ordinary one is gated", async () => {
+      const { proc, modes, ordinary } = await started(true);
+      expect(modes.at(-1)).toBe("verification");
+      expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+      ordinary();
+      expect(await proc.pass("b")).toMatchObject({ kind: "dry", why: "gate" });
+      verified.now = false;
+    });
+
+    it("flag off: mode verified and the ordinary binding writes", async () => {
+      const { proc, modes, ordinary } = await started(false);
+      expect(modes.at(-1)).toBe("verified");
+      ordinary();
+      expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+      verified.now = false;
+    });
   });
 
   it("pending_dry_run is never applied, even a verification binding", async () => {

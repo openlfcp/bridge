@@ -93,6 +93,12 @@ export interface BridgeProcessOptions {
   readonly instanceId: string;
   /** The write gate by the manifests (A§9.1, E-051): normal bindings write only when true. */
   readonly writesVerified: () => boolean;
+  /**
+   * The instance's certification_test flag (A§9.4, E23), default off. While it is on and a
+   * verification binding exists, the helper runs in `verification` mode and only verification
+   * bindings write (the 0.5 B16 exception, not widened).
+   */
+  readonly certificationTest?: () => boolean;
   /** STOP is set (§7.3). */
   readonly stopped: () => boolean;
   /**
@@ -593,17 +599,36 @@ export class BridgeProcess {
 
   // ------------------------------------------------------------------ gates and lookups
 
-  /** The write gate (§7.6, B16): a verification binding, or writesVerified. */
-  #writable(bindingId: string): boolean {
-    const b = this.#binding(bindingId);
-    return b !== undefined && (b.verification === 1 || this.#o.writesVerified());
+  /**
+   * The one predicate for the helper's write mode and the host's write gate (A§9.4, E23): the
+   * certification test mode is on and a verification binding exists. Then the helper writes only
+   * to the verification lists, whatever writesVerified says.
+   */
+  #certificationMode(): boolean {
+    return (
+      this.#o.certificationTest?.() === true && this.#bindings().some((b) => b.verification === 1)
+    );
   }
 
-  /** The helper's write mode for synchronization: verified, else verification if any, else off. */
+  /** The write gate (§7.6, B16): a verification binding, or writesVerified (not in the test mode). */
+  #writable(bindingId: string): boolean {
+    const b = this.#binding(bindingId);
+    if (b === undefined) return false;
+    if (b.verification === 1) return true;
+    return !this.#certificationMode() && this.#o.writesVerified();
+  }
+
+  /** The helper's write mode for synchronization: verification in the test mode, else verified, else verification if any, else off. */
   async #writeMode(): Promise<void> {
     const anyVerification = this.#bindings().some((b) => b.verification === 1);
     await this.#o.transport.setWriteMode?.(
-      this.#o.writesVerified() ? "verified" : anyVerification ? "verification" : "off",
+      this.#certificationMode()
+        ? "verification"
+        : this.#o.writesVerified()
+          ? "verified"
+          : anyVerification
+            ? "verification"
+            : "off",
     );
   }
 
