@@ -6,7 +6,6 @@
 //   lfcp-ax text <bundle-id> <id> <prefix>  waits (20 s) for the element <id> whose AXValue starts
 //                                           with <prefix>; prints the value
 //   lfcp-ax press <bundle-id> <title>       presses the window button titled <title>
-//   lfcp-ax front <bundle-id>               makes the app frontmost (AXFrontmost)
 //   lfcp-ax menu <bundle-id> [<title>]      opens the status item's menu, prints its items' titles,
 //                                           and presses the item <title> (else closes the menu)
 import AppKit
@@ -85,12 +84,6 @@ case ("press", 4):
   guard let b = button else { fail("no button “\(argv[3])”") }
   let e = AXUIElementPerformAction(b, kAXPressAction as CFString)
   guard e == .success else { fail("AXPress “\(argv[3])”: AXError \(e.rawValue)") }
-case ("front", 3):
-  let e = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-  guard e == .success else { fail("AXFrontmost: AXError \(e.rawValue)") }
-  // Read back through AX: NSRunningApplication.isActive is not kept up to date in a CLI.
-  let front = { (value(app, kAXFrontmostAttribute) as? Bool) == true ? true : nil }
-  guard poll(10, front) != nil else { fail("\(argv[2]) is not frontmost") }
 case ("menu", 3), ("menu", 4):
   guard let bar = value(app, "AXExtrasMenuBar"), let item = children(bar as! AXUIElement).first
   else { fail("no status item in AXExtrasMenuBar") }

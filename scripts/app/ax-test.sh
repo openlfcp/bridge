@@ -3,8 +3,8 @@
 # driven through AXUIElement (scripts/app/ax/main.swift) with a fake host (scripts/app/fake-host.mjs):
 #   1. first run with Reminders denied: Welcome → [Continue] → the shell's real
 #      EKEventStore.requestFullAccessToReminders meets a user TCC.db row with auth_value=0 → the
-#      denial screen → [Open System Settings] → the row switched to allow → back in the app, the
-#      re-check succeeds (✓ Access to Reminders). The real system dialog is L7 (H-2).
+#      denial screen → [Open System Settings] → the row switched to allow → the app opened again,
+#      the re-check succeeds (✓ Access to Reminders). The real system dialog is L7 (H-2).
 #   2. the status item's menu shows the fake host's section rows and question card; its answer
 #      button sends `answer` over IPC to the host, and the card goes away.
 #
@@ -69,9 +69,11 @@ ok "denial screen after the real request"
 sqlite3 "$UDB" "UPDATE access SET auth_value=2, last_modified=CAST(strftime('%s','now') AS INTEGER)
   WHERE service='kTCCServiceReminders' AND client='$BID'"
 ok "TCC row switched to allow (auth_value=2)"
-# Back in the app (System Settings may still be opening: Finder in front first, then the app).
-"$AX" front com.apple.finder || fail "Finder did not come to the front"
-"$AX" front "$BID" || fail "the app did not come to the front"
+# Back to the app, as a person does: another app in front, then the app opened again (it
+# re-checks on activation and on reopen). AXFrontmost does not activate another app on macOS 15.
+open -a Finder
+sleep 1
+open "$APP"
 "$AX" text "$BID" first-run-text "✓ Access to Reminders" || fail "the re-check did not succeed"
 ok "re-check: access granted"
 
