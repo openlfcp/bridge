@@ -48,7 +48,11 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
     await rig.until((items) => items.some((i) => i.linkUrl === url), "the marker");
 
     denied = await noTccHelper();
-    expect(denied.status().state).not.toBe("ok");
+    // The ungranted helper ran and answered: not a launch failure (`unavailable`).
+    expect(denied.status()).toMatchObject({
+      state: "needs_human",
+      reason: expect.stringMatching(/^tcc_(not_determined|denied)$/),
+    });
     const transport = denied;
     const process: RemoveProcess = {
       exclusive: (fn) => fn(),

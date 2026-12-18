@@ -106,8 +106,8 @@ async function openHelper(writes: WriteMode, prefix: string): Promise<EventKitTr
 
 /**
  * The helper copy without Reminders access, launched as the bridge launches it (E-034.3: Remove
- * without TCC). Its status is not ok; it is open all the same, as the bridge's helper is when the
- * person withdrew the access. Throws with REQUIRE_L3=1 when the copy is not set.
+ * without TCC). Its status is needs_human (tcc_not_determined or tcc_denied); it is open all the
+ * same, as the bridge's helper is when the person withdrew the access. Throws with REQUIRE_L3=1 when the copy is not set.
  */
 export async function noTccHelper(): Promise<EventKitTransport> {
   if (NO_TCC === undefined) throw new Error("L3 required: L3_HELPER_NO_TCC_APP is not set");
@@ -122,9 +122,14 @@ export async function noTccHelper(): Promise<EventKitTransport> {
     state: new MemoryKV(),
     scope: { listTitlePrefixes: [PREFIX], listIds: [] },
   });
-  if (status.state === "ok") {
+  // The copy must have run and answered without Reminders access: a helper that did not start
+  // (`unavailable`) is not the precondition this test is about.
+  if (
+    status.state !== "needs_human" ||
+    (status.reason !== "tcc_not_determined" && status.reason !== "tcc_denied")
+  ) {
     await transport.close();
-    throw new Error("the helper copy without TCC has Reminders access");
+    throw new Error(`the helper copy without TCC: ${JSON.stringify(status)}`);
   }
   return transport;
 }
