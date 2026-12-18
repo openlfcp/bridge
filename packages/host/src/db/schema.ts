@@ -18,6 +18,7 @@
 // last complete check (A§3.4–3.5).
 // Version 11: needs-attention codes and [Try again] tries (A§7.2–7.3).
 // Version 12: the phases of Remove, Uninstall and Disconnect, and an event's detail (A§6.3).
+// Version 13: the instance flags, `certification_test` (A§9.4, E-050).
 //
 // Beyond §3: STRICT tables, NOT NULL where a row has no meaning without the
 // value, and foreign keys to installations and bindings (PRAGMA
@@ -584,6 +585,21 @@ const V12: Migration = {
   ],
 };
 
+// Version 13 (A§9.4, E-050): the instance's flags, one row per flag. `certification_test` is the
+// certification test mode: new bindings are verification bindings. Down drops the table: an older
+// bridge is out of the mode (bindings made in it stay verification bindings).
+const V13: Migration = {
+  version: 13,
+  name: "certification_test",
+  up: [
+    `CREATE TABLE instance_flags (
+      name TEXT PRIMARY KEY CHECK (name IN ('certification_test')),
+      value INTEGER NOT NULL CHECK (value IN (0,1))
+    ) STRICT, WITHOUT ROWID`,
+  ],
+  down: ["DROP TABLE instance_flags"],
+};
+
 /** Every migration, in order. */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V1,
@@ -598,6 +614,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V10,
   V11,
   V12,
+  V13,
 ]);
 
 /** The schema version this build writes. */

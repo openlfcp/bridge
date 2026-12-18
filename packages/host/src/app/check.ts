@@ -5,6 +5,7 @@
 import type { GateReason } from "../artifact/gate.js";
 import { keptGate } from "../artifact/write-gate.js";
 import type { BridgeDatabase } from "../db/database.js";
+import { certificationTest } from "../db/instance-flags.js";
 import type { RunningProcess } from "../runtime.js";
 
 export const CHECK_ROWS = [
@@ -80,7 +81,7 @@ export function hostProbes(o: {
     manifest: () => {
       const g = keptGate(o.db);
       if (g === undefined) return { state: "unknown", code: "not_checked" };
-      const row = { certState: g.state, certTestMode: false };
+      const row = { certState: g.state, certTestMode: certificationTest(o.db) };
       if (g.state === "certified") return { state: "ok", ...row };
       return SIGNATURE_ERRORS.includes(g.reason)
         ? { state: "unknown", code: "signature", ...row }
