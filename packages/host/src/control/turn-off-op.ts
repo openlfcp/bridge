@@ -7,6 +7,8 @@
 // - `resume-binding` (the plugin's Turn on of an off binding) lifts `user_off` and asks a pass: a
 //   normal one — guards apply, what changed meanwhile may raise a question. The same binding, the
 //   same list and installation: no preview, no pairing (E12: not an adopt).
+// - While a Remove of the binding is open (lifecycle_ops), `resume-binding` is rejected: the
+//   binding stays paused through Remove's wait (A§6.3 step 1).
 // - The generation does not change: the approvals and a later Remove name the same one.
 // - The effect (the hold set or lifted) is written in the transaction that marks the request's
 //   first effect started (A§3.3), so a request run again after a restart neither repeats it nor
@@ -50,6 +52,14 @@ function toggleOp(o: TurnOffOptions, to: Mode): OpHandler {
             "SELECT id, state, resource_id AS resource FROM bindings WHERE id = ? AND state <> 'removed'",
           )
           .get(id) as Live | undefined);
+  /** A Remove of the binding under way: its `user_off` is not lifted (A§6.3). */
+  const removing = (id: string): boolean =>
+    o.db
+      .prepare(
+        `SELECT 1 FROM lifecycle_ops WHERE binding_id = ? AND op = 'remove' AND ended_at IS NULL
+           AND request_id NOT IN (SELECT id FROM control_exec WHERE ended_at IS NOT NULL)`,
+      )
+      .get(id) !== undefined;
   /** Applied once `C` shows what was asked, or once a later request moved the binding again. */
   const settled = (b: Live): OpOutcome => {
     const off = holds.has(b.id, "user_off");
@@ -66,6 +76,7 @@ function toggleOp(o: TurnOffOptions, to: Mode): OpHandler {
       if (b === undefined) return { state: "rejected", code: "unknown_binding" };
       if (to === "off" && b.state !== "active" && !holds.has(b.id, "user_off"))
         return { state: "rejected", code: "not_permitted" };
+      if (to === "on" && removing(b.id)) return { state: "rejected", code: "not_permitted" };
       return undefined;
     },
     run: async ({ row, effect }) => {
@@ -75,6 +86,8 @@ function toggleOp(o: TurnOffOptions, to: Mode): OpHandler {
       if (row.effectStartedAt === null) {
         // Decided once: a binding already off (on) marks the effect started too, so a later tick
         // or a restart does not undo a newer Turn on (Turn off).
+        // A Remove started since the admission: its pause stays.
+        if (to === "on" && removing(b.id)) return { state: "rejected", code: "not_permitted" };
         const done = o.db.transaction((): boolean | "changed" => {
           if (!effect()) return false;
           if (holds.has(b.id, "user_off") === (to === "off")) return true;

@@ -66,7 +66,12 @@ export interface ControlPort {
  * by the next tick.
  */
 export type OpOutcome =
-  | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
+  | {
+      readonly state: "applied" | "failed" | "rejected" | "stale";
+      readonly code?: string;
+      /** `events.detail` (A§6.3): `unresolved_work` counts, `markerRetired:false{reason}`. */
+      readonly detail?: string;
+    }
   | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
   | { readonly wait: true }
   /** pair-section's steps (A§4.3): the row moves on and stays open. */
@@ -125,6 +130,11 @@ export interface ControlClientOptions {
     readonly resource: string;
     readonly fields: Readonly<Record<string, unknown>>;
   }[];
+  /**
+   * `lifecycle` of this `C` (A§6.3 step 5: `{op: remove, bindings:[{binding, generation}]}`), the
+   * plugin's cue to revoke; written when it differs, with the next unit. Undefined: none.
+   */
+  readonly lifecycle?: () => Readonly<Record<string, unknown>> | undefined;
   readonly onError?: (e: unknown) => void;
   /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
   readonly onQuestion?: (e: QuestionEvent) => void;
@@ -221,6 +231,14 @@ type BindingRow = {
   list: string | null;
   filter: string;
 };
+/** What a menu request ended in, or its state when the host stopped first. */
+export interface MenuOutcome {
+  readonly state: string;
+  readonly code?: string;
+  /** `events.detail` (A§6.3: the `unresolved_work` counts, `markerRetired:false{reason}`). */
+  readonly detail?: string;
+}
+
 /** The author of an answer given in the menu (IPC), the host's own. */
 export const MENU_AUTHOR = "host:menu";
 /** `bindings/<ref>` of a section's Resource ID in hex; undefined when it is not one. */
@@ -238,6 +256,8 @@ export class ControlClient {
   readonly #answer: OpHandler | undefined;
   readonly #now: () => number;
   readonly #running = new Map<string, Promise<void>>();
+  /** Menu requests waiting for their row's outcome (Remove's wait), by row id. */
+  readonly #ends = new Map<string, (() => void)[]>();
   readonly #repeat = new Map<string, string>();
   /** A row to run again not before `at`, after `tries` repeatable outcomes in a row. */
   readonly #retry = new Map<string, { tries: number; at: number }>();
@@ -293,6 +313,8 @@ export class ControlClient {
     await Promise.allSettled([...this.#running.values()]);
     await this.#queue;
     this.#stopped = true;
+    // A menu request still open is answered with its state now (the row resumes at the next start).
+    for (const id of [...this.#ends.keys()]) this.#ended(id);
   }
 
   /** Whether `qid` is a question of this `C`. */
@@ -589,7 +611,32 @@ export class ControlClient {
    * admission and handler as a request in `C` (its limits, A§7.2), under a host id. The outcome
    * of the row (control_exec).
    */
-  async retry(binding: string): Promise<{ state: string; code?: string }> {
+  retry(binding: string): Promise<{ state: string; code?: string }> {
+    return this.#menuOp("retry-helper", binding, {});
+  }
+
+  /**
+   * The menu's Remove from Reminders (IPC `remove`, A§6.3): op remove on `binding` through the
+   * same admission and handler as a request in `C`; `ack` after `rejected{unresolved_work}`. A
+   * menu request has no event in `C`: this waits for the row's outcome (past Remove's wait) and
+   * returns its detail — the `unresolved_work` counts, or a marker that stayed.
+   */
+  remove(binding: string, ack: boolean): Promise<MenuOutcome> {
+    return this.#menuOp("remove", binding, ack ? { ack: true } : {}, true);
+  }
+
+  #ended(id: string): void {
+    const waiting = this.#ends.get(id) ?? [];
+    this.#ends.delete(id);
+    for (const w of waiting) w();
+  }
+
+  async #menuOp(
+    op: string,
+    binding: string,
+    args: Readonly<Record<string, unknown>>,
+    toEnd = false,
+  ): Promise<MenuOutcome> {
     const s = this.#o.port.state();
     const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
     // A local op: it runs while `C` is unreadable too (the binding's row is the host's own).
@@ -597,8 +644,8 @@ export class ControlClient {
     const now = this.#now();
     const id = generateObjectId({ now });
     const at = iso(now);
-    const r = this.#menuRequest("retry-helper", b.r, b.g, at);
-    const h = this.#o.ops?.["retry-helper"];
+    const r = this.#menuRequest(op, b.r, b.g, at, args);
+    const h = this.#o.ops?.[op];
     let row = this.#exec.admit(
       { kind: "request", id, op: r.op, binding, generation: b.g, author: MENU_AUTHOR },
       {
@@ -614,17 +661,33 @@ export class ControlClient {
       row = this.#exec.get(row.id) ?? row;
     }
     void this.tick();
-    return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
+    // Each run of the row (a tick) may end it; the stop answers with the state it has then.
+    while (toEnd && row.endedAt === null && !this.#stopped) {
+      const id = row.id;
+      await new Promise<void>((done) => this.#ends.set(id, [...(this.#ends.get(id) ?? []), done]));
+      row = this.#exec.get(id) ?? row;
+    }
+    return {
+      state: row.state,
+      ...(row.code === null ? {} : { code: row.code }),
+      ...(row.detail === null ? {} : { detail: row.detail }),
+    };
   }
 
   /** A request of the menu, never in `C`, as its handler reads one. */
-  #menuRequest(op: string, hex: string, generation: number, at: string): ServiceControlRequest {
+  #menuRequest(
+    op: string,
+    hex: string,
+    generation: number,
+    at: string,
+    args: Readonly<Record<string, unknown>> = {},
+  ): ServiceControlRequest {
     const binding = resourceRef(hex);
     return {
       op,
       ...(binding === undefined ? {} : { binding }),
       generation,
-      args: {},
+      args: { ...args },
       client: { app: MENU_AUTHOR, protocol: 1 },
       at,
     };
@@ -672,7 +735,7 @@ export class ControlClient {
         } else {
           this.#repeat.delete(row.id);
           this.#retry.delete(row.id);
-          this.#exec.advance(row.id, out.state, out.code);
+          this.#exec.advance(row.id, out.state, out.code, undefined, out.detail);
         }
       })
       .catch((e) => {
@@ -683,15 +746,22 @@ export class ControlClient {
         this.#running.delete(row.id);
         // A waiting row asks for no tick of its own: the next one (the interval, a change of `C`)
         // looks at it again.
+        this.#ended(row.id);
         if (!this.#stopped && !waiting) void this.tick();
       });
     this.#running.set(row.id, p);
   }
 
-  /** The request of a menu row (`retry`), again from control_exec: after a repeat, a restart. */
+  /** The request of a menu row (`retry`, `remove`), again from control_exec: after a repeat, a restart. */
   #menuRequestOf(row: ExecRow): ServiceControlRequest | undefined {
     if (row.author !== MENU_AUTHOR || row.op === null || row.generation === null) return undefined;
-    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
+    // A Remove goes on after its unbind (until `C` shows its lifecycle): a removed row too.
+    const b =
+      row.op === "remove"
+        ? (this.#o.db
+            .prepare("SELECT resource_id AS r FROM bindings WHERE id = ?")
+            .get(row.binding) as { r: string } | undefined)
+        : (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
     return b === undefined
       ? undefined
       : this.#menuRequest(row.op, b.r, row.generation, row.receivedAt);
@@ -913,6 +983,10 @@ export class ControlClient {
     };
     const service = changedFields(fresh, s.service);
     if (service !== undefined) out.push({ intent: "service.put", fields: service });
+    const lifecycle = this.#o.lifecycle?.();
+    const lifecycleFields = lifecycle && changedFields(lifecycle, s.lifecycle);
+    if (lifecycleFields !== undefined)
+      out.push({ intent: "lifecycle.put", fields: lifecycleFields });
     const lazy: ServiceControlIntent[] = [];
     const rows = this.#bindings() as BindingRow[];
     const boundRefs = new Set(rows.map((b) => resourceRef(b.r)));

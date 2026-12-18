@@ -40,6 +40,8 @@ export interface ExecRow {
   readonly effectIds: readonly string[];
   readonly state: ExecState;
   readonly code: string | null;
+  /** `events.detail` that is not a code (A§6.3: `unresolved_work` counts, `markerRetired`). */
+  readonly detail: string | null;
   readonly lateCancel: boolean;
   readonly cancelSeenAt: string | null;
   readonly effectStartedAt: string | null;
@@ -97,7 +99,11 @@ export function eventOf(row: ExecRow): { state: EventState; code?: string; detai
   return {
     state,
     ...(row.code !== null ? { code: row.code } : {}),
-    ...(row.state === "applied" && row.lateCancel ? { detail: LATE_CANCEL_DETAIL } : {}),
+    ...(row.detail !== null
+      ? { detail: row.detail }
+      : row.state === "applied" && row.lateCancel
+        ? { detail: LATE_CANCEL_DETAIL }
+        : {}),
   };
 }
 
@@ -118,6 +124,7 @@ interface Raw {
   effect_ids_json: string;
   state: ExecState;
   code: string | null;
+  detail: string | null;
   late_cancel: number;
   cancel_seen_at: string | null;
   effect_started_at: string | null;
@@ -138,6 +145,7 @@ const row = (r: Raw): ExecRow =>
     effectIds: Object.freeze(JSON.parse(r.effect_ids_json) as string[]),
     state: r.state,
     code: r.code,
+    detail: r.detail ?? null,
     lateCancel: r.late_cancel === 1,
     cancelSeenAt: r.cancel_seen_at,
     effectStartedAt: r.effect_started_at,
@@ -312,8 +320,17 @@ export class ControlExec {
     })();
   }
 
-  /** Moves a row forward (A§3.3); a final state ends it. Throws on a step back or a bad code. */
-  advance(id: string, to: Exclude<ExecState, "accepted">, code?: string, now = iso()): ExecRow {
+  /**
+   * Moves a row forward (A§3.3); a final state ends it, with its `detail` if any. Throws on a step
+   * back or a bad code.
+   */
+  advance(
+    id: string,
+    to: Exclude<ExecState, "accepted">,
+    code?: string,
+    now = iso(),
+    detail?: string,
+  ): ExecRow {
     return this.db.transaction(() => {
       const r = this.get(id);
       if (r === undefined) throw new Error(`no control_exec ${id}`);
@@ -321,8 +338,10 @@ export class ControlExec {
       if (!canAdvance(from, to, r.op)) throw new Error(`control_exec ${id}: ${from} → ${to}`);
       checkCode(to, code);
       this.db
-        .prepare("UPDATE control_exec SET state = ?, code = ?, ended_at = ? WHERE id = ?")
-        .run(to, code ?? null, isFinal(to) ? now : null, id);
+        .prepare(
+          "UPDATE control_exec SET state = ?, code = ?, detail = coalesce(?, detail), ended_at = ? WHERE id = ?",
+        )
+        .run(to, code ?? null, detail ?? null, isFinal(to) ? now : null, id);
       return this.get(id) as ExecRow;
     })();
   }
