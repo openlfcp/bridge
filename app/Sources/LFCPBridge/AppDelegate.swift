@@ -188,7 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     switch event {
     case .hello(let version, _):
       helloVersion = version
-      probeCertState()
+      // A new host has no gate decision yet: the kept cert.state is a past run's (A§9.3a).
+      lastCertState = nil
     case .codeCheck(let id, let paths):
       // The write gate (A§9.1): Security.framework reads the bundle, off the main queue.
       let bundle = Bundle.main.bundleURL
@@ -205,8 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
         }
       }
     case .status(let st, _, _):
-      // Hello's probe can come before the run process has a gate decision: ask again once
-      // the host has settled (started, resumed).
+      // The run process has its gate decision once the host settles (started, resumed).
       if st != state.host && (st == .running || st == .paused) { probeCertState() }
     case .pairing(let st, let code, let reason):
       log.info("connect: \(st) \(reason ?? "")")
@@ -227,8 +227,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
         log.info("host: command \(id ?? "?") refused: \(code ?? "?")")
       }
     case .check(_, let report):
-      lastCertState = report.rows["manifest"]?.certState
-      evaluateStopNotice()
+      // Before the host settles, the manifest row holds the previous run's decision: a stop
+      // notice from it could be false (A§9.3a: notices follow the effective gate decision).
+      if state.host == .running || state.host == .paused {
+        lastCertState = report.rows["manifest"]?.certState
+        evaluateStopNotice()
+      }
     default: break
     }
     state.apply(event)
