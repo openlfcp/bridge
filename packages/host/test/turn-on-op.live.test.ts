@@ -24,6 +24,7 @@ import {
   type Gate,
   type Host,
   paired,
+  UNAVAILABLE,
   UNCERTIFIED,
   type World,
   world,
@@ -184,6 +185,51 @@ describe.skipIf(skip !== undefined)("the turn-on op, live", { timeout: 300_000 }
     await waitFor("turn-on final", () => w.event(on)?.state === "applied", 60_000);
     expect(bindingOf(host, w)).toMatchObject({ state: "active", verification: 1 });
     expect(listsTitled(w, "LFCP Verify · Work")).toHaveLength(1);
+    await host.stop();
+    await w.close();
+  });
+
+  it("no manifest, no mode: the preview without Turn on (unavailable), Turn on rejected, no binding", async () => {
+    const { w, host, args } = await previewed("unavailable", UNAVAILABLE);
+    expect(host.control.state()?.service).toMatchObject({
+      cert: { state: "unavailable", certTestMode: false },
+    });
+    expect(w.shown()).toMatchObject({
+      state: "preview",
+      preview: { turnOn: false, blocked: "unavailable" },
+    });
+    const rid = await w.ask("turn-on", args);
+    await waitFor("turn-on final", () => w.event(rid)?.state === "rejected", 60_000);
+    expect(w.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
+    expect(bindingOf(host, w)).toBeUndefined();
+    expect(listsTitled(w, "LFCP Verify · Work")).toHaveLength(0);
+    expect(listsTitled(w, "LFCP · Work 2")).toHaveLength(0);
+    await host.stop();
+    await w.close();
+  });
+
+  it("certification test mode on a certified OS: the helper stays in verification mode, not verified (A§9.4)", async () => {
+    const server = await startServer();
+    servers.push(server);
+    const w = await world(dir, server.url, "cert-mode-certified");
+    const host = await w.start(CERTIFIED, { now: fast() });
+    const modes: string[] = [];
+    (host.transport as unknown as { setWriteMode: (m: string) => Promise<void> }).setWriteMode =
+      async (m) => {
+        modes.push(m);
+      };
+    setCertificationTest(host.db, true);
+    await paired(w, host);
+    const rid = await w.ask();
+    await waitFor("preview applied", () => w.event(rid)?.state === "applied", 60_000);
+    const kept = storedPreview(host.db, w.xHex)?.preview;
+    if (kept === undefined) throw new Error("no preview kept");
+    const on = await w.ask("turn-on", { previewId: kept.id, planHash: kept.planHash });
+    await waitFor("turn-on final", () => w.event(on)?.state === "applied", 60_000);
+    expect(bindingOf(host, w)).toMatchObject({ state: "active", verification: 1 });
+    expect(listsTitled(w, "LFCP Verify · Work")).toHaveLength(1);
+    await waitFor("verification mode", () => modes.at(-1) === "verification", 30_000);
+    expect(modes).not.toContain("verified");
     await host.stop();
     await w.close();
   });

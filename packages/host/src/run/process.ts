@@ -22,6 +22,7 @@ import type { ControlPort } from "../control/client.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
+import { certificationTest } from "../db/instance-flags.js";
 import { Journal } from "../db/journal.js";
 import { errorCode } from "../diag/errors.js";
 import { Executor, type Gates, type Outcome } from "../executor/executor.js";
@@ -596,8 +597,15 @@ export class BridgeProcess {
   /** The helper's write mode for synchronization: verified, else verification if any, else off. */
   async #writeMode(): Promise<void> {
     const anyVerification = this.#bindings().some((b) => b.verification === 1);
+    // Certification test mode (A§9.4): its writes stay under the helper's verification-list check,
+    // even when the manifest already permits writes.
+    const restricted = anyVerification && certificationTest(this.#o.db);
     await this.#o.transport.setWriteMode?.(
-      this.#o.writesVerified() ? "verified" : anyVerification ? "verification" : "off",
+      this.#o.writesVerified() && !restricted
+        ? "verified"
+        : anyVerification
+          ? "verification"
+          : "off",
     );
   }
 
