@@ -66,7 +66,7 @@ describe.skipIf(skip !== undefined)(
         },
         lists: async () => (await transport.lists()).lists.map((l) => l.title),
       };
-      const passes: Promise<unknown>[] = [];
+      const passes: ReturnType<Bridge["syncOf"]>[] = [];
       const process: TurnOnProcess = {
         exclusive: (fn) => fn(),
         transport,
@@ -156,7 +156,9 @@ describe.skipIf(skip !== undefined)(
 
       // Its first pass: the included Tasks as reminders of the new list (the marker aside).
       expect(passes).toHaveLength(1);
-      await Promise.all(passes);
+      const [pass] = await Promise.all(passes);
+      expect(pass?.applied).toMatchObject({ kind: "applied" });
+      expect(pass?.outcomes).toEqual([{ kind: "finalized" }, { kind: "finalized" }]);
       const titles = (items: readonly AppleItem[]) =>
         items
           .filter((i) => !i.linkUrl?.startsWith("lfcp://bridge/"))

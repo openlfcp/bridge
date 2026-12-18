@@ -110,7 +110,8 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, what: str
   for (;;) {
     const now = await read();
     if (ok(now)) return now;
-    if (Date.now() > end) throw new Error(`EventKit did not show ${what} in 30 s`);
+    if (Date.now() > end)
+      throw new Error(`EventKit did not show ${what} in 30 s: ${JSON.stringify(now)}`);
     await new Promise((r) => setTimeout(r, 500));
   }
 }
