@@ -13,7 +13,7 @@
 //                  {"v":1,"type":"question",…,"counts":{…},"items":[…],"options":[…]}
 //                  {"v":1,"type":"needsAttention",…}
 //                  {"v":1,"type":"departure","op":"uninstall","state":"removing"}: an Uninstall or
-//                  Disconnect under way (A§6.3): removing · lifecycle · done; told again at a restart
+//                  Disconnect under way (A§6.3): removing · unresolved{counts} · lifecycle · done; told again at a restart
 //                  {"v":1,"type":"reply","id":"7","ok":true}  /  "ok":false,"error":{"code":…}
 //                  {"v":1,"type":"codeCheck","id":"c1","paths":[…]}: the write gate asks the shell
 //                  {"v":1,"type":"pairing","state":"code","code":"k7qm-…"}: the base connection
@@ -36,7 +36,7 @@ export const SHUTDOWN_REASONS = ["update", "quit", "logout"] as const;
 export const DEPART_OPS = ["uninstall", "disconnect"] as const;
 export type DepartOp = (typeof DEPART_OPS)[number];
 /** The phases of a departure the shell sees. */
-export type DepartState = "removing" | "lifecycle" | "done";
+export type DepartState = "removing" | "unresolved" | "lifecycle" | "done";
 
 export type ShutdownReason = (typeof SHUTDOWN_REASONS)[number];
 

@@ -6,7 +6,9 @@
 // |-----------|-----------------------------------------------------------------------------------|
 // | (check)   | unresolved work of ALL the sections, summed, without `ack`: rejected{unresolved_  |
 // |           | work, counts} and no row: one confirmation for the whole departure.             |
-// | removing  | Remove (with ack) on every binding that is not removed, one after the other.     |
+// | removing  | Remove on every binding that is not removed, one after the other, with the       |
+// |           | departure's `ack`: work that came after the check stops it as `unresolved` until |
+// |           | `depart{ack}`. A binding no `C` takes keeps it in `removing` (`detail.blocked`). |
 // | lifecycle | every `C` shows `lifecycle = {op: uninstall, bindings, at}` (removedLifecycle,   |
 // |           | also with no bindings), or `anyway` («Remove anyway»: the plugin is disconnected |
 // |           | by hand). The record stays in `C` for the plugin's next open (A§5.3).            |
@@ -14,7 +16,7 @@
 // |           | installation is retired (meta connect.base gone, installations retired); the app  |
 // |           | and the host go on running.                                                       |
 //
-// A section whose Remove cannot be admitted (no `C` owns it) is left and named in `detail.skipped`.
+// `anyway` also ends the wait of a Remove for `C`, once the binding itself is unbound.
 
 import { randomUUID } from "node:crypto";
 import type { DepartOp, DepartState } from "../app/ipc.js";
@@ -22,13 +24,15 @@ import { DEPART_OPS } from "../app/ipc.js";
 import type { BridgeDatabase } from "../db/database.js";
 import type { Journal } from "../db/journal.js";
 import type { MenuOutcome } from "./client.js";
-import { departureAt, unresolvedWork } from "./remove-op.js";
+import { closeOrphanRemoves, departureAt, unresolvedWork } from "./remove-op.js";
 
 export { DEPART_OPS, type DepartOp, type DepartState };
 
 export interface DepartureEvent {
   readonly op: DepartOp;
   readonly state: DepartState;
+  /** `unresolved`: the counts of the work that needs the confirmation. */
+  readonly counts?: Readonly<Record<string, number>>;
 }
 
 /** The reply of `depart`: the state, or a rejection with `detail` (the counts of unresolved work). */
@@ -87,8 +91,8 @@ export class Departure {
     return () => this.#listeners.delete(l);
   }
 
-  #tell(op: DepartOp, state: DepartState): void {
-    this.#last = { op, state };
+  #tell(op: DepartOp, state: DepartState, counts?: Readonly<Record<string, number>>): void {
+    this.#last = counts === undefined ? { op, state } : { op, state, counts };
     for (const l of this.#listeners) l(this.#last);
   }
 
@@ -96,7 +100,13 @@ export class Departure {
   resume(): void {
     const row = this.#open();
     if (row === undefined) return;
-    this.#tell(row.op, row.phase === "lifecycle" ? "lifecycle" : "removing");
+    const { unresolved } = JSON.parse(row.detail ?? "{}") as {
+      unresolved?: Record<string, number>;
+    };
+    if (row.phase === "lifecycle") this.#tell(row.op, "lifecycle");
+    else if (unresolved !== undefined && row.ack === 0)
+      this.#tell(row.op, "unresolved", unresolved);
+    else this.#tell(row.op, "removing");
     this.#drive(row.id);
   }
 
@@ -106,7 +116,8 @@ export class Departure {
     const open = this.#open();
     if (open !== undefined) {
       if (open.op !== op) return { state: "rejected", code: "not_permitted" };
-      if (a.anyway === true || (a.ack === true && open.ack === 0))
+      const acked = a.ack === true && open.ack === 0;
+      if (a.anyway === true || acked) {
         db.prepare(
           `UPDATE lifecycle_ops SET ack = ack OR ?, detail_json = ?, updated_at = ? WHERE id = ?`,
         ).run(
@@ -114,10 +125,13 @@ export class Departure {
           JSON.stringify({
             ...JSON.parse(open.detail ?? "{}"),
             ...(a.anyway ? { anyway: true } : {}),
+            ...(acked ? { unresolved: undefined } : {}),
           }),
           this.#iso(),
           open.id,
         );
+        if (acked && open.phase === "removing") this.#tell(op, "removing");
+      }
       this.#wake?.();
       this.#drive(open.id);
       return { state: open.phase, op };
@@ -188,17 +202,43 @@ export class Departure {
     for (;;) {
       const row = this.#open();
       if (this.#stopped || row === undefined || row.id !== id) return;
+      const detail = JSON.parse(row.detail ?? "{}") as {
+        anyway?: boolean;
+        unresolved?: Record<string, number>;
+      };
       if (row.phase === "removing") {
-        const skipped = await this.#removeAll();
+        // Work that came after the admission waits for the confirmation (`depart{ack}`).
+        if (detail.unresolved !== undefined && row.ack === 0) {
+          await this.#sleep();
+          continue;
+        }
+        const out = await this.#removeAll(id);
         if (this.#stopped) return;
-        this.#set(id, "lifecycle", skipped.length > 0 ? { skipped } : undefined);
+        if (out !== undefined) {
+          this.#set(id, "removing", { unresolved: out });
+          this.#tell(row.op, "unresolved", out);
+          continue;
+        }
+        this.#set(id, "lifecycle", { blocked: undefined, unresolved: undefined });
         this.#tell(row.op, "lifecycle");
         continue;
       }
-      const anyway = (JSON.parse(row.detail ?? "{}") as { anyway?: boolean }).anyway === true;
+      const anyway = detail.anyway === true;
       if (!anyway && !this.#o.published(departureAt(row.started))) {
         await this.#sleep();
         continue;
+      }
+      // STOP first: until it is written the row stays open and a restart finishes the uninstall.
+      if (row.op === "uninstall") {
+        try {
+          this.#o.stop();
+        } catch (e) {
+          this.#o.journal.append("error", "departure.stop_failed", {
+            params: { code: (e as { code?: string }).code ?? "error" },
+          });
+          await this.#sleep();
+          continue;
+        }
       }
       db.transaction(() => {
         if (row.op === "disconnect") {
@@ -209,38 +249,77 @@ export class Departure {
         }
         this.#set(id, "done", undefined, true);
       })();
-      if (row.op === "uninstall") this.#o.stop();
       this.#o.journal.append("info", "departure.done", { params: { op: row.op, anyway } });
       this.#tell(row.op, "done");
       return;
     }
   }
 
-  /** Remove on every binding; the ids left because no `C` could take them. */
-  async #removeAll(): Promise<string[]> {
+  /**
+   * Remove on every binding until none is left. Undefined when done; the summed counts when work
+   * that needs the confirmation came after the admission. A binding no `C` takes (or whose Remove
+   * is rejected otherwise) stays in `detail.blocked` and is tried again.
+   */
+  async #removeAll(id: string): Promise<Record<string, number> | undefined> {
     const { db } = this.#o;
-    const skipped = new Set<string>();
     for (;;) {
-      const todo = (
-        db
-          .prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY created_at, id")
-          .all() as {
-          id: string;
-        }[]
-      ).filter((b) => !skipped.has(b.id));
-      if (todo.length === 0 || this.#stopped) return [...skipped];
+      const row = this.#open();
+      if (this.#stopped || row === undefined || row.id !== id) return undefined;
+      const todo = db
+        .prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY created_at, id")
+        .all() as { id: string }[];
+      if (todo.length === 0) return undefined;
+      const blocked: string[] = [];
+      const sum: Record<string, number> = {};
       for (const b of todo) {
-        // A Remove already open goes on by itself (its `C` resumes it after a restart).
+        // A request that ended without running leaves an open row; a live Remove goes on by itself.
+        closeOrphanRemoves(db, b.id, this.#iso());
         const busy = db
           .prepare("SELECT 1 FROM lifecycle_ops WHERE binding_id = ? AND ended_at IS NULL")
           .get(b.id);
         if (busy !== undefined) continue;
-        const r = await this.#o.remove(b.id, true);
-        if (this.#stopped) return [...skipped];
-        if (r.state === "rejected" && r.code !== "not_permitted") skipped.add(b.id);
+        const r = await this.#removeOne(id, b.id, row.ack === 1);
+        if (this.#stopped) return undefined;
+        if (r?.state !== "rejected" || r.code === "not_permitted") continue;
+        if (r.code === "unresolved_work") {
+          for (const [k, n] of Object.entries(
+            JSON.parse(r.detail ?? "{}") as Record<string, number>,
+          ))
+            sum[k] = (sum[k] ?? 0) + n;
+        } else blocked.push(b.id);
       }
+      if (Object.values(sum).some((n) => n > 0)) return sum;
+      this.#set(id, "removing", { blocked: blocked.length > 0 ? blocked : undefined });
+      if (blocked.length > 0)
+        this.#o.journal.append("warn", "departure.blocked", { params: { count: blocked.length } });
       await this.#sleep();
     }
+  }
+
+  /** One Remove; with `anyway` it is not waited for past the unbinding (its wait is for `C`). */
+  async #removeOne(id: string, binding: string, ack: boolean): Promise<MenuOutcome | undefined> {
+    const remove = this.#o.remove(binding, ack);
+    let out: MenuOutcome | undefined;
+    let settled = false;
+    const done = remove.then(
+      (o) => {
+        out = o;
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    while (!settled && !this.#stopped) {
+      await Promise.race([done, this.#sleep()]);
+      const state = this.#o.db.prepare("SELECT state FROM bindings WHERE id = ?").get(binding) as
+        | { state: string }
+        | undefined;
+      const row = this.#open();
+      const anyway = (JSON.parse(row?.detail ?? "{}") as { anyway?: boolean }).anyway === true;
+      if (row?.id !== id || (anyway && state?.state === "removed")) break;
+    }
+    return out;
   }
 
   /** No more work; the driver in flight ends (it may wait on a stopping `C`). */

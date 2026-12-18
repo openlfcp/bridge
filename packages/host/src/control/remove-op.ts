@@ -107,10 +107,20 @@ interface Binding {
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** The op of a request that ended without running it (cancelled at once): not open any more. */
+export function closeOrphanRemoves(db: BridgeDatabase, binding: string, at: string): void {
+  db.prepare(
+    `UPDATE lifecycle_ops SET phase = 'cancelled', ended_at = ?, updated_at = ?
+      WHERE binding_id = ? AND ended_at IS NULL AND request_id IN
+        (SELECT id FROM control_exec WHERE ended_at IS NOT NULL)`,
+  ).run(at, at, binding);
+}
+
 export function removeOp(o: RemoveOptions): OpHandler {
   const { db } = o;
   const now = o.now ?? Date.now;
   const holds = new Holds(db, o.now);
+  const closeOrphans = (binding: string) => closeOrphanRemoves(db, binding, iso(now()));
   const opOf = (id: string) =>
     db
       .prepare(
@@ -129,16 +139,6 @@ export function removeOp(o: RemoveOptions): OpHandler {
            ended_at = CASE WHEN ? THEN ? ELSE ended_at END WHERE id = ?`,
       )
       .run(to, detail ?? null, iso(now()), end ? 1 : 0, iso(now()), id);
-  /** The op of a request that ended without running it (cancelled at once): not open any more. */
-  const closeOrphans = (binding: string) =>
-    db
-      .prepare(
-        `UPDATE lifecycle_ops SET phase = 'cancelled', ended_at = ?, updated_at = ?
-          WHERE binding_id = ? AND ended_at IS NULL AND request_id IN
-            (SELECT id FROM control_exec WHERE ended_at IS NOT NULL)`,
-      )
-      .run(iso(now()), iso(now()), binding);
-
   const unbind = async (id: string, b: Binding): Promise<OpOutcome | undefined> => {
     let detail: { markerRetired: boolean; reason?: string; opKey?: string };
     if (b.state === "removed") {
