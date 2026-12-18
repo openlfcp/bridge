@@ -63,6 +63,6 @@ final class StopNoticeTests: XCTestCase {
     n.evaluate()
     XCTAssertTrue(saved.isEmpty)
     clock.advance(6 * 24 * 3600)
-    XCTAssertEqual(saved, [6 * 24 * 3600])
+    XCTAssertEqual(saved, [TimeInterval(6 * 24 * 3600)])
   }
 }
