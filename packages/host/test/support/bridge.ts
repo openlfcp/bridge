@@ -63,6 +63,8 @@ export interface BridgeOptions {
   readonly second?: boolean;
   /** No binding `b`: the test makes its own (the turn-on op, L3); `syncOf(id)` passes it. */
   readonly unbound?: boolean;
+  /** The OS write gate's decision (A§9.1), as the run process gives it; default: the transport's. */
+  readonly writes?: () => boolean;
 }
 
 export async function bridge(o: BridgeOptions = {}) {
@@ -154,6 +156,7 @@ export async function bridge(o: BridgeOptions = {}) {
         accessCheckedNow: () => true,
         offlineCommitAllowed: () => true,
         connected: () => false,
+        ...(o.writes === undefined ? {} : { writes: o.writes }),
       },
       handler: bridgeHandler({ timeZone: TZ }),
       // The rig's account is a test's own (L3: verification lists only, the helper's gate).

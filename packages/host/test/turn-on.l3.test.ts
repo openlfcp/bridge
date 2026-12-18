@@ -43,7 +43,8 @@ describe.skipIf(skip !== undefined)(
   () => {
     it("preview → Turn on: the list under the free name with the included Tasks, active with strict 24 h", async () => {
       const account: EventKitAccount = await eventKitAccount("Turn on");
-      const bb = await bridge({ rig: account, unbound: true });
+      // The gate certifies this OS's writes (A§9.1): the executor's and the op's.
+      const bb = await bridge({ rig: account, unbound: true, writes: () => CERTIFIED.writes });
       b = bb;
       await bb.task("Call the plumber");
       await bb.task("Pay the rent", { due: "2027-01-15", unassigned: true });
