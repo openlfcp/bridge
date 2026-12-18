@@ -291,6 +291,7 @@ function harness(
     connect?: AppHostOptions["connect"];
     check?: AppHostOptions["check"];
     connectTickMs?: number;
+    legacy?: AppHostOptions["legacy"];
     /** The run process's menu remove (A§6.3). */
     remove?: (bindingId: string, ack: boolean) => Promise<{ state: string; code?: string }>;
   } = {},
@@ -327,6 +328,7 @@ function harness(
     ...(o.connect === undefined ? {} : { connect: o.connect }),
     ...(o.check === undefined ? {} : { check: o.check }),
     ...(o.connectTickMs === undefined ? {} : { connectTickMs: o.connectTickMs }),
+    ...(o.legacy === undefined ? {} : { legacy: o.legacy }),
   });
   const send = async (cmd: Record<string, unknown>) => {
     host.input(`${line(cmd)}\n`);
@@ -358,6 +360,33 @@ describe("AppHost", () => {
     expect(h.events.at(-1)).toMatchObject({
       sections: [{ bindingId: "b1", title: "LFCP · Work", state: "active" }],
     });
+  });
+
+  it("0.5's bindings (E-036): resume at the start, a tick with the run process, legacyNoticeSeen", async () => {
+    const calls: string[] = [];
+    const h = harness({
+      connectTickMs: 5,
+      legacy: (emit) => ({
+        resume: () => {
+          calls.push("resume");
+          emit({ type: "legacy05", lists: 2 });
+        },
+        tick: async (p) => void calls.push(p === undefined ? "tick:none" : "tick"),
+        seen: () => void calls.push("seen"),
+      }),
+    });
+    await h.host.begin();
+    expect(calls[0]).toBe("resume");
+    expect(h.events.find((e) => e.type === "legacy05")).toEqual({
+      v: 1,
+      type: "legacy05",
+      lists: 2,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toContain("tick");
+    await h.send({ id: "9", cmd: "legacyNoticeSeen" });
+    expect(calls).toContain("seen");
+    expect(h.replies().at(-1)).toEqual({ v: 1, type: "reply", id: "9", ok: true });
   });
 
   it("pause writes STOP and reports paused; resume removes it", async () => {
@@ -747,6 +776,7 @@ describe("serveApp and main run --app", () => {
     const rt = {
       paths,
       db,
+      config: { bridgeInstanceId: "i-test" },
       startProcess: async () => ({ stop: async (why?: string) => void stops.push(why ?? "") }),
       close: async () => db.close(),
     } as unknown as Runtime;

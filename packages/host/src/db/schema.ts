@@ -375,8 +375,18 @@ const V6: Migration = {
                rtrim(substr(key, 15), replace(substr(key, 15), ':', '')) AS p
              FROM meta WHERE substr(key, 1, 14) = 'hold_accepted:' ORDER BY key)`,
     "DELETE FROM meta WHERE substr(key, 1, 14) = 'hold_accepted:'",
+    // E-036 (A§5.3, E17): 0.5's database is at version 5, so the bindings that exist when this
+    // step runs are 0.5's. The first start of 0.6 unbinds exactly these once TCC is granted
+    // (src/app/legacy-unbind.ts); a binding made later is never in the list.
+    `INSERT OR IGNORE INTO meta (key, value)
+       SELECT 'legacy05.unbind', json_object('state', 'pending', 'bindings', json_group_array(id))
+       FROM bindings WHERE state <> 'removed' HAVING count(*) > 0`,
   ],
-  down: ["DROP INDEX acceptances_pending", "DROP TABLE acceptances"],
+  down: [
+    "DELETE FROM meta WHERE key = 'legacy05.unbind'",
+    "DROP INDEX acceptances_pending",
+    "DROP TABLE acceptances",
+  ],
 };
 
 // Version 7 (A§7.1–7.2): a Restore answer ("Reopen the reminders", "Create new reminders"…)

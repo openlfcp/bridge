@@ -9,6 +9,7 @@ import { openNodeInstallation } from "@openlfcp/storage-node";
 import { hostCheck } from "./app/check.js";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
+import { LegacyUnbind } from "./app/legacy-unbind.js";
 import { type AppIo, serveApp } from "./app/serve.js";
 import {
   type PeerUid,
@@ -384,6 +385,15 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
+    // 0.5's bindings: unbound once TCC is granted, then the notice (E-036, A§5.3).
+    legacy: (emit) =>
+      new LegacyUnbind({
+        db: rt.db,
+        journal: rt.journal,
+        instanceId: rt.config.bridgeInstanceId,
+        stopped: () => stopState(rt.paths.home) !== undefined,
+        emit,
+      }),
     // The Check window (E-008): this host's rows; autostart as the shell sent it.
     check: hostCheck(rt.db),
     // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C. Its
