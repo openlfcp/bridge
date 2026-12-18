@@ -116,6 +116,14 @@ export interface ControlClientOptions {
    */
   readonly budget?: ConnectionBudget;
   readonly random?: () => number;
+  /**
+   * `bindings/<X>` of the sections with no binding row yet (the preview op, A§6.1), X in hex. A
+   * binding row of X takes its entry over; the same write limit applies.
+   */
+  readonly previews?: () => readonly {
+    readonly resource: string;
+    readonly fields: Readonly<Record<string, unknown>>;
+  }[];
   readonly onError?: (e: unknown) => void;
   /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
   readonly onQuestion?: (e: QuestionEvent) => void;
@@ -895,7 +903,19 @@ export class ControlClient {
     const service = changedFields(fresh, s.service);
     if (service !== undefined) out.push({ intent: "service.put", fields: service });
     const lazy: ServiceControlIntent[] = [];
-    for (const b of this.#bindings() as BindingRow[]) {
+    const rows = this.#bindings() as BindingRow[];
+    const boundRefs = new Set(rows.map((b) => resourceRef(b.r)));
+    for (const p of this.#o.previews?.() ?? []) {
+      const ref = resourceRef(p.resource);
+      if (ref === undefined || boundRefs.has(ref)) continue;
+      const fields = changedFields(p.fields, s.bindings[ref]);
+      if (fields === undefined) continue;
+      if (now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS)
+        continue;
+      this.#bindingWritten.set(ref, now);
+      out.push({ intent: "binding.put", binding: ref, fields });
+    }
+    for (const b of rows) {
       const ref = resourceRef(b.r);
       const st = bindingStatus(this.#o.db, b.id);
       if (ref === undefined || st === undefined) continue;
