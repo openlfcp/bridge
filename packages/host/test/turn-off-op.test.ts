@@ -217,4 +217,25 @@ describe("E-034.1: Turn off / Turn on (A§6.3, T§3 Lifecycle)", () => {
     expect(new Holds(b.db).has("b", "user_off")).toBe(true);
     await cc.stop();
   });
+  it("Turned off while a pass awaits a global find: the pass writes no link (A§6.3)", async () => {
+    b = await bridge();
+    await b.task("Tea");
+    await b.sync();
+    const tea = b.reminders().find((r) => r.title === "Tea");
+    if (tea === undefined) throw new Error("no reminder");
+    const task = b.db.prepare("SELECT task_id FROM links WHERE binding_id = 'b'").get() as {
+      task_id: string;
+    };
+    b.person.delete(tea.ref);
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (q, scope) => {
+      const r = await find(q, scope);
+      new Holds(b.db).set("b", "user_off");
+      return r;
+    };
+    const r = await b.sync();
+    expect(r.applied).toEqual({ kind: "held", holds: ["user_off"] });
+    expect(b.link(task.task_id)?.state).toBe("linked");
+  });
+
 });
