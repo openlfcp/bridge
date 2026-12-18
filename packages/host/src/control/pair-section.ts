@@ -79,14 +79,30 @@ function pairings(db: BridgeDatabase): (SectionPairing & { readonly rid: string 
   }));
 }
 
-/** Whether a section pairing's installation is under way or still active (not revoked). */
+/**
+ * Whether a Remove removed X's binding through this pairing's installation: Remove ends the
+ * pairing (the plugin revokes the section's Principal, A§5.3), so a reconnect pairs anew (A§6.3).
+ * A binding a failed Turn on dropped is not a Remove: the pairing stays.
+ */
+function spent(db: BridgeDatabase, p: SectionPairing): boolean {
+  return (
+    db
+      .prepare(
+        `SELECT 1 FROM bindings b JOIN lifecycle_ops o ON o.binding_id = b.id AND o.op = 'remove'
+         WHERE b.installation_id = ? AND lower(b.resource_id) = ? AND b.state = 'removed'`,
+      )
+      .get(p.installation, p.x) !== undefined
+  );
+}
+
+/** Whether a section pairing's installation is under way or still active (not revoked, not removed). */
 function holds(db: BridgeDatabase, p: SectionPairing): boolean {
   const s = (
     db.prepare("SELECT status FROM installations WHERE id = ?").get(p.installation) as
       | { status: string }
       | undefined
   )?.status;
-  return s === undefined || s === "active" || s === "frozen";
+  return (s === undefined || s === "active" || s === "frozen") && !spent(db, p);
 }
 
 /** E11: X has its Principal already (a pairing other than `rid` under way or active). */
@@ -96,7 +112,7 @@ function paired(db: BridgeDatabase, x: string, rid?: string): boolean {
 
 /**
  * The installation of section X (hex) that pair-section recorded and is still active (A§4.3):
- * undefined while its pairing is under way, or after Remove revoked it.
+ * undefined while its pairing is under way, or after Remove ended it.
  */
 export function sectionInstallation(db: BridgeDatabase, x: string): string | undefined {
   const hex = x.toLowerCase();
@@ -104,6 +120,7 @@ export function sectionInstallation(db: BridgeDatabase, x: string): string | und
     (p) =>
       p.x === hex &&
       p.ready === true &&
+      !spent(db, p) &&
       db
         .prepare("SELECT 1 FROM installations WHERE id = ? AND status = 'active'")
         .get(p.installation) !== undefined,

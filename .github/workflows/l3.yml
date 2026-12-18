@@ -10,6 +10,8 @@ name: L3
 # the runners to the matrix (macos-15-intel, macos-26), the scenario list and its report.
 # E-033.3: preview → Turn on (packages/host/test/turn-on.l3.test.ts); its "LFCP · L3 …" lists are
 # removed with the verification lists. It runs on macos-15-intel and macos-26 too.
+# E-034.3: Remove without TCC (packages/host/test/remove.l3.test.ts) through a copy of the helper
+# under another bundle id that has no Reminders access (scripts/l3/no-tcc-helper.sh).
 on:
   workflow_dispatch:
   # Its own files changed: the L3 setup is checked where it changes (workflow_dispatch reaches only
@@ -37,6 +39,7 @@ jobs:
       L3_OUT: ${{ github.workspace }}/build/l3/out
       L3_HELPER_APP: ${{ github.workspace }}/helper/build/LFCP Reminders Helper.app
       L3_PERSON_APP: ${{ github.workspace }}/build/l3/LFCP L3 Person.app
+      L3_HELPER_NO_TCC_APP: ${{ github.workspace }}/build/l3/LFCP Reminders Helper No TCC.app
       REQUIRE_L3: "1"
     steps:
       - uses: actions/checkout@v5
@@ -67,6 +70,8 @@ jobs:
         run: scripts/l3/build-person.sh
       - name: Reminders access for both apps (user TCC.db rows; each must report fullAccess)
         run: scripts/l3/tcc-grant.sh "$L3_HELPER_APP" "$L3_PERSON_APP"
+      - name: A helper copy without Reminders access (no TCC.db row)
+        run: scripts/l3/no-tcc-helper.sh "$L3_HELPER_APP" "$L3_HELPER_NO_TCC_APP"
       - name: L3 tests
         run: pnpm exec vitest run .l3.test.ts --reporter=default --reporter=junit --outputFile.junit="$L3_OUT/junit.xml"
       - name: Remove the verification and turn-on lists

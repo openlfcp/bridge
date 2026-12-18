@@ -326,6 +326,26 @@ describe("E-033.2: preview publishes bindings/<X> before any binding row (A§6.1
     expect(storedPreview(db, XHEX)).toBeUndefined();
   });
 
+  it("after Remove the preview carries the next generation, not 0 (A§6.3 reconnect)", async () => {
+    // X was bound twice before and removed each time; the old section installation is revoked.
+    for (const [bid, g] of [
+      ["b0", 0],
+      ["b1", 1],
+    ] as const)
+      db.prepare(
+        `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, state, generation,
+           created_at) VALUES (?, 'section-1', ?, 'apple-reminders', 'eventkit', 'removed', ?, 'x')`,
+      ).run(bid, XHEX, g);
+    const c = replicaC();
+    const cc = client(c.port, { current: CERTIFIED });
+    const rid = c.ask(XREF);
+    await settle(cc);
+    await cc.stop();
+    expect(c.rejected).toEqual([]);
+    expect(c.port.state()?.events[rid]).toMatchObject({ state: "applied" });
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({ state: "preview", generation: 2 });
+  });
+
   it("a section not caught up, or Reminders lists not readable, runs the row again", async () => {
     const c = replicaC();
     let live = false;

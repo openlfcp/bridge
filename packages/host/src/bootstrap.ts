@@ -34,6 +34,18 @@ import { inspectMarkers, markerUrl } from "./ownership.js";
 export const LIST_PREFIX = "LFCP · ";
 export const VERIFY_PREFIX = "LFCP Verify · ";
 
+/**
+ * The generation a new binding of section X takes (A§6.3 «reconnect after Remove»): one past the
+ * last binding X had, removed ones included, so the plugin tells the new binding from the one it
+ * revoked; 0 for a section never bound.
+ */
+export function nextGeneration(db: BridgeDatabase, resourceId: string): number {
+  const r = db
+    .prepare("SELECT max(generation) AS g FROM bindings WHERE lower(resource_id) = lower(?)")
+    .get(resourceId) as { g: number | null };
+  return r.g === null ? 0 : r.g + 1;
+}
+
 export interface BindRequest {
   readonly installationId: string;
   readonly resourceId: string;
@@ -186,8 +198,8 @@ export class Bootstrap {
     this.#d.db
       .prepare(
         `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_title, filter_mode,
-           verification, state, bootstrap_step, created_at)
-         VALUES (?, ?, ?, 'apple-reminders', ?, ?, ?, ?, 'bootstrapping', 'scan', ?)`,
+           verification, generation, state, bootstrap_step, created_at)
+         VALUES (?, ?, ?, 'apple-reminders', ?, ?, ?, ?, ?, 'bootstrapping', 'scan', ?)`,
       )
       .run(
         id,
@@ -197,6 +209,7 @@ export class Bootstrap {
         title,
         req.filter ?? "default",
         req.verification ? 1 : 0,
+        nextGeneration(this.#d.db, req.resourceId),
         this.#iso(),
       );
     return { state: "prepared", bindingId: id };
