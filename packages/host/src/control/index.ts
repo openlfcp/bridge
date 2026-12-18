@@ -38,6 +38,24 @@ export {
   sectionsTaken,
 } from "./pair-section.js";
 export {
+  checkDrift,
+  type DriftCheck,
+  EXCLUSION_LABELS,
+  type ExclusionReason,
+  exclusionReason,
+  FILTER_LABELS,
+  freeListName,
+  type PlanItem,
+  PREVIEW_EXAMPLES,
+  PREVIEW_MAX_AGE_MS,
+  PREVIEW_MAX_DRIFT,
+  type Preview,
+  type PreviewAction,
+  type PreviewInput,
+  planHash,
+  preview,
+} from "./preview.js";
+export {
   QUESTION_KINDS,
   type QuestionDraft,
   Questions,
