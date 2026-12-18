@@ -9,18 +9,33 @@ import { join } from "node:path";
 import { receiptOf } from "@openlfcp/client";
 import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { pairSectionOp, sectionInstallation } from "../src/control/pair-section.js";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
+import { ConnectionBudget } from "../src/lfcp/budget.js";
 import { deliver } from "../src/lfcp/delivery.js";
 import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
 import { currentLfcp } from "../src/reconcile/handler.js";
+import { sectionView } from "../src/reconcile/section-view.js";
+import { runtimeInstallations } from "../src/run/machine.js";
 import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
+
+// pair-section's approval (E-033.2): the SDK's completePairing, when a test sets it.
+const sdk = vi.hoisted(() => ({ completePairing: undefined as undefined | (() => unknown) }));
+vi.mock("@openlfcp/client", async (actual) => {
+  const real = await actual<typeof import("@openlfcp/client")>();
+  return {
+    ...real,
+    completePairing: (...a: Parameters<typeof real.completePairing>) =>
+      sdk.completePairing === undefined ? real.completePairing(...a) : sdk.completePairing(),
+  };
+});
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
 let b: Bridge;
@@ -34,6 +49,8 @@ afterEach(async () => {
 /** A process on the harness's binding; the list carries this bridge's ownership marker. */
 /** The writes-verified flag of the processes made below (§7.6). */
 const verified = { now: false };
+/** The installation ports of the last processOf. */
+let ports: ConstructorParameters<typeof BridgeProcess>[0]["installations"][number];
 
 function processOf(
   o: {
@@ -47,6 +64,8 @@ function processOf(
     stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
     timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
+    /** The installation is not open at the start: the test adds it (addInstallation). */
+    later?: boolean;
   } = {},
 ) {
   b.db
@@ -56,28 +75,27 @@ function processOf(
     url: markerUrl(INSTANCE, toHex(b.R)),
     completed: true,
   });
+  ports = {
+    id: "i",
+    // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
+    host: new Proxy(b.host, {
+      get(target, key) {
+        if (key === "isLive") return () => true;
+        const over = o.host?.(key, target);
+        if (over !== undefined) return over;
+        const v = Reflect.get(target, key, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }),
+    receipt: (r, op) => receiptOf(b.storage, r, op),
+    access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+    me: principalRef(b.root),
+    createdBy: b.root,
+  };
   p = new BridgeProcess({
     db: b.db,
     transport: b.t,
-    installations: [
-      {
-        id: "i",
-        // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
-        host: new Proxy(b.host, {
-          get(target, key) {
-            if (key === "isLive") return () => true;
-            const over = o.host?.(key, target);
-            if (over !== undefined) return over;
-            const v = Reflect.get(target, key, target);
-            return typeof v === "function" ? v.bind(target) : v;
-          },
-        }),
-        receipt: (r, op) => receiptOf(b.storage, r, op),
-        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-        me: principalRef(b.root),
-        createdBy: b.root,
-      },
-    ],
+    installations: o.later === true ? [] : [ports],
     instanceId: INSTANCE,
     writesVerified: () => verified.now,
     stopped: o.stopped ?? (() => false),
@@ -149,6 +167,170 @@ describe("start and the write gate (B16, §7.6)", () => {
     await b.task("Buy milk");
     await processOf().start();
     expect(reminders()[0]?.linkUrl).toContain(`&b=${INSTANCE.slice(0, 8)}`);
+  });
+});
+
+describe("an installation opened while the process runs (E-033.2)", () => {
+  it("is subscribed and passed at once, without a restart; a second open is a no-op", async () => {
+    b = await bridge();
+    const task = await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    expect(reminders()).toEqual([]);
+    expect(proc.installation("i")).toBeUndefined();
+
+    expect(await proc.addInstallation(ports)).toBe(true);
+    expect(proc.installation("i")).toBe(ports);
+    await quiet(proc);
+    expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+    expect(await proc.addInstallation(ports)).toBe(false);
+
+    // Its triggers are subscribed: an edit in Apple reaches LFCP, one in LFCP reaches Apple.
+    const r = reminders()[0];
+    if (r === undefined) throw new Error("no reminder");
+    b.person.edit(r.ref, { title: "Buy oat milk" });
+    await new Promise((x) => setTimeout(x, 40));
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Buy oat milk");
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    proc.schedule("b");
+    await new Promise((x) => setTimeout(x, 20));
+    await quiet(proc);
+    expect(reminders()[0]?.title).toBe("Buy bread");
+  });
+
+  it("a section pair-section records is opened by the running process, without a restart", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    const x = toHex(b.R);
+    // pair-section's journal: D_X asked for X (requestPairing done), the approval comes now.
+    b.db
+      .prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)")
+      .run(JSON.stringify({ installation: "section-1", x, operation: "op-1" }));
+    sdk.completePairing = async () => ({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: b.R, status: "ready" }],
+    });
+    const closed: string[] = [];
+    // The machine's handoff (runMachine): the recorded installation's storage, opened by id.
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({
+        ...(sectionInstallation(b.db, x) === id ? { ports: { ...ports, id } } : {}),
+        close: () => closed.push(id),
+      }),
+    });
+    const dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-rt-"));
+    try {
+      const pair = pairSectionOp({
+        db: b.db,
+        installation: "i",
+        installations: dir,
+        budget: new ConnectionBudget(),
+        write: async () => {},
+        written: () => true,
+        published: () => "request-ready",
+        open: async () =>
+          ({
+            close: () => {},
+            flow: {},
+            installation: { signer: { descriptor: { principalId: new Uint8Array(32) } } },
+          }) as never,
+        opened: runtime.open,
+      });
+      expect(proc.installation("section-1")).toBeUndefined();
+      const out = await pair.run({
+        row: { id: "r1", state: "request-ready" } as never,
+        entry: {
+          op: "pair-section",
+          binding: Buffer.from(b.R).toString("base64url"),
+          args: { link: "lfcp://pair?x#secret" },
+          client: { app: "obsidian", protocol: 1 },
+          at: "2026-11-19T09:59:00Z",
+        },
+        effect: () => true,
+      });
+      expect(out).toEqual({ step: "ready" });
+      // The same running process holds it now: its section reads through it (the preview's).
+      const inst = proc.installation("section-1");
+      expect(inst?.id).toBe("section-1");
+      if (inst === undefined) throw new Error("not opened");
+      expect(sectionView(inst.host, b.R)?.tasks.map((t) => t.title)).toEqual(["Buy milk"]);
+      // A second run of the row (a restart of the row, not of the process) opens it once.
+      expect(
+        await pair.run({
+          row: { id: "r1", state: "ready" } as never,
+          entry: {
+            op: "pair-section",
+            binding: Buffer.from(b.R).toString("base64url"),
+            args: {},
+          } as never,
+          effect: () => true,
+        }),
+      ).toEqual({ wait: true });
+      expect(proc.installation("section-1")).toBe(inst);
+      expect(closed).toEqual([]);
+    } finally {
+      sdk.completePairing = undefined;
+      await runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failed open of its sections leaves it unregistered: the storage is closed, a retry reopens it", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    let fail = true;
+    // The failed attempt's host (the harness's one is shared with the retry): its stop is counted.
+    let stopped = 0;
+    const proc = processOf({
+      later: true,
+      // The harness's section is open already: while failing, it reads as not open yet.
+      host: (key, target) =>
+        key === "isOpen"
+          ? (R: Parameters<typeof target.isOpen>[0]) => !fail && target.isOpen(R)
+          : key === "open"
+            ? async (R: Parameters<typeof target.open>[0]) => {
+                if (fail) throw new Error("open failed");
+                return target.open(R);
+              }
+            : key === "stop" && fail
+              ? async () => {
+                  stopped += 1;
+                }
+              : undefined,
+    });
+    await proc.start();
+    const closed: string[] = [];
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({ ports, close: () => closed.push(id) }),
+    });
+    try {
+      await expect(runtime.open("i")).rejects.toThrow(/open failed/);
+      expect(closed).toEqual(["i"]);
+      expect(stopped).toBe(1);
+      expect(proc.installation("i")).toBeUndefined();
+      fail = false;
+      await runtime.open("i");
+      expect(proc.installation("i")).toBe(ports);
+      await quiet(proc);
+      expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+      expect(closed).toEqual(["i"]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("is refused once the process is stopping", async () => {
+    b = await bridge();
+    const proc = processOf({ later: true });
+    await proc.start();
+    await proc.stop();
+    await expect(proc.addInstallation(ports)).rejects.toThrow(/stopping/);
   });
 });
 

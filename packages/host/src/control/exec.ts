@@ -80,8 +80,12 @@ export interface AdmitOptions {
 export type Admitted = { readonly fresh: boolean; readonly row: ExecRow };
 
 export interface ControlExecOptions {
-  /** Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction. */
-  readonly dropUnapprovedDevice?: (row: ExecRow) => void;
+  /**
+   * Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction.
+   * `true` when dropped; `false`: D_X is approved and recorded already (consumed) — nothing
+   * dropped, the row goes on to `ready` (A§4.4).
+   */
+  readonly dropUnapprovedDevice?: (row: ExecRow) => boolean;
 }
 
 /** `events.detail` of an applied request cancelled after its first effect (A§3.3). */
@@ -98,6 +102,8 @@ export function eventOf(row: ExecRow): { state: EventState; code?: string; detai
 }
 
 const OPS: ReadonlySet<string> = new Set(SERVICE_CONTROL_V1_OPS);
+/** The ops that name a section with no binding row yet. */
+const ROWLESS_OPS: ReadonlySet<string> = new Set(["pair-section", "preview"]);
 const iso = () => new Date().toISOString();
 
 interface Raw {
@@ -220,10 +226,11 @@ export class ControlExec {
         .prepare("SELECT generation, state FROM bindings WHERE id = ?")
         .get(i.binding) as { generation: number; state: string } | undefined;
       // A request for another generation, or for a binding no longer there, is stale (A§3.4).
-      // pair-section names the section it creates (A§4.3): no local row yet is no staleness.
+      // pair-section names the section it creates (A§4.3), preview the section it plans for
+      // (A§6.1): no local row yet is no staleness.
       if (
         b === undefined
-          ? !(i.kind === "request" && i.op === "pair-section")
+          ? !(i.kind === "request" && ROWLESS_OPS.has(i.op))
           : b.state === "removed" || (i.generation ?? b.generation) !== b.generation
       )
         return { state: "stale" as const, code: "stale_generation" };
@@ -258,6 +265,8 @@ export class ControlExec {
       if (finalState(r.state)) return "ignored";
       const pairing = r.op === "pair-section";
       if (pairing && r.state === "ready") return "noncancellable";
+      // Recorded but not yet `ready` (the consume is done): the journal stays, no cancel.
+      if (pairing && this.o.dropUnapprovedDevice?.(r) === false) return "noncancellable";
       if (r.effectStartedAt !== null && !pairing) {
         this.db
           .prepare(
@@ -271,7 +280,6 @@ export class ControlExec {
            WHERE id = ? AND state = 'prepared'`,
       );
       for (const e of r.effectIds) supersede.run(e);
-      if (pairing) this.o.dropUnapprovedDevice?.(r);
       this.db
         .prepare(
           `UPDATE control_exec SET state = 'cancelled', cancel_seen_at = coalesce(cancel_seen_at, ?),

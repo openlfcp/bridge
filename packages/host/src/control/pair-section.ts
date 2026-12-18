@@ -95,6 +95,22 @@ function paired(db: BridgeDatabase, x: string, rid?: string): boolean {
 }
 
 /**
+ * The installation of section X (hex) that pair-section recorded and is still active (A§4.3):
+ * undefined while its pairing is under way, or after Remove revoked it.
+ */
+export function sectionInstallation(db: BridgeDatabase, x: string): string | undefined {
+  const hex = x.toLowerCase();
+  return pairings(db).find(
+    (p) =>
+      p.x === hex &&
+      p.ready === true &&
+      db
+        .prepare("SELECT 1 FROM installations WHERE id = ? AND status = 'active'")
+        .get(p.installation) !== undefined,
+  )?.installation;
+}
+
+/**
  * The sections taken (A§5.2): every binding not removed, paused ones too, and every section
  * pairing whose installation is under way or still active (a revoked one, after Remove, is not).
  */
@@ -124,13 +140,22 @@ export interface PairSectionOptions {
   /** The state of `events/<rid>` in C (a step is published before the next phase runs). */
   readonly published: (rid: string) => string | undefined;
   readonly open?: (dir: string, network: IdentityNetwork) => Promise<NodeInstallation>;
+  /**
+   * The installation is recorded: the running process opens it now, without a restart (A§4.3,
+   * run/machine.ts). Called once D_X's storage is closed here, again when the row runs again
+   * (idempotent); its failure does not fail the pairing — the next start opens it.
+   */
+  readonly opened?: (installation: string) => Promise<void>;
   readonly now?: () => number;
   readonly newId?: () => string;
 }
 
 export interface PairSection extends OpHandler {
-  /** A cancel before the consume (ControlExec.dropUnapprovedDevice): D_X and its journal go. */
-  drop(rid: string): void;
+  /**
+   * A cancel before the consume (ControlExec.dropUnapprovedDevice): D_X and its journal go; false,
+   * nothing dropped, once the pairing is recorded.
+   */
+  drop(rid: string): boolean;
 }
 
 export function pairSectionOp(o: PairSectionOptions): PairSection {
@@ -164,13 +189,16 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
     rmSync(join(o.installations, p.installation), { recursive: true, force: true });
     return { wait: true };
   };
-  const drop = (rid: string) => {
+  /** false when the pairing is recorded already (consumed, A§4.4): then nothing is dropped. */
+  const drop = (rid: string): boolean => {
     const p = load(rid);
+    if (p?.ready) return false;
     o.db.prepare("DELETE FROM meta WHERE key = ?").run(META + rid);
-    if (p === undefined) return;
+    if (p === undefined) return true;
     const recorded = o.db.prepare("SELECT 1 FROM installations WHERE id = ?").get(p.installation);
     if (recorded === undefined)
       rmSync(join(o.installations, p.installation), { recursive: true, force: true });
+    return true;
   };
   const failed = (rid: string, code: string): OpOutcome => {
     drop(rid);
@@ -298,6 +326,15 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
     return { step: "ready" };
   }
 
+  /** The recorded installation to the running process; a failure waits for the next run or start. */
+  const opening = async (p: SectionPairing) => {
+    try {
+      await o.opened?.(p.installation);
+    } catch {
+      // Opened by the next run of the row, or by the next start (installationPorts).
+    }
+  };
+
   return {
     drop,
     check(entry) {
@@ -324,6 +361,7 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       if (!effect()) return { wait: true };
       let p = load(row.id);
       if (p?.ready) {
+        await opening(p);
         // A restart after the installation was recorded: ready is taken and published first.
         if (row.state !== "ready") return { step: "ready" };
         return o.published(row.id) === "ready" ? { state: "applied" } : { wait: true };
@@ -337,14 +375,19 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
       const dir = join(o.installations, p.installation);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const node = await open(dir, network);
+      let out: OpOutcome;
       try {
-        return await step(row, p, node, requestOf(entry).link as string);
+        out = await step(row, p, node, requestOf(entry).link as string);
       } catch (e) {
         if (e instanceof IdentityUnavailable) return unreachable();
         throw e;
       } finally {
         node.close();
       }
+      // Recorded by this run: D_X's storage is closed here, the running process opens it.
+      const recorded = load(row.id);
+      if (recorded?.ready) await opening(recorded);
+      return out;
     },
   };
 }

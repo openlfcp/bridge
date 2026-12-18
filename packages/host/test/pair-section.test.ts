@@ -22,6 +22,7 @@ import {
   type OpHandler,
   openBridgeDatabase,
   pairSectionOp,
+  sectionInstallation,
   sectionsTaken,
 } from "../src/index.js";
 import { ConnectionBudget } from "../src/lfcp/budget.js";
@@ -170,6 +171,43 @@ describe("pair-section admission (A§5.2)", () => {
     expect(existsSync(d)).toBe(false);
     expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r1'").get()).toBeUndefined();
   });
+  it("a cancel once the pairing is recorded, before ready: no cancel, the journal stays (A§4.4)", async () => {
+    const x = hex(1);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)").run(
+      JSON.stringify({ installation: "section-1", x, operation: "op-1" }),
+    );
+    sdk.completePairing.mockResolvedValue({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: Buffer.from(x, "hex"), status: "ready" }],
+    });
+    let cancelled: string | undefined;
+    const p = op({
+      open: fakeNode,
+      written: () => true,
+      published: () => "request-ready",
+      // The cancel comes while the running process opens the recorded installation.
+      opened: async () => {
+        cancelled = exec.cancel("r1");
+      },
+    });
+    const exec = new ControlExec(db, { dropUnapprovedDevice: (row) => p.drop(row.id) });
+    exec.admit({ kind: "request", id: "r1", op: "pair-section", binding: ref(x), author: "root" });
+    exec.advance("r1", "request-ready");
+    const row = exec.get("r1");
+    if (row === undefined) throw new Error("no control_exec row");
+    const out = await p.run({
+      row,
+      entry: request(1),
+      effect: () => exec.beforeEffect(row.id, false) === "go",
+    });
+    sdk.completePairing.mockReset();
+    expect(out).toEqual({ step: "ready" });
+    expect(cancelled).toBe("noncancellable");
+    expect(exec.get("r1")?.state).toBe("request-ready");
+    expect(sectionInstallation(db, x)).toBe("section-1");
+    exec.advance("r1", "ready");
+  });
 });
 
 describe("pair-section after a restart (A§3.3)", () => {
@@ -199,6 +237,52 @@ describe("pair-section after a restart (A§3.3)", () => {
     expect(await runAt(p, "r1", 1, "ready")).toEqual({ wait: true });
     events.r1 = "ready";
     expect(await runAt(p, "r1", 1, "ready")).toEqual({ state: "applied" });
+  });
+
+  it("the installation recorded: the running process opens it once D_X's storage is closed", async () => {
+    journal("r1", {});
+    sdk.completePairing.mockResolvedValue({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: Buffer.from(hex(1), "hex"), status: "ready" }],
+    });
+    const seen: string[] = [];
+    const p = op({
+      open: async () =>
+        ({ ...((await fakeNode()) as object), close: () => seen.push("closed") }) as never,
+      written: () => true,
+      published: () => "request-ready",
+      opened: async (id) => {
+        seen.push(`opened ${id}`);
+        expect(sectionInstallation(db, hex(1))).toBe(id);
+      },
+    });
+    expect(sectionInstallation(db, hex(1))).toBeUndefined();
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ step: "ready" });
+    expect(seen).toEqual(["closed", "opened section-1"]);
+    sdk.completePairing.mockReset();
+  });
+
+  it("an open that fails does not fail the pairing; the row's next run opens it again", async () => {
+    journal("r1", { ready: true });
+    db.prepare(
+      "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('section-1', 'd', 'p', 'r', 'l', 'x')",
+    ).run();
+    const tries: string[] = [];
+    const p = op({
+      published: () => "request-ready",
+      opened: async (id) => {
+        tries.push(id);
+        if (tries.length === 1) throw new Error("no storage");
+      },
+    });
+    expect(await runAt(p, "r1", 1, "request-ready")).toEqual({ step: "ready" });
+    expect(await runAt(p, "r1", 1, "ready")).toEqual({ wait: true });
+    expect(tries).toEqual(["section-1", "section-1"]);
+    expect(sectionInstallation(db, hex(1))).toBe("section-1");
+    // Revoked (Remove): no installation of X any more.
+    db.prepare("UPDATE installations SET status = 'revoked' WHERE id = 'section-1'").run();
+    expect(sectionInstallation(db, hex(1))).toBeUndefined();
   });
 
   it("after the consume, a 429 on D_X's connection is server_429 (ControlClient's backoff)", async () => {
