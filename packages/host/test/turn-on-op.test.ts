@@ -359,6 +359,26 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     await cc.stop();
   });
 
+  it("the free name taken before the list is made: a new preview with the next free name, snapshot_changed", async () => {
+    const c = replica();
+    const cc = client(c.port, { current: CERTIFIED });
+    const args = await previewed(c, cc);
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    expect(bindingRow()?.state).toBe("bootstrapping");
+    new FakePerson(store).createList("LFCP · Work 2");
+    await later(cc);
+    expect(bindingRow()?.state).toBe("removed");
+    expect(storedPreview(db, XHEX)).toMatchObject({ rid, preview: { list: "LFCP · Work 3" } });
+    await later(cc);
+    expect(c.entry()).toMatchObject({ state: "preview", list: "LFCP · Work 3" });
+    await settle(cc);
+    expect(c.event(rid)).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+    expect(listsTitled("LFCP · Work 2")).toHaveLength(1);
+    expect(listsTitled("LFCP · Work 3")).toHaveLength(0);
+    await cc.stop();
+  });
+
   it("a section not paired, or bad args, is rejected{not_permitted}", async () => {
     const c = replica();
     const cc = client(c.port, { current: CERTIFIED });

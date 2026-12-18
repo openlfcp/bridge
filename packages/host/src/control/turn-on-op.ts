@@ -7,7 +7,8 @@
 //   rejected{snapshot_changed}: a later preview replaced it.
 // - Drift (checkDrift: older than an hour, another filter or list name, more than two pairs
 //   differ): a new preview of X is kept and published, and once `C` shows it the request is
-//   rejected{snapshot_changed} ("The tasks changed: +3" is the plugin's, from the counts).
+//   rejected{snapshot_changed} ("The tasks changed: +3" is the plugin's, from the counts). So is
+//   the free list name taken before the list was made: the new preview has the next free name.
 // - Otherwise the binding row is made (Bootstrap.prepare, the preview's free list name), `C` shows
 //   it turning-on, then the bootstrap runs alone in the host's queue: the list, then the marker
 //   (B16, B17), then the binding is active with strict limits for 24 h (E16, A§8) and its first
@@ -114,14 +115,15 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
   };
 
   /**
-   * X read again and its plan recomputed: drift keeps a new preview for `C`; otherwise the
-   * binding row is made and `C` shows it turning-on.
+   * X read again and its plan recomputed: drift (or `force`, the free name taken) keeps a new
+   * preview for `C`; otherwise the binding row is made and `C` shows it turning-on.
    */
   const recompute = async (
     { row, entry, effect }: RunArgs,
     ref: string,
     x: string,
     kept: StoredPreview,
+    force: boolean,
   ): Promise<OpOutcome> => {
     const section = sectionInstallation(o.db, x) as string;
     const read = await o.source.section(section, x);
@@ -147,7 +149,7 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
     const again = storedPreview(o.db, x);
     if (again === undefined || !isApproved(again, entry))
       return { state: "rejected", code: "snapshot_changed" };
-    if (!checkDrift(kept.preview, current, at).ok) {
+    if (force || !checkDrift(kept.preview, current, at).ok) {
       keep(x, { installation: o.installation, section, rid: row.id, preview: current });
       return { wait: true };
     }
@@ -227,8 +229,12 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
         // request runs again from the approved preview.
         if (r.reason === "transport" || r.reason === "incomplete")
           return { repeat: "helper_unavailable" };
-        // The free name was taken meanwhile: the preview no longer holds.
-        if (r.reason === "list_exists") return { state: "failed", code: "snapshot_changed" };
+        // The free name was taken meanwhile: a new preview with the next free name.
+        if (r.reason === "list_exists") {
+          const kept = storedPreview(o.db, x);
+          if (kept === undefined) return { state: "failed", code: "snapshot_changed" };
+          return recompute(run, ref, x, kept, true);
+        }
         // Certification lost: before the list nothing was made (the binding is removed).
         if (r.reason === "uncertified")
           return bindingOf(o.db, x) === undefined
@@ -261,7 +267,7 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       if (code !== undefined) return { state: "rejected", code };
       if (kept === undefined || !isApproved(kept, entry))
         return { state: "rejected", code: "snapshot_changed" };
-      return recompute(run, ref, x, kept);
+      return recompute(run, ref, x, kept, false);
     },
   };
 }
