@@ -14,6 +14,7 @@ import { AppHost } from "../src/app/serve.js";
 import { pairSectionOp, sectionInstallation } from "../src/control/pair-section.js";
 import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
+import { setCertificationTest } from "../src/db/instance-flags.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
 import { ConnectionBudget } from "../src/lfcp/budget.js";
@@ -59,7 +60,6 @@ function processOf(
     /** Overrides of the host port (a key → its value; undefined: the real host's). */
     host?: (key: PropertyKey, target: typeof b.host) => unknown;
     stopped?: () => boolean;
-    certificationTest?: () => boolean;
     shuttingDown?: () => boolean;
     onHoldsLifted?: ConstructorParameters<typeof BridgeProcess>[0]["onHoldsLifted"];
     stallsOf?: (binding: string) => number;
@@ -99,7 +99,6 @@ function processOf(
     installations: o.later === true ? [] : [ports],
     instanceId: INSTANCE,
     writesVerified: () => verified.now,
-    ...(o.certificationTest === undefined ? {} : { certificationTest: o.certificationTest }),
     stopped: o.stopped ?? (() => false),
     ...(o.shuttingDown === undefined ? {} : { shuttingDown: o.shuttingDown }),
     timeZone: "UTC",
@@ -161,13 +160,14 @@ describe("start and the write gate (B16, §7.6)", () => {
       b = await bridge();
       await b.task("Buy milk");
       verified.now = true;
+      setCertificationTest(b.db, flag);
       const modes: string[] = [];
       (b.t as unknown as { setWriteMode: (m: string) => Promise<void> }).setWriteMode = async (
         m,
       ) => {
         modes.push(m);
       };
-      const proc = processOf({ certificationTest: () => flag });
+      const proc = processOf();
       await proc.start();
       const ordinary = () => {
         b.db
