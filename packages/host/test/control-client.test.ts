@@ -1,6 +1,7 @@
 // L0 of E-030c: the ControlClient over a fake `C` — admission through control_exec before any
 // effect, events forward only, the cancel table reaching the effect, service/status/bindings with
-// the heartbeat and the per-binding write limit, the 7-day cleanup keeping control_exec.
+// the heartbeat on every unit and alone every 3 idle hours (E28), the per-binding write limit, the
+// 7-day cleanup keeping control_exec.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -208,28 +209,33 @@ describe("ControlClient", () => {
     expect(c.s.events.a).toMatchObject({ state: "rejected", code: "snapshot_changed" });
   });
 
-  it("status: a heartbeat after 30 idle minutes; a binding's lifecycle at once, at most once a minute", async () => {
+  it("status: idle, one unit of status and progress every 3 hours; a binding's lifecycle at once, at most once a minute", async () => {
     const c = fakeC();
     const cc = client(c.port);
     await cc.tick();
     expect(c.s.status).toMatchObject({ state: "running", heartbeatAt: "2026-11-19T10:00:00Z" });
     expect(c.s.bindings[REF1]).toMatchObject({ state: "active", generation: 0, filter: "default" });
     const n = c.commits.length;
-    now += HEARTBEAT_MS - 1000;
-    await cc.tick();
+    // Ticks all through the 3 idle hours: nothing, no heartbeat every 30 minutes (E28).
+    for (let t = 0; t < HEARTBEAT_MS; t += 5 * 60_000) {
+      now = T0 + Math.min(t, HEARTBEAT_MS - 1000);
+      await cc.tick();
+    }
     expect(c.commits.length).toBe(n);
-    now += 1000;
+    now = T0 + HEARTBEAT_MS;
     await cc.tick();
-    expect(c.commits.at(-1)).toEqual([
-      { intent: "status.put", fields: { heartbeatAt: "2026-11-19T10:30:00Z" } },
+    expect(c.commits.slice(n)).toEqual([
+      [{ intent: "status.put", fields: { heartbeatAt: "2026-11-19T13:00:00Z" } }],
     ]);
     const rename = (t: string) =>
       db.prepare("UPDATE bindings SET target_title = ? WHERE id = 'b1'").run(t);
     rename("One");
+    now += 60_000;
     await cc.tick();
-    // Only the field that changed.
+    // At once, only the field that changed, and the heartbeat with it.
     expect(c.commits.at(-1)).toEqual([
       { intent: "binding.put", binding: REF1, fields: { list: "One" } },
+      { intent: "status.put", fields: { heartbeatAt: "2026-11-19T13:01:00Z" } },
     ]);
     rename("Two");
     now += BINDING_WRITE_MS - 1000;
@@ -237,66 +243,65 @@ describe("ControlClient", () => {
     expect(c.s.bindings[REF1]).toMatchObject({ list: "One" });
     now += 1000;
     await cc.tick();
-    // The unit is a sign of life: no heartbeat rides on it.
     expect(c.commits.at(-1)).toEqual([
       { intent: "binding.put", binding: REF1, fields: { list: "Two" } },
+      { intent: "status.put", fields: { heartbeatAt: "2026-11-19T13:02:00Z" } },
     ]);
-    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:30:00Z" });
   });
 
-  it("no heartbeat while the host wrote another unit within 30 minutes; one after 30 idle minutes", async () => {
+  it("no idle unit while the host wrote another within 3 hours; one after 3 idle hours", async () => {
     const c = fakeC();
     const cc = client(c.port);
     await cc.tick();
     expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:00:00Z" });
     const rename = (t: string) =>
       db.prepare("UPDATE bindings SET target_title = ? WHERE id = 'b1'").run(t);
-    now = T0 + 20 * 60_000;
+    now = T0 + 60 * 60_000;
     rename("One");
     await cc.tick();
-    // 30 minutes after the heartbeat, but 10 after the last unit: nothing.
+    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T11:00:00Z" });
+    // 3 hours after the first unit, but 2 after the last: nothing.
     const n = c.commits.length;
     now = T0 + HEARTBEAT_MS;
     await cc.tick();
-    now = T0 + 20 * 60_000 + HEARTBEAT_MS - 1000;
+    now = T0 + 60 * 60_000 + HEARTBEAT_MS - 1000;
     await cc.tick();
     expect(c.commits.length).toBe(n);
-    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:00:00Z" });
-    // 30 idle minutes after the last unit: the heartbeat, alone.
+    // 3 idle hours after the last unit: the heartbeat, alone.
     now += 1000;
     await cc.tick();
     expect(c.commits.slice(n)).toEqual([
-      [{ intent: "status.put", fields: { heartbeatAt: "2026-11-19T10:50:00Z" } }],
+      [{ intent: "status.put", fields: { heartbeatAt: "2026-11-19T14:00:00Z" } }],
     ]);
-    // Idle again: the next one 30 minutes later.
+    // Idle again: the next one 3 hours later.
     now += HEARTBEAT_MS - 1000;
     await cc.tick();
     expect(c.commits.length).toBe(n + 1);
     now += 1000;
     await cc.tick();
-    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T11:20:00Z" });
+    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T17:00:00Z" });
     expect(c.commits.length).toBe(n + 2);
   });
 
-  it("a restart remembers the host's last unit: no heartbeat before 30 idle minutes", async () => {
+  it("a restart remembers the host's last unit: no idle unit before 3 idle hours", async () => {
     const c = fakeC();
     const before = client(c.port);
     await before.tick();
-    now = T0 + 20 * 60_000;
+    now = T0 + 60 * 60_000;
     db.prepare("UPDATE bindings SET target_title = 'One' WHERE id = 'b1'").run();
     await before.tick();
     await before.stop();
     const n = c.commits.length;
-    // A new client 10 minutes after the last unit: nothing.
+    // A new client 2 hours after the last unit: nothing.
     now = T0 + HEARTBEAT_MS;
     const after = client(c.port);
     await after.tick();
     expect(c.commits.length).toBe(n);
-    // 30 idle minutes after the last unit: the heartbeat, alone.
-    now = T0 + 20 * 60_000 + HEARTBEAT_MS;
+    // 3 idle hours after the last unit: the heartbeat, alone.
+    now = T0 + 60 * 60_000 + HEARTBEAT_MS;
     await after.tick();
     expect(c.commits.slice(n)).toEqual([
-      [{ intent: "status.put", fields: { heartbeatAt: "2026-11-19T10:50:00Z" } }],
+      [{ intent: "status.put", fields: { heartbeatAt: "2026-11-19T14:00:00Z" } }],
     ]);
     await after.stop();
   });
@@ -359,9 +364,9 @@ describe("ControlClient", () => {
       "binding.put",
       "status.put",
     ]);
-    // 30 idle minutes later, in one tick: a status change, a binding's transition, a stale
-    // request's event and the heartbeat.
-    now += HEARTBEAT_MS;
+    // 10 minutes later, in one tick: a status change, a binding's transition, a stale request's
+    // event, and the heartbeat with them though the host is not idle (E28).
+    now += 10 * 60_000;
     state = "paused";
     db.prepare("UPDATE bindings SET target_title = 'One' WHERE id = 'b1'").run();
     // For an older generation: stale at admission, its events in this tick.
@@ -374,21 +379,21 @@ describe("ControlClient", () => {
         id: "r",
         state: "stale",
         code: "stale_generation",
-        at: "2026-11-19T10:30:00Z",
+        at: "2026-11-19T10:10:00Z",
       },
       { intent: "binding.put", binding: REF1, fields: { list: "One" } },
       {
         intent: "status.put",
         fields: {
           state: "paused",
-          since: "2026-11-19T10:30:00Z",
-          heartbeatAt: "2026-11-19T10:30:00Z",
+          since: "2026-11-19T10:10:00Z",
+          heartbeatAt: "2026-11-19T10:10:00Z",
         },
       },
     ]);
   });
 
-  it("a binding's check and pending ride on the next unit or the heartbeat; the heartbeat on no other unit", async () => {
+  it("every unit carries the heartbeat and the bindings' check; alone they wait for 3 idle hours", async () => {
     const c = fakeC();
     const cc = client(c.port, {
       check: {
@@ -403,21 +408,31 @@ describe("ControlClient", () => {
     now += 10 * 60_000;
     await cc.tick();
     expect(c.commits.length).toBe(n);
-    // A request's events: the check goes with them; the heartbeat does not.
+    // A request's events: the check and the heartbeat go with them, in no unit of their own.
     c.s.requests.r = request("check");
     await cc.tick();
     await cc.tick();
     expect(c.s.events.r).toMatchObject({ state: "applied" });
     expect(c.s.bindings[REF1]).toMatchObject({ lastCompleteCheckAt: "2026-11-19T10:05:00Z" });
-    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:00:00Z" });
-    expect(c.commits.slice(n).every((u) => u.some((i) => i.intent === "event.put"))).toBe(true);
-    expect(
-      c.commits
-        .slice(n)
-        .flat()
-        .some((i) => i.intent === "status.put"),
-    ).toBe(false);
-    // Nothing else to write: the check waits for the heartbeat, 30 minutes after the last unit.
+    const units = c.commits.slice(n);
+    expect(units.length).toBeGreaterThan(1);
+    // Every unit writes a heartbeat later than the one `C` holds, even within the same second.
+    const beats = units.map((u) => {
+      expect(u.some((i) => i.intent === "event.put")).toBe(true);
+      const hb = u.find((i) => i.intent === "status.put") as unknown as {
+        fields: { heartbeatAt: string };
+      };
+      return Date.parse(hb.fields.heartbeatAt);
+    });
+    expect(beats[0]).toBe(Date.parse("2026-11-19T10:10:00Z"));
+    for (let k = 1; k < beats.length; k++) expect(beats[k]).toBeGreaterThan(beats[k - 1] as number);
+    expect(c.s.status?.heartbeatAt).toBe(new Date(beats.at(-1) as number).toISOString());
+    expect(units[0]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-19T10:05:00Z" },
+    });
+    // Nothing else to write: the check waits for 3 idle hours after the last unit.
     const m = c.commits.length;
     check("2026-11-19T10:15:00.000Z");
     now = T0 + 10 * 60_000 + HEARTBEAT_MS - 1000;
@@ -432,9 +447,189 @@ describe("ControlClient", () => {
           binding: REF1,
           fields: { lastCompleteCheckAt: "2026-11-19T10:15:00Z" },
         },
-        { intent: "status.put", fields: { heartbeatAt: "2026-11-19T10:40:00Z" } },
+        { intent: "status.put", fields: { heartbeatAt: "2026-11-19T13:10:00Z" } },
       ],
     ]);
+  });
+
+  it("a binding within its write limit: its check rides on the unit, its transition waits the minute", async () => {
+    const c = fakeC();
+    const cc = client(c.port, { check: { run: async () => ({ state: "applied" }) } });
+    await cc.tick();
+    db.prepare("UPDATE bindings SET target_title = 'One' WHERE id = 'b1'").run();
+    now += 10 * 60_000;
+    await cc.tick();
+    // 10 s later: a new list name (a transition) and a check; a request writes its events.
+    now += 10_000;
+    db.prepare(
+      "UPDATE bindings SET target_title = 'Two', last_complete_check_at = '2026-11-19T10:10:05Z' WHERE id = 'b1'",
+    ).run();
+    const n = c.commits.length;
+    c.s.requests.r = request("check");
+    await cc.tick();
+    expect(c.commits[n]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-19T10:10:05Z" },
+    });
+    expect(c.commits[n]).toContainEqual({
+      intent: "status.put",
+      fields: { heartbeatAt: "2026-11-19T10:10:10Z" },
+    });
+    expect(c.s.bindings[REF1]).toMatchObject({ list: "One" });
+    // The minute is up: the transition, at once, with the heartbeat.
+    now = T0 + 11 * 60_000;
+    await cc.tick();
+    expect(c.s.bindings[REF1]).toMatchObject({ list: "Two" });
+    expect(c.commits.at(-1)).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { list: "Two" },
+    });
+    expect(c.s.status).toMatchObject({ heartbeatAt: "2026-11-19T10:11:00Z" });
+  });
+
+  it("the cleanup's units carry the heartbeat; idle, the first takes status and progress", async () => {
+    const c = fakeC();
+    const ops = { check: { run: async () => ({ state: "applied" as const }) } };
+    c.s.requests.r = request("check");
+    c.s.requests.s = request("check");
+    const cc = client(c.port, ops);
+    await cc.tick();
+    await cc.tick();
+    expect(c.s.events.s).toMatchObject({ state: "applied" });
+    await cc.stop();
+    // 8 days on, within 3 hours of the last unit as far as the host knows: the cleanup alone.
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'control_wrote_at:i1'").run(
+      String(T0 + 8 * 24 * 3600_000 - 60_000),
+    );
+    db.prepare("UPDATE bindings SET last_complete_check_at = ? WHERE id = 'b1'").run(
+      "2026-11-27T09:00:00Z",
+    );
+    now = T0 + 8 * 24 * 3600_000;
+    const n = c.commits.length;
+    await client(c.port, ops).tick();
+    const units = c.commits.slice(n);
+    expect(units).toHaveLength(2);
+    // `C` stores no write of the value it holds: the second unit in the same second gets a later one.
+    const beats = ["2026-11-27T10:00:00Z", "2026-11-27T10:00:00.001Z"];
+    units.forEach((u, k) => {
+      expect(u.some((i) => i.intent === "delete")).toBe(true);
+      expect(u).toContainEqual({ intent: "status.put", fields: { heartbeatAt: beats[k] } });
+    });
+    expect(units[0]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-27T09:00:00Z" },
+    });
+    expect(c.s.requests).toEqual({});
+  });
+
+  it("a check completed while a cleanup unit is in flight rides on the next cleanup unit", async () => {
+    const c = fakeC();
+    const ops = { check: { run: async () => ({ state: "applied" as const }) } };
+    c.s.requests.r = request("check");
+    c.s.requests.s = request("check");
+    const cc = client(c.port, ops);
+    await cc.tick();
+    await cc.tick();
+    await cc.stop();
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'control_wrote_at:i1'").run(
+      String(T0 + 8 * 24 * 3600_000 - 60_000),
+    );
+    now = T0 + 8 * 24 * 3600_000;
+    const commit = c.port.commit;
+    const n = c.commits.length;
+    let first = true;
+    const port: ControlPort = {
+      ...c.port,
+      commit: async (intents, op) => {
+        const r = await commit(intents, op);
+        if (first)
+          db.prepare("UPDATE bindings SET last_complete_check_at = ? WHERE id = 'b1'").run(
+            "2026-11-27T10:00:00Z",
+          );
+        first = false;
+        return r;
+      },
+    };
+    await client(port, ops).tick();
+    const units = c.commits.slice(n);
+    expect(units).toHaveLength(2);
+    expect(units[1]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-27T10:00:00Z" },
+    });
+    expect(c.s.bindings[REF1]).toMatchObject({ lastCompleteCheckAt: "2026-11-27T10:00:00Z" });
+  });
+
+  it("a later cleanup unit waits for the next synchronised tick, with heartbeat and progress", async () => {
+    const c = fakeC();
+    const ops = { check: { run: async () => ({ state: "applied" as const }) } };
+    c.s.requests.r = request("check");
+    c.s.requests.s = request("check");
+    const cc = client(c.port, ops);
+    await cc.tick();
+    await cc.tick();
+    await cc.stop();
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'control_wrote_at:i1'").run(
+      String(T0 + 8 * 24 * 3600_000 - 60_000),
+    );
+    now = T0 + 8 * 24 * 3600_000;
+    const commit = c.port.commit;
+    const n = c.commits.length;
+    let synced = true;
+    const port: ControlPort = {
+      ...c.port,
+      state: () => (synced ? c.port.state() : undefined),
+      commit: async (intents, op) => {
+        const r = await commit(intents, op);
+        // A check completes and `C` loses synchronisation while the first unit is in flight.
+        db.prepare("UPDATE bindings SET last_complete_check_at = ? WHERE id = 'b1'").run(
+          "2026-11-27T10:00:00Z",
+        );
+        synced = false;
+        return r;
+      },
+    };
+    const cc2 = client(port, ops);
+    await cc2.tick();
+    expect(c.commits.slice(n)).toHaveLength(1);
+    expect(c.s.requests).toHaveProperty("s");
+    // Synchronised again, in the same second: the remaining deletions, with a later heartbeat.
+    synced = true;
+    await cc2.tick();
+    const units = c.commits.slice(n);
+    expect(units).toHaveLength(2);
+    expect(units[1]?.some((i) => i.intent === "delete")).toBe(true);
+    expect(units[1]).toContainEqual({
+      intent: "binding.put",
+      binding: REF1,
+      fields: { lastCompleteCheckAt: "2026-11-27T10:00:00Z" },
+    });
+    expect(units[1]).toContainEqual({
+      intent: "status.put",
+      fields: { heartbeatAt: "2026-11-27T10:00:00.001Z" },
+    });
+    expect(c.s.requests).toEqual({});
+  });
+
+  it("write(): the given intents in the tick's unit, with the heartbeat", async () => {
+    const c = fakeC();
+    const cc = client(c.port);
+    await cc.tick();
+    now += 10 * 60_000;
+    const n = c.commits.length;
+    await cc.write([{ intent: "binding.put", binding: REF1, fields: { list: "Preview" } }]);
+    expect(c.commits.slice(n)).toEqual([
+      [
+        { intent: "binding.put", binding: REF1, fields: { list: "Preview" } },
+        { intent: "status.put", fields: { heartbeatAt: "2026-11-19T10:10:00Z" } },
+      ],
+    ]);
+    await cc.stop();
+    await expect(cc.write([])).rejects.toThrow(/stopped/);
   });
 
   it("cleans what is final for 7 days; control_exec stays, so the id is not run again", async () => {

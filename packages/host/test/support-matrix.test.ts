@@ -4,18 +4,21 @@
 // section replica, FakeTransport, the real handler. A row's procedure steps that are a person's or
 // the plugin's (delete a duplicate in Reminders, Remove from Reminders) are done on the fake.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AppleItem, ListRef } from "@openlfcp/bridge-reminders";
 import { receiptOf } from "@openlfcp/client";
 import { principalRef, setTitle } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { Bootstrap } from "../src/bootstrap.js";
 import { bridgePaths } from "../src/config.js";
+import { Attention, type AttentionCode } from "../src/db/attention.js";
 import { Runs } from "../src/executor/safe-mode.js";
-import { BridgeProcess, EXIT, Holds, Journal, main } from "../src/index.js";
+import { BridgeProcess, EXIT, Holds, Journal } from "../src/index.js";
 import { type MigrationPorts, Migrations } from "../src/migration.js";
+import { attentionCodes } from "../src/needs-attention.js";
 import { markerUrl, OwnershipGuard } from "../src/ownership.js";
 import { helperReconnector } from "../src/run/machine.js";
 import type { Runtime } from "../src/runtime.js";
@@ -79,18 +82,6 @@ function runtime(): Runtime {
     close: async () => {},
   };
   return rt;
-}
-
-/** A command outside support.sock (dry-run, approve: the 0.5 CLI on the same machine). */
-async function outside(...argv: string[]) {
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await main(argv, {
-    out: (l) => out.push(l),
-    err: (l) => err.push(l),
-    runtime: async () => runtime(),
-  });
-  return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
 /** Polls until `ok()` — the work goes on by itself, nobody asks for a pass. */
@@ -178,11 +169,28 @@ async function removeFromReminders(binding: string) {
 const bindingState = (id: string) =>
   (b.db.prepare("SELECT state FROM bindings WHERE id = ?").get(id) as { state: string }).state;
 
+/**
+ * Every command that went through support.sock and was not a usage error, with the runbook section
+ * (the `##` heading, backticks dropped) whose state it ran on, as the runbook (E-061) is checked.
+ */
+const executed: { readonly section: string; readonly command: string }[] = [];
+let section = "";
+/** The runbook section the test's state belongs to: the commands that follow are credited to it. */
+const inSection = (name: string) => {
+  section = name;
+};
+
 /** `lfcp-bridge <argv>` through support.sock; the host starts at the first call of a test. */
 async function lfcpBridge(...argv: string[]) {
   host ??= await supportHost(runtime(), b.t, { connected: () => server.up });
-  return host.call(...argv);
+  const answer = await host.call(...argv);
+  if (answer.code !== EXIT.USAGE) executed.push({ section, command: argv.join(" ") });
+  return answer;
 }
+
+/** The state before the command is the one E-043 defines: the binding shows this code (`status`'s source). */
+const shows = (code: AttentionCode, binding = "b") =>
+  expect(attentionCodes(b.db, binding)).toContain(code);
 
 const reminders = () => b.reminders(b.list.id).filter((r) => !r.completed);
 const intentState = (id: string) =>
@@ -210,6 +218,7 @@ const ownMarker = () =>
 describe("A§7.3 recovery matrix through support.sock (L2)", () => {
   it("unknown_outcome (update): quarantine list → quarantine accept <intent>; the intent is done, the conflict closed", async () => {
     b = await bridge();
+    inSection("unknown_outcome (update, completion, restore_url)");
     const task = await b.task("Buy milk");
     await b.sync();
     b.t.faults.loseNextResponse = 1;
@@ -218,6 +227,7 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     await b.e.settle("b");
     const intent = (s.prepared[0] as { id: string }).id;
     expect(intentState(intent)).toEqual({ state: "quarantined", state_reason: "unknown_outcome" });
+    shows("unknown_outcome");
     const list = await lfcpBridge("quarantine", "list");
     expect(list.out).toContain(`${intent}  b  unknown_outcome`);
     expect(list.out).toContain(`lfcp-bridge quarantine accept ${intent}`);
@@ -231,12 +241,14 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("unknown_outcome (create): quarantine accept <intent> finds the reminder by its link → linked", async () => {
     b = await bridge();
+    inSection("unknown_outcome (create)");
     b.t.faults.loseNextResponse = 1;
     const task = await b.task("Call Bob");
     const s = await b.sync();
     await b.e.settle("b");
     const intent = (s.prepared[0] as { id: string }).id;
     expect(intentState(intent).state_reason).toBe("unknown_outcome");
+    shows("unknown_outcome");
     const r = await lfcpBridge("quarantine", "accept", intent);
     expect(r.code).toBe(EXIT.OK);
     expect(r.out).toContain('the create happened — linked to "Call Bob"');
@@ -247,12 +259,14 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("ambiguous_match / shared_item: list shows the candidates; one without externalId refuses the link until the person removes it; then link", async () => {
     b = await bridge();
+    inSection("ambiguous_match, shared_item");
     const task = await b.task("Buy milk");
     await b.sync();
     const original = reminders()[0] as AppleItem;
     const copy = b.person.create(b.list.id, "Buy milk (copy)", { url: original.linkUrl as string });
     await b.sync();
     expect(b.link(task.id)?.state).toBe("quarantine");
+    shows("ambiguous_match");
     // The copy has no stable externalId (as a reminder not yet synced to iCloud).
     const find = b.t.find.bind(b.t);
     b.t.find = async (q, sc) => {
@@ -279,8 +293,46 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     expect(b.link(task.id)?.state).toBe("linked");
   });
 
+  it("shared_item: two tasks claim one reminder → ignore it for the other task, link it for the owner → both linked", async () => {
+    b = await bridge();
+    inSection("ambiguous_match, shared_item");
+    const milk = await b.task("Buy milk");
+    const tea = await b.task("Buy tea");
+    await b.sync();
+    // Tea's link claims milk's reminder: one reminder, two links (the E-043 fixture).
+    b.db
+      .prepare(
+        `UPDATE links SET (rem_url, rem_external_id, rem_id_cache) =
+           (SELECT rem_url, rem_external_id, rem_id_cache FROM links WHERE task_id = ?) WHERE task_id = ?`,
+      )
+      .run(milk.id, tea.id);
+    await b.sync();
+    shows("shared_item");
+    const rid = reminders().find((r) => r.title === "Buy milk")?.ref.id as string;
+    const list = (await lfcpBridge("quarantine", "list")).out;
+    // The two claims: two entries with the same reminder.
+    expect(list.match(new RegExp(`reminder ${rid}\\b.*\\(shared_item\\)`, "g"))).toHaveLength(2);
+    expect(list).toContain(`lfcp-bridge quarantine ignore ${rid} ${tea.id}`);
+    const links = (await lfcpBridge("links", "--binding", "b")).out;
+    expect(links.match(/quarantine \(shared_item\)/g)).toHaveLength(2);
+    // The owner is milk: ignore the reminder for tea, then link it for milk.
+    const ignored = await lfcpBridge("quarantine", "ignore", rid, tea.id);
+    expect(ignored.code).toBe(EXIT.OK);
+    const linked = await lfcpBridge("quarantine", "link", rid, milk.id);
+    expect(linked.code).toBe(EXIT.OK);
+    await b.sync();
+    expect((await lfcpBridge("quarantine", "list")).out).toBe("nothing in quarantine");
+    const after = (await lfcpBridge("links", "--binding", "b")).out;
+    expect(after).not.toContain("quarantine");
+    expect(after.match(/\blinked\b/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(b.link(milk.id)?.state).toBe("linked");
+    expect(b.link(tea.id)?.state).toBe("linked");
+    expect(attentionCodes(b.db, "b")).not.toContain("shared_item");
+  });
+
   it("import_ambiguous: links → resume --accept import_ambiguous --binding <b> releases the vanished import, lifts the hold, the import goes on", async () => {
     b = await bridge();
+    inSection("import_ambiguous");
     // R2-9 (4): a pending import whose reminder vanished; a new reminder waits behind it.
     const first = b.person.create(b.list.id, "First");
     const plan = await b.pass.dryRun("b");
@@ -294,6 +346,7 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     const p = await runningHost();
     await p.idle();
     expect(holdsOf("b")).toEqual(["import_ambiguous"]);
+    shows("import_ambiguous");
     expect(tasksTitled("Second")).toEqual([]);
     const links = await lfcpBridge("links", "--binding", "b");
     expect(links.code).toBe(EXIT.OK);
@@ -320,6 +373,7 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("bootstrap.list.unknown: bind --resolve-list <b> <listId> continues the bootstrap", async () => {
     b = await bridge();
+    inSection("bootstrap.list.unknown");
     const boot = new Bootstrap({
       db: b.db,
       journal: new Journal(b.db),
@@ -331,9 +385,12 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     const r = await boot.bind({ installationId: "i", resourceId: "lfcp1:work", section: "Work" });
     expect(r).toMatchObject({ state: "unknown_outcome", step: "list" });
     const id = (r as { bindingId: string }).bindingId;
+    shows("bootstrap.list.unknown", id);
+    const made = [...b.store.lists.values()].find((l) => l.title === "LFCP · Work");
     const doctor = await lfcpBridge("doctor");
     expect(doctor.out).toContain(`binding ${id}: bootstrap waits for a person: unknown list`);
-    const made = [...b.store.lists.values()].find((l) => l.title === "LFCP · Work");
+    // The supported source of the id: doctor names the lists that carry the binding's title.
+    expect(doctor.out).toContain(`lists titled "LFCP · Work": ${made?.id}`);
     const done = await lfcpBridge("bind", "--resolve-list", id, made?.id as string);
     expect(done.code).toBe(EXIT.OK);
     expect(done.out).toContain(`bound: binding ${id}, list "LFCP · Work" (${made?.id})`);
@@ -343,8 +400,32 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     });
   });
 
-  it("bootstrap.marker.unknown: bind --retry-marker <b> refuses with the marker ids; bind --resolve-marker <b> <id> → dry-run, approve → active", async () => {
+  it("bootstrap.list.unknown: bind --resolve-list <b> none is refused while a list with that title exists; once it is gone the list is created again", async () => {
     b = await bridge();
+    inSection("bootstrap.list.unknown");
+    b.t.faults.loseNextResponse = 1;
+    const r = await bootstrap().bind({
+      installationId: "i",
+      resourceId: "lfcp1:work",
+      section: "Work",
+    });
+    expect(r).toMatchObject({ state: "unknown_outcome", step: "list" });
+    const id = (r as { bindingId: string }).bindingId;
+    shows("bootstrap.list.unknown", id);
+    const made = [...b.store.lists.values()].find((l) => l.title === "LFCP · Work");
+    const refused = await lfcpBridge("bind", "--resolve-list", id, "none");
+    expect(refused.code).not.toBe(EXIT.OK);
+    expect(refused.err).toContain("list_exists");
+    b.person.deleteList(made?.id as unknown as ListRef);
+    const done = await lfcpBridge("bind", "--resolve-list", id, "none");
+    expect(done.code).toBe(EXIT.OK);
+    expect([...b.store.lists.values()].filter((l) => l.title === "LFCP · Work")).toHaveLength(1);
+  });
+
+  /** An unknown marker outcome on the harness's section, bound anew; the marker was written. */
+  async function markerUnknown() {
+    b = await bridge();
+    inSection("bootstrap.marker.unknown");
     // The section of the harness, bound anew (the harness's own binding removed first).
     await removeFromReminders("b");
     const R = resource();
@@ -372,6 +453,12 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     b.t.recover = recover;
     const id = (r as { bindingId: string }).bindingId;
     const marker = b.reminders().find((x) => x.linkUrl === markerUrl(INSTANCE, R)) as AppleItem;
+    shows("bootstrap.marker.unknown", id);
+    return { id, marker };
+  }
+
+  it("bootstrap.marker.unknown: bind --retry-marker <b> refuses with the marker ids; bind --resolve-marker <b> <id> → bootstrap finished, pending_dry_run", async () => {
+    const { id, marker } = await markerUnknown();
     const retry = await lfcpBridge("bind", "--retry-marker", id);
     expect(retry.code).toBe(EXIT.NEEDS_PERSON);
     expect(retry.err).toContain("marker_exists");
@@ -379,17 +466,29 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     const done = await lfcpBridge("bind", "--resolve-marker", id, marker.ref.id);
     expect(done.code).toBe(EXIT.OK);
     expect(bindingState(id)).toBe("pending_dry_run");
-    // Outside support.sock, on the same machine: the dry run, then the person's approval.
-    const dry = await outside("dry-run", id);
-    expect([dry.code, dry.err]).toEqual([EXIT.OK, ""]);
-    const approved = await outside("approve", id);
-    expect([approved.code, approved.err]).toEqual([EXIT.OK, ""]);
-    expect(bindingState(id)).toBe("active");
-    expect((await lfcpBridge("status")).out).toContain(`${id}  active  "LFCP · Work"`);
+    // The activation is not available here: the app's support socket does not take the 0.5
+    // dry-run and approve, so the binding stays pending_dry_run (the runbook says so).
+    for (const cmd of ["dry-run", "approve"])
+      expect((await lfcpBridge(cmd, id)).code).toBe(EXIT.USAGE);
+    expect(bindingState(id)).toBe("pending_dry_run");
+    expect((await lfcpBridge("status")).out).toContain(`${id}  pending_dry_run  "LFCP · Work"`);
+  });
+
+  it("bootstrap.marker.unknown: bind --resolve-marker <b> none, once the marker is deleted, writes it again", async () => {
+    const { id, marker } = await markerUnknown();
+    expect((await lfcpBridge("bind", "--resolve-marker", id, "none")).err).toContain(
+      "marker_exists",
+    );
+    b.person.delete(marker.ref);
+    const done = await lfcpBridge("bind", "--resolve-marker", id, "none");
+    expect(done.code).toBe(EXIT.OK);
+    expect(bindingState(id)).toBe("pending_dry_run");
+    expect(b.reminders().filter((x) => x.linkUrl === marker.linkUrl)).toHaveLength(1);
   });
 
   it("bind decisions: the 0.5 syntax (--binding <b>) is still accepted; binding a section is not a support command", async () => {
     b = await bridge();
+    inSection("bootstrap.list.unknown");
     const boot = new Bootstrap({
       db: b.db,
       journal: new Journal(b.db),
@@ -416,11 +515,13 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("ownership_lost: doctor names it, no other bridge → Remove from Reminders → the old binding is removed", async () => {
     b = await bridge();
+    inSection("ownership_lost");
     const marker = ownMarker();
     const guard = new OwnershipGuard(b.db, new Holds(b.db), new Journal(b.db), b.t, INSTANCE);
     expect((await guard.check("b", resource())).state).toBe("ok");
     b.person.delete(marker.ref);
     expect((await guard.check("b", resource())).state).toBe("lost");
+    shows("ownership_lost");
     const doctor = await lfcpBridge("doctor");
     expect(doctor.code).toBe(EXIT.NEEDS_PERSON);
     expect(doctor.out).toContain("fail  binding b: this bridge's marker is gone (ownership_lost)");
@@ -445,6 +546,7 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("foreign_bridge: doctor names the other instance; the person deletes its marker; the next check lifts the hold", async () => {
     b = await bridge();
+    inSection("foreign_bridge");
     ownMarker();
     const foreign = b.person.create(b.list.id, "LFCP bridge · не удалять", {
       url: markerUrl(OTHER, resource()),
@@ -453,23 +555,32 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     const guard = new OwnershipGuard(b.db, new Holds(b.db), new Journal(b.db), b.t, INSTANCE);
     expect((await guard.check("b", resource())).state).toBe("foreign");
     expect(holdsOf("b")).toEqual(["foreign_bridge"]);
+    shows("foreign_bridge");
     const doctor = await lfcpBridge("doctor");
     expect(doctor.out).toContain(`fail  binding b: another bridge marks this section (${OTHER})`);
     b.person.delete(foreign.ref);
+    // doctor is read-only: with the marker gone the persisted hold is still there.
+    const before = (await lfcpBridge("doctor")).out;
+    expect(before).not.toContain("another bridge");
+    expect(before).toContain("holds: foreign_bridge");
     // The next pass's ownership check (0.5 code) lifts it.
     expect((await guard.check("b", resource())).state).toBe("ok");
     expect(holdsOf("b")).toEqual([]);
-    expect((await lfcpBridge("doctor")).out).not.toContain("another bridge");
+    const after = (await lfcpBridge("doctor")).out;
+    expect(after).not.toContain("another bridge");
+    expect(after).not.toContain("holds: foreign_bridge");
   });
 
-  it("migration: migrate status → migrate resume / migrate abort <id>; the migration ends aborted", async () => {
+  /** A migration of section Home from installation i, as the ports leave it (catching up, not live). */
+  async function startMigration(o: { live: boolean; revoked?: () => boolean }) {
     b = await bridge();
+    inSection("migration");
     ports = {
       pair: async () => ({ id: "i2", dir: "/new", principal: "p2", root: "r", label: "Mac" }),
       catchUp: async (_i, rs) =>
-        rs.map((r) => ({ resourceId: r, live: false, connectedAt: new Date().toISOString() })),
+        rs.map((r) => ({ resourceId: r, live: o.live, connectedAt: new Date().toISOString() })),
       closeOld: async () => {},
-      revocationStatus: async () => "active",
+      revocationStatus: async () => (o.revoked?.() ? "revocation-proven" : "active"),
     };
     const started = await new Migrations({
       db: b.db,
@@ -477,7 +588,13 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
       ports,
     }).add("i", ["Home"]);
     expect(started.state).toBe("started");
-    const id = (started as { migration: { id: string } }).migration.id;
+    // E-043: the binding is held (migration) until the new installation is the owner.
+    if (!o.live) shows("migration");
+    return (started as { migration: { id: string } }).migration.id;
+  }
+
+  it("migration (catching_up): migrate status → migrate resume / migrate abort <id>; the migration ends aborted", async () => {
+    const id = await startMigration({ live: false });
     expect((await lfcpBridge("migrate", "status")).out).toMatch(
       new RegExp(`^${id} {2}catching_up {2}i -> i2`),
     );
@@ -490,10 +607,48 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     expect((await lfcpBridge("migrate", "status")).out).toMatch(new RegExp(`^${id} {2}aborted`));
   });
 
+  it("migration (catching_up): migrate resume and migrate abort without an id take the only unfinished migration", async () => {
+    const id = await startMigration({ live: false });
+    const resumed = await lfcpBridge("migrate", "resume");
+    expect(resumed.code).toBe(EXIT.OK);
+    expect(resumed.out).toContain(`lfcp-bridge migrate resume ${id}`);
+    const aborted = await lfcpBridge("migrate", "abort");
+    expect(aborted.code).toBe(EXIT.NEEDS_PERSON);
+    expect(aborted.out).toMatch(new RegExp(`^${id} {2}aborted`));
+    // Nothing unfinished any more.
+    const none = await lfcpBridge("migrate", "abort");
+    expect(none.code).toBe(EXIT.NOT_FOUND);
+    expect(none.err).toContain("migrate abort: no migration under way");
+  });
+
+  it("migration (awaiting_revocation): abort is refused; revoke the old device in the plugin, then migrate resume <id> finishes", async () => {
+    let revoked = false;
+    const id = await startMigration({ live: true, revoked: () => revoked });
+    const waiting = await lfcpBridge("migrate", "resume", id);
+    expect(waiting.out).toContain(`revoke the old device (installation i) in the plugin`);
+    expect((await lfcpBridge("migrate", "status")).out).toMatch(
+      new RegExp(`^${id} {2}awaiting_revocation `),
+    );
+    const refused = await lfcpBridge("migrate", "abort", id);
+    expect(refused.code).toBe(EXIT.NEEDS_PERSON);
+    expect(refused.err).toContain("after switching only forward");
+    // Not revoked yet: resume keeps the phase and asks again.
+    expect((await lfcpBridge("migrate", "resume", id)).out).toContain("revoke the old device");
+    revoked = true; // the plugin's revocation of the old device
+    const done = await lfcpBridge("migrate", "resume", id);
+    expect(done.code).toBe(EXIT.OK);
+    expect(done.out).toMatch(new RegExp(`^${id} {2}done `));
+    expect((await lfcpBridge("migrate", "abort", id)).err).toContain(`migration ${id} is done`);
+  });
+
   it("list_missing: doctor names the gone list → Remove from Reminders → the old binding is removed; on again: a new binding and list", async () => {
     b = await bridge();
+    inSection("list_missing");
     const old = b.list.id;
     b.person.deleteList(old as ListRef);
+    // E-043: the bridge raises list_missing when it finds the list gone.
+    new Attention(b.db).raise("b", "list_missing");
+    shows("list_missing");
     const doctor = await lfcpBridge("doctor");
     expect(doctor.code).toBe(EXIT.NEEDS_PERSON);
     expect(doctor.out).toContain(`fail  binding b: its list "`);
@@ -520,6 +675,7 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("helper_unavailable: the restart budget spent → doctor → resume --binding <b> --accept helper_unavailable; the supervisor starts the helper again and the blocked write goes", async () => {
     b = await bridge();
+    inSection("helper_unavailable (after three failed Try again)");
     const task = await b.task("Buy milk");
     await b.sync();
     // The helper as the supervisor sees it (machine.ts wires the same pieces).
@@ -569,6 +725,9 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     await supervisor.pingNow();
     expect(supervisor.state).toBe("unavailable");
     expect(holdsOf("b")).toEqual(["helper_unavailable"]);
+    // E-043: the third failed [Try again] within 24 hours raises needs-attention with this code.
+    new Attention(b.db).raise("b", "helper_unavailable");
+    shows("helper_unavailable");
     await b.edit(setTitle(b.now(task.id), "Buy bread"));
     p.schedule("b");
     await new Promise((r) => setTimeout(r, 50));
@@ -580,6 +739,9 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     const r = await lfcpBridge("resume", "--binding", "b", "--accept", "helper_unavailable");
     expect(r.code).toBe(EXIT.OK);
     expect(r.out).toContain("hold helper_unavailable lifted and accepted on b");
+    // With no hold left the command is a no-op: it prints so and exits 0.
+    const again = await lfcpBridge("resume", "--binding", "b", "--accept", "helper_unavailable");
+    expect([again.code, again.out]).toEqual([EXIT.OK, "no hold helper_unavailable on b"]);
     // Nobody asks for a pass: the run process sees the lifted hold, the supervisor starts the
     // helper with a fresh budget, the transport answers again and the rename is written.
     await waitFor("the rename written", () => reminders()[0]?.title === "Buy bread");
@@ -591,16 +753,23 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
 
   it("safe_mode: doctor → fix the cause → safe-mode reset; the write it blocked goes by itself at the next pass", async () => {
     b = await bridge();
+    inSection("safe_mode");
     const task = await b.task("Buy milk");
     await b.sync();
     // Safe Mode, as two crashed runs within 10 minutes leave it (executor/safe-mode.ts).
-    b.db
-      .prepare("INSERT INTO meta (key, value) VALUES ('safe_mode', ?)")
-      .run(JSON.stringify({ since: new Date().toISOString(), reason: "two crashed runs" }));
+    b.db.prepare("INSERT INTO meta (key, value) VALUES ('safe_mode', ?)").run(
+      JSON.stringify({
+        since: new Date().toISOString(),
+        reason: "two crashed runs",
+        // E-047: the one automatic try is spent, so needs-attention shows safe_mode.
+        autoTried: new Date().toISOString(),
+      }),
+    );
     // The cause: no server. (Only a flag: nothing it changes wakes a pass by itself.)
     server.up = false;
     const p = await runningHost();
     expect(new Runs(b.db).safeMode()).toBeDefined();
+    shows("safe_mode");
     // An edit in LFCP and its pass: Safe Mode lets no effect run.
     await b.edit(setTitle(b.now(task.id), "Buy bread"));
     p.schedule("b");
@@ -624,8 +793,68 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     await waitFor("the rename written", () => reminders()[0]?.title === "Buy bread");
   });
 
+  it("unknown_outcome: quarantine redo <intent> writes the change again with a new operation key", async () => {
+    b = await bridge();
+    inSection("unknown_outcome (update, completion, restore_url)");
+    const task = await b.task("Buy milk");
+    await b.sync();
+    b.t.faults.loseNextResponse = 1;
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    const s = await b.sync();
+    await b.e.settle("b");
+    const intent = (s.prepared[0] as { id: string }).id;
+    shows("unknown_outcome");
+    const redo = await lfcpBridge("quarantine", "redo", intent);
+    expect(redo.code).toBe(EXIT.OK);
+    expect(openConflicts()).toBe(0);
+    expect((await lfcpBridge("quarantine", "list")).out).toBe("nothing in quarantine");
+    await b.sync();
+    expect(reminders().map((r) => r.title)).toEqual(["Buy bread"]);
+  });
+
+  it("unknown_outcome (create): several reminders carry the link → accept is refused; quarantine link <reminder> <intent> picks one", async () => {
+    b = await bridge();
+    inSection("unknown_outcome (create)");
+    b.t.faults.loseNextResponse = 1;
+    const task = await b.task("Call Bob");
+    const s = await b.sync();
+    await b.e.settle("b");
+    const intent = (s.prepared[0] as { id: string }).id;
+    const made = b.reminders().filter((x) => x.title === "Call Bob");
+    expect(made).toHaveLength(1);
+    const copy = b.person.create(b.list.id, "Call Bob (copy)", { url: made[0]?.linkUrl as string });
+    shows("unknown_outcome");
+    expect((await lfcpBridge("links")).code).toBe(EXIT.OK);
+    const refused = await lfcpBridge("quarantine", "accept", intent);
+    expect(refused.code).toBe(EXIT.NEEDS_PERSON);
+    expect(refused.err).toContain("several reminders carry this Task's link");
+    expect(refused.err).toContain(`lfcp-bridge quarantine link <reminder> ${intent}`);
+    const linked = await lfcpBridge("quarantine", "link", made[0]?.ref.id as string, intent);
+    expect(linked.code).toBe(EXIT.OK);
+    await b.sync();
+    expect(b.link(task.id)?.state).toBe("linked");
+    expect(copy.ref.id).not.toBe(made[0]?.ref.id);
+  });
+
+  it("ambiguous_match: quarantine ignore <reminder> <link> leaves the other reminder linked", async () => {
+    b = await bridge();
+    inSection("ambiguous_match, shared_item");
+    const task = await b.task("Buy milk");
+    await b.sync();
+    const original = reminders()[0] as AppleItem;
+    const copy = b.person.create(b.list.id, "Buy milk (copy)", { url: original.linkUrl as string });
+    await b.sync();
+    expect(b.link(task.id)?.state).toBe("quarantine");
+    shows("ambiguous_match");
+    const ignored = await lfcpBridge("quarantine", "ignore", copy.ref.id, task.id);
+    expect(ignored.code).toBe(EXIT.OK);
+    expect((await lfcpBridge("quarantine", "list")).out).toBe("nothing in quarantine");
+    expect(b.link(task.id)?.state).toBe("linked");
+  });
+
   it("every command is journaled with the author support CLI", async () => {
     b = await bridge();
+    inSection("start");
     await lfcpBridge("status");
     await lfcpBridge("links");
     const entries = (
@@ -637,5 +866,50 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
       { command: "status", exit: EXIT.OK, author: "support CLI" },
       { command: "links", exit: EXIT.OK, author: "support CLI" },
     ]);
+  });
+
+  // E-061: docs/support/runbook.md is the runbook of this matrix. Each `lfcp-bridge …` line in the
+  // code blocks of a section, with <placeholders> for ids, must have gone through support.sock in
+  // that section's state above (a usage error does not count): the commands that start every case
+  // (before the first `##`) may have run anywhere. A command nothing runs there fails here.
+  it("every command of the support runbook was executed through support.sock in its section", () => {
+    const doc = readFileSync(
+      fileURLToPath(new URL("../../../docs/support/runbook.md", import.meta.url)),
+      "utf8",
+    );
+    const parts = doc.split(/^## /m);
+    const sections = [
+      { name: "start", body: parts[0] ?? "" },
+      ...parts.slice(1).map((p) => ({
+        name: (p.split("\n")[0] ?? "").replace(/`/g, ""),
+        body: p,
+      })),
+    ];
+    const unrun: string[] = [];
+    let total = 0;
+    for (const { name, body } of sections) {
+      const lines = [...body.matchAll(/```sh\n([\s\S]*?)```/g)]
+        .flatMap((m) => (m[1] ?? "").split("\n"))
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("lfcp-bridge "));
+      for (const l of lines) {
+        total++;
+        const re = new RegExp(
+          `^${l
+            .slice("lfcp-bridge ".length)
+            .split(/\s+/)
+            .map((t) => (/^<.+>$/.test(t) ? "\\S+" : t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+            .join(" ")}$`,
+        );
+        const ran = executed.some(
+          (e) =>
+            (name === "start" || name === "How the commands run" || e.section === name) &&
+            re.test(e.command),
+        );
+        if (!ran) unrun.push(`${name}: ${l}`);
+      }
+    }
+    expect(total).toBeGreaterThanOrEqual(20);
+    expect(unrun).toEqual([]);
   });
 });

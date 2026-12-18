@@ -9,6 +9,7 @@ import {
 import { type ListRef, MemoryKV } from "@openlfcp/bridge-reminders/transport";
 import { beforeEach, describe, expect, it } from "vitest";
 import { Bootstrap, LIST_PREFIX, VERIFY_PREFIX } from "../src/bootstrap.js";
+import { freeListName } from "../src/control/preview.js";
 import { Runs } from "../src/executor/safe-mode.js";
 import { Holds, Journal, openBridgeDatabase } from "../src/index.js";
 import { markerUrl, OwnershipGuard, parseMarker } from "../src/ownership.js";
@@ -144,6 +145,57 @@ describe("bind", () => {
     const r = await boot.bind({ ...bindReq, verification: true });
     expect(r).toMatchObject({ state: "pending_dry_run", title: "LFCP Verify · Work" });
     expect(binding(db, (r as { bindingId: string }).bindingId).verification).toBe(1);
+  });
+
+  it("creates the list under an explicit free name from the preview (A§6.1)", async () => {
+    const { db, store, person, boot } = await rig();
+    person.createList("LFCP · Work");
+    const existing = [...store.lists.values()].map((l) => l.title);
+    const listName = freeListName("Work", existing);
+    expect(listName).toBe("LFCP · Work 2");
+    const r = await boot.bind({ ...bindReq, listName });
+    expect(r).toMatchObject({ state: "pending_dry_run", title: "LFCP · Work 2" });
+    if (r.state !== "pending_dry_run") return;
+    expect(binding(db, r.bindingId)).toMatchObject({
+      target_title: "LFCP · Work 2",
+      target_ref: r.list,
+    });
+    expect(listsTitled(store, "LFCP · Work")).toHaveLength(1);
+    expect(listsTitled(store, "LFCP · Work 2")).toHaveLength(1);
+  });
+
+  it("accepts the free name the preview picks for a blank section title", async () => {
+    const { boot } = await rig();
+    const listName = freeListName("   ", []);
+    expect(await boot.bind({ ...bindReq, section: "   ", listName })).toMatchObject({
+      state: "pending_dry_run",
+      title: "LFCP · Untitled",
+    });
+  });
+
+  it("an explicit name outside the bridge's prefix is refused before anything is written", async () => {
+    const { db, store, boot } = await rig();
+    const lists = store.lists.size;
+    for (const listName of ["Groceries", "LFCP · ", "LFCP Verify · Work"]) {
+      expect(await boot.bind({ ...bindReq, listName })).toMatchObject({
+        state: "refused",
+        reason: "forbidden_list",
+      });
+    }
+    expect(
+      await boot.bind({ ...bindReq, verification: true, listName: "LFCP · Work" }),
+    ).toMatchObject({ state: "refused", reason: "forbidden_list" });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM bindings").get()).toEqual({ n: 0 });
+    expect(store.lists.size).toBe(lists);
+  });
+
+  it("an explicit name that is taken is still never adopted (B17)", async () => {
+    const { person, boot } = await rig();
+    person.createList("LFCP · Work 2");
+    expect(await boot.bind({ ...bindReq, listName: "LFCP · Work 2" })).toMatchObject({
+      state: "refused",
+      reason: "list_exists",
+    });
   });
 
   it("a second bind of the same section is refused (already bound)", async () => {

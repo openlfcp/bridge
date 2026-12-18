@@ -101,6 +101,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
 | `docs/devel/testing/helper-live-checklist.md` | the owner's live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
 | `docs/devel/testing/verification-run.md` | the owner's first live run of the bridge (R-023): pair, verify, dry-run, approve, run, the checklist on iPhone and in Obsidian |
+| `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
 
 ## Reference
 
@@ -116,6 +117,12 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/guides/running-the-bridge.md` | **the runbook** (B-014): install from source, LaunchAgent, update and roll back the database, STOP, Safe Mode, holds, unknown outcomes, N8, disconnecting, exit codes, the limits of the MVP |
 | `docs/guides/replacing-the-mac.md` | one bridge per Apple ID; replacing the Mac (revoke, delete the marker, rename the list, bind); unknown bootstrap outcomes |
 | `docs/guides/signing-the-helper.md` | the release signature of the helper (Developer ID, hardened runtime, notarization) and how the owner gets the notary credentials |
+
+## Support
+
+| Document | What |
+|---|---|
+| `docs/support/runbook.md` | the support runbook (E19, A§7.3): per needs-attention code, what it means, the `lfcp-bridge` commands through `support.sock`, the person's choice, when it is done, the refusals. Its commands are executed by `packages/host/test/support-matrix.test.ts` |
 
 ## Scripts
 

@@ -11,10 +11,10 @@
 //   or the menu alike, `superseded` once its hold is gone without one ("Resolved by itself":
 //   `by: "vanished"`; another question of the same hold: its qid; answered outside `C`:
 //   `"answered"`) —, `service` when it differs, `status` on a change, `bindings/<X>` on a
-//   change but at most once a minute per binding (A§3.5) — only the fields that changed; a
-//   binding's progress fields ride on the next unit written anyway (E-030d);
-// - writes the heartbeat (`status.heartbeatAt`) only when the host has written no unit to `C` for
-//   30 minutes: any unit the host writes is a sign of life (E-030 cold connect, option 2);
+//   change but at most once a minute per binding (A§3.5) — only the fields that changed;
+// - sends the heartbeat (`status.heartbeatAt`) and the bindings' progress (`lastCompleteCheckAt`,
+//   `pending`) with every unit it writes to `C`, and, when it has written none for 3 hours, one
+//   unit of them alone: there is no heartbeat of its own every 30 minutes (E28, A§3.5);
 // - deletes, once an hour, what has been final for 7 days (§9). control_exec is never touched: an
 //   id seen again after the cleanup is a duplicate (A§3.4 step 5).
 //
@@ -33,12 +33,14 @@ import {
   serviceControlCleanup,
 } from "@openlfcp/shared-objects/service-control";
 import type { BridgeDatabase } from "../db/database.js";
+import { type ConnectionBudget, fullJitter } from "../lfcp/budget.js";
 import { needsAttention, shownState } from "../needs-attention.js";
 import { ControlExec, type ExecRow, eventOf } from "./exec.js";
 import { QUESTION_KINDS, type Questions, reasonOfKind } from "./questions.js";
 import { bindingStatus } from "./status.js";
 
-export const HEARTBEAT_MS = 30 * 60_000;
+/** The longest the host stays silent in `C` while idle (E28): one unit of status and progress. */
+export const HEARTBEAT_MS = 3 * 60 * 60_000;
 export const BINDING_WRITE_MS = 60_000;
 export const CLEANUP_EVERY_MS = 60 * 60_000;
 /** The longest wait before a repeatable outcome (or a thrown handler) runs its row again. */
@@ -52,6 +54,8 @@ export interface ControlPort {
   authorOf(container: "requests" | "answers", key: string): PrincipalId | undefined;
   /** One change; `rejected` when admission refuses it (nothing is sent). */
   commit(intents: readonly ServiceControlIntent[], operationId: string): Promise<{ kind: string }>;
+  /** What became of a change `commit` left `queued`: `acknowledged`, `rejected`, or still `queued`. */
+  settled?(operationId: string): Promise<{ kind: string }>;
   /** Changes of the state, to tick at once. */
   onChanged?(listener: () => void): () => void;
 }
@@ -64,7 +68,9 @@ export interface ControlPort {
 export type OpOutcome =
   | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
   | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
-  | { readonly wait: true };
+  | { readonly wait: true }
+  /** pair-section's steps (A§4.3): the row moves on and stays open. */
+  | { readonly step: "request-ready" | "ready" };
 
 type Entry = ServiceControlRequest | ServiceControlAnswer;
 type Status = { readonly state: string; readonly message?: string };
@@ -104,6 +110,12 @@ export interface ControlClientOptions {
   readonly status: () => Status;
   readonly now?: () => number;
   readonly tickMs?: number;
+  /**
+   * The bridge's connection budget: after `server_429` a row waits full jitter (5 s…5 min,
+   * growing with its 429s in a row) and never less than the budget's own backoff (A§5.2).
+   */
+  readonly budget?: ConnectionBudget;
+  readonly random?: () => number;
   readonly onError?: (e: unknown) => void;
   /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
   readonly onQuestion?: (e: QuestionEvent) => void;
@@ -114,8 +126,24 @@ export interface QuestionEvent {
   /** The binding's local id. */
   readonly bindingId: string;
   readonly kind: string;
+  /** What the menu's card says (U П3), as `C.questions` holds it: counts, up to 5 examples. */
+  readonly counts: Readonly<Record<string, number>>;
+  readonly items: readonly string[];
+  /** Its buttons (questions.ts); "Decide later" is the client's own. */
+  readonly options: readonly string[];
+  /** Who changed it, when not the person (U П3 "Anna deleted …"). */
+  readonly actor?: string;
   readonly resolved: boolean;
 }
+
+type AskedQuestion = {
+  readonly binding: string;
+  readonly kind: string;
+  readonly items?: readonly string[];
+  readonly counts?: Readonly<Record<string, unknown>>;
+  readonly options?: readonly string[];
+  readonly actor?: string;
+};
 
 const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 /** Plain values compared as `C` holds them: uints may come back as bigints, keys in any order. */
@@ -160,8 +188,13 @@ const changedFields = (
   );
   return Object.keys(out).length === 0 ? undefined : out;
 };
-/** Progress fields of a binding: written with the next unit, not on their own (A§3.5). */
+/**
+ * Progress fields of a binding: they ride on every unit the host writes, whatever the binding's
+ * write limit, and never make a unit of their own before the idle heartbeat (E28, A§3.5).
+ */
 const LAZY = new Set(["lastCompleteCheckAt", "pending"]);
+/** The kept `#unacked` of a queued change `C` later rejected. */
+const REJECTED = "rejected";
 type BindingRow = {
   id: string;
   r: string;
@@ -197,6 +230,13 @@ export class ControlClient {
    * its first, `status.heartbeatAt` stands in.
    */
   #wroteAt: number | undefined;
+  /** Why the last unit to `C` failed; undefined once one is written (Check, E-008). */
+  #writeError: string | undefined;
+  /**
+   * The last change `C` has not acknowledged yet: Check shows no healthy write meanwhile. Kept in
+   * `meta` with a later rejection, so a restart neither forgets it nor shows it healthy.
+   */
+  #unacked: string | undefined;
   #queue: Promise<void> = Promise.resolve();
   #recovered = false;
   #cleanedAt = Number.NEGATIVE_INFINITY;
@@ -209,6 +249,9 @@ export class ControlClient {
     this.#exec = o.exec ?? new ControlExec(o.db);
     this.#answer = o.answer ?? o.questions?.handler((qid) => this.#o.port.state()?.questions[qid]);
     this.#now = o.now ?? Date.now;
+    const kept = this.#meta(this.#unackedKey());
+    if (kept === REJECTED) this.#writeError = "rejected";
+    else this.#unacked = kept;
   }
 
   start(): void {
@@ -252,15 +295,27 @@ export class ControlClient {
     this.#o.onQuestion?.(e);
   }
 
+  /** The menu's event of question `qid` of `C` (uints may come back as bigints). */
+  #event(qid: string, q: AskedQuestion, resolved: boolean): QuestionEvent {
+    const counts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(q.counts ?? {}))
+      if (typeof v === "number" || typeof v === "bigint") counts[k] = Number(v);
+    return {
+      questionId: qid,
+      bindingId: this.#local(q.binding) ?? q.binding,
+      kind: q.kind,
+      counts,
+      items: [...(q.items ?? [])],
+      options: [...(q.options ?? [])],
+      ...(q.actor === undefined ? {} : { actor: q.actor }),
+      resolved,
+    };
+  }
+
   /** The questions `C` holds, as the menu should see them: ones asked before or by others too. */
   #sync(s: ServiceControlValidation): void {
     for (const [qid, q] of Object.entries(s.questions))
-      this.#tell({
-        questionId: qid,
-        bindingId: this.#local(q.binding) ?? q.binding,
-        kind: q.kind,
-        resolved: q.resolved !== undefined || q.superseded !== undefined,
-      });
+      this.#tell(this.#event(qid, q, q.resolved !== undefined || q.superseded !== undefined));
     for (const [qid, e] of [...this.#shown])
       if (s.questions[qid] === undefined) this.#tell({ ...e, resolved: true });
   }
@@ -271,17 +326,12 @@ export class ControlClient {
     for (const i of intents) {
       const q =
         i.intent === "question.create"
-          ? (i.question as { binding: string; kind: string })
+          ? (i.question as AskedQuestion)
           : i.intent === "question.resolve" || i.intent === "question.supersede"
             ? s.questions[i.qid]
             : undefined;
       if (q === undefined || !("qid" in i)) continue;
-      tell({
-        questionId: i.qid,
-        bindingId: this.#local(q.binding) ?? q.binding,
-        kind: q.kind,
-        resolved: i.intent !== "question.create",
-      });
+      tell(this.#event(i.qid, q, i.intent !== "question.create"));
     }
   }
 
@@ -295,6 +345,19 @@ export class ControlClient {
       .then(() => (this.#stopped ? undefined : this.#tick(status)))
       .catch((e) => this.#o.onError?.(e));
     return this.#queue;
+  }
+
+  /**
+   * Writes `intents` in a tick's unit, after the tick in flight, so the heartbeat and the bindings'
+   * progress go with them (E28); rejects when they were not written.
+   */
+  write(intents: readonly ServiceControlIntent[]): Promise<void> {
+    const run = this.#queue.then(() => {
+      if (this.#stopped) throw new Error("the ControlClient is stopped");
+      return this.#tick(this.#o.status(), intents);
+    });
+    this.#queue = run.catch((e) => this.#o.onError?.(e));
+    return run;
   }
 
   /** The local id of a binding by its ResourceRef in `C`; the ref itself when none. */
@@ -318,10 +381,14 @@ export class ControlClient {
       .all(this.#o.installation, this.#o.installation);
   }
 
-  async #tick(st: Status): Promise<void> {
+  async #tick(st: Status, extra: readonly ServiceControlIntent[] = []): Promise<void> {
     const s = this.#o.port.state();
-    if (s === undefined) return;
+    if (s === undefined) {
+      if (extra.length > 0) throw new Error("C is not synchronised");
+      return;
+    }
     this.#sync(s);
+    await this.#settle();
     const now = this.#now();
     const at = iso(now);
     const cancels = new Set(Object.keys(s.cancels));
@@ -333,22 +400,41 @@ export class ControlClient {
     this.#noteSuperseded(s, at);
     this.#admit(s, at, cancels);
     for (const row of this.#exec.open()) this.#run(row, s);
-    const events = [...this.#events(s, at), ...this.#ask(s, at)];
-    const intents = [...events, ...this.#publish(s, now, at, events.length > 0, st)];
+    // A pair-section cancelled by this tick (before its consume) writes no `pairing/<rid>`.
+    const queued = extra.filter(
+      (i) => i.intent !== "pairing.create" || this.#exec.get(i.rid)?.state !== "cancelled",
+    );
+    const own = [...queued, ...this.#events(s, at), ...this.#ask(s, at)];
+    let cleanup: ServiceControlIntent[][] = [];
+    if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
+      this.#cleanedAt = now;
+      const supersededAt = (qid: string) => this.#supersededAt(qid);
+      cleanup = serviceControlCleanup(s, now, { supersededAt });
+    }
+    // Status and progress go with the tick's first unit: its own, or else the first cleanup's.
+    const publish = this.#publish(s, now, at, own.length > 0 || cleanup.length > 0, st);
+    const [first = [], ...rest] = own.length > 0 ? [own, ...cleanup] : cleanup;
+    const intents = [...first, ...publish];
     if (intents.length > 0) {
-      await this.#commit(intents);
+      await this.#commit(intents, at);
       this.#told(s, intents);
+    }
+    // Each later unit carries the progress that became pending meanwhile (E28): it is published
+    // against `C` as the previous unit left it. Without that state neither it nor the heartbeat
+    // can be built, so the remaining deletions wait for the next tick that has it.
+    for (const change of own.length > 0 ? cleanup : rest) {
+      const now = this.#now();
+      const s = this.#o.port.state();
+      if (s === undefined) {
+        this.#cleanedAt = Number.NEGATIVE_INFINITY;
+        break;
+      }
+      await this.#commit([...change, ...this.#publish(s, now, iso(now), true, st)], at);
     }
     // The status read at the tick's call is gone by now: the current one goes next.
     const live = this.#o.status();
     if (!this.#stopping && (live.state !== st.state || live.message !== st.message))
       void this.tick();
-    if (now - this.#cleanedAt >= CLEANUP_EVERY_MS) {
-      this.#cleanedAt = now;
-      const supersededAt = (qid: string) => this.#supersededAt(qid);
-      for (const change of serviceControlCleanup(s, now, { supersededAt }))
-        await this.#commit(change);
-    }
   }
 
   /**
@@ -474,10 +560,78 @@ export class ControlClient {
     return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
   }
 
-  #run(row: ExecRow, s: ServiceControlValidation): void {
+  /** Whether `binding` (a local id) is one of this `C`'s. */
+  owns(binding: string): boolean {
+    return (this.#bindings() as BindingRow[]).some((b) => b.id === binding);
+  }
+
+  /**
+   * The menu's [Try again] (IPC `retry`, E-008): op retry-helper on `binding` through the same
+   * admission and handler as a request in `C` (its limits, A§7.2), under a host id. The outcome
+   * of the row (control_exec).
+   */
+  async retry(binding: string): Promise<{ state: string; code?: string }> {
+    const s = this.#o.port.state();
+    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
+    // A local op: it runs while `C` is unreadable too (the binding's row is the host's own).
+    if (b === undefined) return { state: "rejected", code: "unknown_binding" };
+    const now = this.#now();
+    const id = generateObjectId({ now });
+    const at = iso(now);
+    const r = this.#menuRequest("retry-helper", b.r, b.g, at);
+    const h = this.#o.ops?.["retry-helper"];
+    let row = this.#exec.admit(
+      { kind: "request", id, op: r.op, binding, generation: b.g, author: MENU_AUTHOR },
+      {
+        check: () =>
+          h === undefined ? { state: "rejected", code: "unsupported_op" } : h.check?.(r, binding),
+        plan: () => h?.plan?.(r, binding, id) ?? [],
+        now: at,
+      },
+    ).row;
+    if (row.state === "accepted") {
+      this.#run(row, s);
+      await this.#running.get(row.id);
+      row = this.#exec.get(row.id) ?? row;
+    }
+    void this.tick();
+    return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
+  }
+
+  /** A request of the menu, never in `C`, as its handler reads one. */
+  #menuRequest(op: string, hex: string, generation: number, at: string): ServiceControlRequest {
+    const binding = resourceRef(hex);
+    return {
+      op,
+      ...(binding === undefined ? {} : { binding }),
+      generation,
+      args: {},
+      client: { app: MENU_AUTHOR, protocol: 1 },
+      at,
+    };
+  }
+
+  /**
+   * Writing to `C` now (Check, E-008): the error of a later failed unit, or `unavailable` while
+   * `C` is unreadable (the tick writes nothing then); `at`, the last unit written, is history.
+   */
+  writeState(): { readonly at?: number; readonly error?: string; readonly pending?: true } {
+    const at = this.#lastWrite();
+    const error = this.#o.port.state() === undefined ? "unavailable" : this.#writeError;
+    return {
+      ...(at === undefined ? {} : { at }),
+      ...(error === undefined ? {} : { error }),
+      ...(this.#unacked === undefined ? {} : { pending: true }),
+    };
+  }
+
+  #run(row: ExecRow, s: ServiceControlValidation | undefined): void {
     if (this.#running.has(row.id) || this.#stopping) return;
     if ((this.#retry.get(row.id)?.at ?? Number.NEGATIVE_INFINITY) > this.#now()) return;
-    const entry = row.kind === "request" ? s.requests[row.id] : this.#answerOf(row, s);
+    const entry =
+      row.kind === "request"
+        ? (s?.requests[row.id] ?? this.#menuRequestOf(row))
+        : s && this.#answerOf(row, s);
     const h = row.kind === "request" ? this.#o.ops?.[row.op ?? ""] : this.#answer;
     if (entry === undefined || h === undefined) return;
     const effect = () =>
@@ -489,6 +643,10 @@ export class ControlClient {
         if ("repeat" in out) {
           this.#repeat.set(row.id, out.repeat);
           this.#backoff(row.id);
+        } else if ("step" in out) {
+          this.#repeat.delete(row.id);
+          this.#retry.delete(row.id);
+          this.#exec.advance(row.id, out.step);
         } else if ("wait" in out) {
           waiting = true;
           if (this.#exec.get(row.id)?.state === "accepted") this.#exec.advance(row.id, "executing");
@@ -511,6 +669,15 @@ export class ControlClient {
     this.#running.set(row.id, p);
   }
 
+  /** The request of a menu row (`retry`), again from control_exec: after a repeat, a restart. */
+  #menuRequestOf(row: ExecRow): ServiceControlRequest | undefined {
+    if (row.author !== MENU_AUTHOR || row.op === null || row.generation === null) return undefined;
+    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
+    return b === undefined
+      ? undefined
+      : this.#menuRequest(row.op, b.r, row.generation, row.receivedAt);
+  }
+
   /**
    * The answer a row carries out: the one in `C`, or — a menu answer, never in `C` — the one
    * control_exec recorded, against the question of this `C` it names.
@@ -529,12 +696,21 @@ export class ControlClient {
         };
   }
 
-  /** The row stays open (`executing`) and runs again after tickMs, doubling up to RETRY_MAX_MS. */
+  /**
+   * The row stays open (`executing`) and runs again after tickMs, doubling up to RETRY_MAX_MS;
+   * after a 429, full jitter (budget.ts), not before the budget's backoff.
+   */
   #backoff(id: string): void {
     // Before its first effect too (A§3.3): no effect started, so a cancel still stops it.
     if (this.#exec.get(id)?.state === "accepted") this.#exec.advance(id, "executing");
     const tries = (this.#retry.get(id)?.tries ?? 0) + 1;
-    const wait = Math.min(RETRY_MAX_MS, (this.#o.tickMs ?? 5000) * 2 ** (tries - 1));
+    const wait =
+      this.#repeat.get(id) === "server_429"
+        ? Math.max(
+            fullJitter(tries, this.#o.random),
+            (this.#o.budget?.quietUntil ?? 0) - this.#now(),
+          )
+        : Math.min(RETRY_MAX_MS, (this.#o.tickMs ?? 5000) * 2 ** (tries - 1));
     this.#retry.set(id, { tries, at: this.#now() + wait });
   }
 
@@ -694,9 +870,9 @@ export class ControlClient {
   /**
    * `service`, `status` and `bindings/<X>` (A§3.5), only the fields that differ from `C`. A
    * binding's lifecycle fields go at once (at most once a minute per binding); its progress fields
-   * (LAZY) ride on the next unit the host writes anyway. The heartbeat is written only when the
-   * host has written no unit for 30 minutes, and takes the progress fields with it: the budget of
-   * `C`'s history (A§3.5, E-030d).
+   * (LAZY) ride on any unit the host writes, with the heartbeat. Progress and heartbeat alone make
+   * a unit only when the host has written none for HEARTBEAT_MS: the budget of `C`'s history
+   * (E28, A§3.5).
    */
   #publish(
     s: ServiceControlValidation,
@@ -741,15 +917,20 @@ export class ControlClient {
         s.bindings[ref],
       );
       if (fields === undefined) continue;
-      if (now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS)
-        continue;
-      const put = (): ServiceControlIntent => {
-        this.#bindingWritten.set(ref, now);
-        return { intent: "binding.put", binding: ref, fields };
-      };
-      if (s.bindings[ref] === undefined || Object.keys(fields).some((k) => !LAZY.has(k)))
-        out.push(put());
-      else lazy.push({ intent: "binding.put", binding: ref, fields });
+      const limited =
+        now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS;
+      if (s.bindings[ref] === undefined || Object.keys(fields).some((k) => !LAZY.has(k))) {
+        if (!limited) {
+          this.#bindingWritten.set(ref, now);
+          out.push({ intent: "binding.put", binding: ref, fields });
+          continue;
+        }
+        if (s.bindings[ref] === undefined) continue;
+      }
+      // Progress alone, or a limited binding's progress: a rider, not a transition.
+      const progress = Object.fromEntries(Object.entries(fields).filter(([k]) => LAZY.has(k)));
+      if (Object.keys(progress).length > 0)
+        lazy.push({ intent: "binding.put", binding: ref, fields: progress });
     }
     const cur = s.status as
       | { state?: string; since?: string; heartbeatAt?: string; message?: string }
@@ -758,15 +939,12 @@ export class ControlClient {
     const wroteAt = this.#lastWrite() ?? Date.parse(cur?.heartbeatAt ?? "");
     const due = cur?.heartbeatAt === undefined || !(now - wroteAt < HEARTBEAT_MS);
     if (!(writing || changed || due || out.length > 0)) return out;
-    for (const l of lazy) {
-      if (l.intent === "binding.put") this.#bindingWritten.set(l.binding, now);
-      out.push(l);
-    }
+    out.push(...lazy);
     const status = changedFields(
       {
         state: st.state,
         since: changed || cur?.since === undefined ? at : cur.since,
-        ...(due ? { heartbeatAt: at } : {}),
+        heartbeatAt: at,
       },
       cur,
     );
@@ -778,15 +956,79 @@ export class ControlClient {
     return out;
   }
 
-  async #commit(intents: readonly ServiceControlIntent[]): Promise<void> {
-    const r = await this.#o.port.commit(intents, `brg-c:${randomUUID()}`);
-    if (r.kind === "rejected") throw new Error(`C refused the change: ${JSON.stringify(r)}`);
+  /**
+   * One unit; it carries the heartbeat, whatever else it holds (E28). `C` stores no write of the
+   * value it holds, so a unit in the same second as the last one gets a later, sub-second value.
+   */
+  async #commit(intents: readonly ServiceControlIntent[], at: string): Promise<void> {
+    const held = Date.parse(
+      (this.#o.port.state()?.status as { heartbeatAt?: string } | undefined)?.heartbeatAt ?? "",
+    );
+    const beat =
+      Number.isNaN(held) || Date.parse(at) > held
+        ? at
+        : new Date(Math.max(this.#now(), held + 1)).toISOString();
+    const unit = intents.some((x) => x.intent === "status.put")
+      ? intents.map((x) =>
+          x.intent === "status.put" ? { ...x, fields: { ...x.fields, heartbeatAt: beat } } : x,
+        )
+      : [...intents, { intent: "status.put" as const, fields: { heartbeatAt: beat } }];
+    const op = `brg-c:${randomUUID()}`;
+    let r: { kind: string };
+    try {
+      r = await this.#o.port.commit(unit, op);
+    } catch (e) {
+      this.#writeError = "commit_failed";
+      throw e;
+    }
+    if (r.kind === "rejected") {
+      this.#writeError = "rejected";
+      throw new Error(`C refused the change: ${JSON.stringify(r)}`);
+    }
+    this.#writeError = undefined;
+    // Queued only here: healthy once `C` acknowledges it (#settle).
+    this.#unacked = r.kind === "queued" ? op : undefined;
+    this.#setMeta(this.#unackedKey(), this.#unacked);
     this.#wroteAt = this.#now();
-    this.#o.db
-      .prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      )
-      .run(this.#wroteKey(), String(this.#wroteAt));
+    this.#setMeta(this.#wroteKey(), String(this.#wroteAt));
+  }
+
+  /** Check's view of the last queued change: acknowledged clears it, a rejection is the error. */
+  async #settle(): Promise<void> {
+    const op = this.#unacked;
+    if (op === undefined || this.#o.port.settled === undefined) return;
+    let r: { kind: string };
+    try {
+      r = await this.#o.port.settled(op);
+    } catch {
+      return;
+    }
+    if (this.#unacked !== op || r.kind === "queued") return;
+    this.#unacked = undefined;
+    if (r.kind === "rejected") this.#writeError = "rejected";
+    this.#setMeta(this.#unackedKey(), r.kind === "rejected" ? REJECTED : undefined);
+  }
+
+  #unackedKey(): string {
+    return `control_unacked:${this.#o.installation}`;
+  }
+
+  #meta(key: string): string | undefined {
+    const row = this.#o.db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    return row?.value;
+  }
+
+  /** Sets `key` in `meta`; `undefined` deletes it. */
+  #setMeta(key: string, value: string | undefined): void {
+    if (value === undefined) this.#o.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+    else
+      this.#o.db
+        .prepare(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .run(key, value);
   }
 
   #wroteKey(): string {
@@ -796,11 +1038,9 @@ export class ControlClient {
   /** When the host last wrote a unit to `C`, across restarts; `undefined` before its first. */
   #lastWrite(): number | undefined {
     if (this.#wroteAt === undefined) {
-      const row = this.#o.db
-        .prepare("SELECT value FROM meta WHERE key = ?")
-        .get(this.#wroteKey()) as { value: string } | undefined;
-      const t = Number(row?.value);
-      if (row !== undefined && Number.isFinite(t)) this.#wroteAt = t;
+      const value = this.#meta(this.#wroteKey());
+      const t = Number(value);
+      if (value !== undefined && Number.isFinite(t)) this.#wroteAt = t;
     }
     return this.#wroteAt;
   }
