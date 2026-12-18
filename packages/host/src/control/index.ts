@@ -78,6 +78,16 @@ export {
   questionOf,
   reasonOfKind,
 } from "./questions.js";
+export {
+  LIFECYCLE_KEEP_MS,
+  REMOVE_WAIT_MS,
+  type RemoveOptions,
+  type RemoveProcess,
+  removedLifecycle,
+  removeOp,
+  type UnresolvedWork,
+  unresolvedWork,
+} from "./remove-op.js";
 export { type BindingStatus, bindingStatus, markCompleteCheck, nextGeneration } from "./status.js";
 export { resumeBindingOp, type TurnOffOptions, turnOffOp } from "./turn-off-op.js";
 export { STRICT_MS, type TurnOnOptions, type TurnOnProcess, turnOnOp } from "./turn-on-op.js";

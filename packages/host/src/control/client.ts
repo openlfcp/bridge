@@ -66,7 +66,12 @@ export interface ControlPort {
  * by the next tick.
  */
 export type OpOutcome =
-  | { readonly state: "applied" | "failed" | "rejected" | "stale"; readonly code?: string }
+  | {
+      readonly state: "applied" | "failed" | "rejected" | "stale";
+      readonly code?: string;
+      /** `events.detail` (A§6.3): `unresolved_work` counts, `markerRetired:false{reason}`. */
+      readonly detail?: string;
+    }
   | { readonly repeat: "network" | "helper_unavailable" | "server_429" }
   | { readonly wait: true }
   /** pair-section's steps (A§4.3): the row moves on and stays open. */
@@ -125,6 +130,11 @@ export interface ControlClientOptions {
     readonly resource: string;
     readonly fields: Readonly<Record<string, unknown>>;
   }[];
+  /**
+   * `lifecycle` of this `C` (A§6.3 step 5: `{op: remove, bindings:[{binding, generation}]}`), the
+   * plugin's cue to revoke; written when it differs, with the next unit. Undefined: none.
+   */
+  readonly lifecycle?: () => Readonly<Record<string, unknown>> | undefined;
   readonly onError?: (e: unknown) => void;
   /** A question written to `C`: asked, or gone (resolved or superseded) — the menu's IPC event. */
   readonly onQuestion?: (e: QuestionEvent) => void;
@@ -589,7 +599,23 @@ export class ControlClient {
    * admission and handler as a request in `C` (its limits, A§7.2), under a host id. The outcome
    * of the row (control_exec).
    */
-  async retry(binding: string): Promise<{ state: string; code?: string }> {
+  retry(binding: string): Promise<{ state: string; code?: string }> {
+    return this.#menuOp("retry-helper", binding, {});
+  }
+
+  /**
+   * The menu's Remove from Reminders (IPC `remove`, A§6.3): op remove on `binding` through the
+   * same admission and handler as a request in `C`; `ack` after `rejected{unresolved_work}`.
+   */
+  remove(binding: string, ack: boolean): Promise<{ state: string; code?: string }> {
+    return this.#menuOp("remove", binding, ack ? { ack: true } : {});
+  }
+
+  async #menuOp(
+    op: string,
+    binding: string,
+    args: Readonly<Record<string, unknown>>,
+  ): Promise<{ state: string; code?: string }> {
     const s = this.#o.port.state();
     const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
     // A local op: it runs while `C` is unreadable too (the binding's row is the host's own).
@@ -597,8 +623,8 @@ export class ControlClient {
     const now = this.#now();
     const id = generateObjectId({ now });
     const at = iso(now);
-    const r = this.#menuRequest("retry-helper", b.r, b.g, at);
-    const h = this.#o.ops?.["retry-helper"];
+    const r = this.#menuRequest(op, b.r, b.g, at, args);
+    const h = this.#o.ops?.[op];
     let row = this.#exec.admit(
       { kind: "request", id, op: r.op, binding, generation: b.g, author: MENU_AUTHOR },
       {
@@ -618,13 +644,19 @@ export class ControlClient {
   }
 
   /** A request of the menu, never in `C`, as its handler reads one. */
-  #menuRequest(op: string, hex: string, generation: number, at: string): ServiceControlRequest {
+  #menuRequest(
+    op: string,
+    hex: string,
+    generation: number,
+    at: string,
+    args: Readonly<Record<string, unknown>> = {},
+  ): ServiceControlRequest {
     const binding = resourceRef(hex);
     return {
       op,
       ...(binding === undefined ? {} : { binding }),
       generation,
-      args: {},
+      args: { ...args },
       client: { app: MENU_AUTHOR, protocol: 1 },
       at,
     };
@@ -672,7 +704,7 @@ export class ControlClient {
         } else {
           this.#repeat.delete(row.id);
           this.#retry.delete(row.id);
-          this.#exec.advance(row.id, out.state, out.code);
+          this.#exec.advance(row.id, out.state, out.code, undefined, out.detail);
         }
       })
       .catch((e) => {
@@ -913,6 +945,10 @@ export class ControlClient {
     };
     const service = changedFields(fresh, s.service);
     if (service !== undefined) out.push({ intent: "service.put", fields: service });
+    const lifecycle = this.#o.lifecycle?.();
+    const lifecycleFields = lifecycle && changedFields(lifecycle, s.lifecycle);
+    if (lifecycleFields !== undefined)
+      out.push({ intent: "lifecycle.put", fields: lifecycleFields });
     const lazy: ServiceControlIntent[] = [];
     const rows = this.#bindings() as BindingRow[];
     const boundRefs = new Set(rows.map((b) => resourceRef(b.r)));
