@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { certificationTest, setCertificationTest } from "../src/db/instance-flags.js";
 import {
   type BridgeDatabase,
   Holds,
@@ -79,6 +80,7 @@ const LATER_TABLES = [
   "control_exec",
   "needs_attention",
   "try_again",
+  "instance_flags",
 ];
 
 const now = "2026-11-10T00:00:00.000Z";
@@ -677,5 +679,31 @@ describe("migration 11: needs_attention and the Try again counter (A§7.2–7.3;
     migrateTo(d, 11);
     expect(d.prepare("SELECT count(*) AS n FROM needs_attention").get()).toEqual({ n: 0 });
     expect(d.prepare("SELECT count(*) AS n FROM try_again").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 12: certification_test (A§9.4; E-050)", () => {
+  it("forward creates the flags table with its checks; back drops it, the rest as it was", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 11);
+    seedV1(d);
+    migrateTo(d, 12);
+    expect(certificationTest(d)).toBe(false);
+    setCertificationTest(d, true);
+    expect(certificationTest(d)).toBe(true);
+    setCertificationTest(d, false);
+    expect(certificationTest(d)).toBe(false);
+    expect(() =>
+      d.prepare("INSERT INTO instance_flags (name, value) VALUES ('other', 1)").run(),
+    ).toThrow(/CHECK/);
+    expect(() =>
+      d.prepare("INSERT INTO instance_flags (name, value) VALUES ('certification_test', 2)").run(),
+    ).toThrow(/CHECK|constraint/);
+    setCertificationTest(d, true);
+    migrateTo(d, 11);
+    expect(tables(d)).not.toContain("instance_flags");
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost"]);
+    migrateTo(d, 12);
+    expect(certificationTest(d)).toBe(false);
   });
 });

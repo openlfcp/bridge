@@ -16,6 +16,8 @@
 // Version 9: the cache of the artifact and certification manifests (A§9.1–9.2, E-051).
 // Version 10: the durable execution of requests and answers of `C`, and a binding's generation and
 // last complete check (A§3.4–3.5).
+// Version 11: needs_attention and try_again (A§7.2–7.3, E-043).
+// Version 12: the instance flags, `certification_test` (A§9.4, E-050).
 //
 // Beyond §3: STRICT tables, NOT NULL where a row has no meaning without the
 // value, and foreign keys to installations and bindings (PRAGMA
@@ -547,6 +549,21 @@ const V11: Migration = {
   down: ["DROP TABLE try_again", "DROP TABLE needs_attention"],
 };
 
+// Version 12 (A§9.4, E-050): the instance's flags, one row per flag. `certification_test` is the
+// certification test mode: new bindings are verification bindings. Down drops the table: an older
+// bridge is out of the mode (bindings made in it stay verification bindings).
+const V12: Migration = {
+  version: 12,
+  name: "certification_test",
+  up: [
+    `CREATE TABLE instance_flags (
+      name TEXT PRIMARY KEY CHECK (name IN ('certification_test')),
+      value INTEGER NOT NULL CHECK (value IN (0,1))
+    ) STRICT, WITHOUT ROWID`,
+  ],
+  down: ["DROP TABLE instance_flags"],
+};
+
 /** Every migration, in order. */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V1,
@@ -560,6 +577,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V9,
   V10,
   V11,
+  V12,
 ]);
 
 /** The schema version this build writes. */
