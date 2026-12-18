@@ -2,19 +2,23 @@
 // complete, reopen or delete a reminder — on the real EventKit store, as its own app with its own
 // Reminders access (a TCC row for its bundle, launched through `open`: it is its own responsible
 // process, as in spike S-3). One command per launch, one JSON line on stdout, exit 0 when ok.
-// It never asks for access (no dialog on a runner) and touches only "LFCP Verify · " lists.
+// It never asks for access (no dialog on a runner) and touches only "LFCP Verify · " lists, and
+// the "LFCP · L3 " lists a turn-on test makes (deletes them, never their reminders).
 //
 //   status                     {"authorization": "fullAccess" | …}
 //   complete <id>              completes the reminder (completion date: now)
 //   reopen <id>                reopens it
 //   delete <id>                deletes it
-//   delete-list <calendar id>  deletes the list
-//   cleanup                    deletes every list titled "LFCP Verify · …"
+//   delete-list <calendar id>  deletes the list ("LFCP Verify · …" or "LFCP · L3 …")
+//   cleanup                    deletes every list titled "LFCP Verify · …" or "LFCP · L3 …"
 
 import EventKit
 import Foundation
 
 let prefix = "LFCP Verify · "
+/// The lists of the L3 turn-on test: its section's "LFCP · <section>" lists (A§6.1).
+let turnOnPrefix = "LFCP · L3 "
+func ours(_ c: EKCalendar) -> Bool { c.title.hasPrefix(prefix) || c.title.hasPrefix(turnOnPrefix) }
 let store = EKEventStore()
 
 func emit(_ o: [String: Any], _ code: Int32 = 0) -> Never {
@@ -62,14 +66,14 @@ do {
     try store.remove(reminder(arg), commit: true)
     emit(["ok": true])
   case "delete-list":
-    guard let c = store.calendar(withIdentifier: arg), c.title.hasPrefix(prefix) else {
-      fail("no \(prefix)list \(arg)")
+    guard let c = store.calendar(withIdentifier: arg), ours(c) else {
+      fail("no \(prefix)or \(turnOnPrefix)list \(arg)")
     }
     try store.removeCalendar(c, commit: true)
     emit(["ok": true])
   case "cleanup":
     var removed: [String] = []
-    for c in store.calendars(for: .reminder) where c.title.hasPrefix(prefix) {
+    for c in store.calendars(for: .reminder) where ours(c) {
       try store.removeCalendar(c, commit: true)
       removed.append(c.title)
     }
