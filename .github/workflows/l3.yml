@@ -9,7 +9,7 @@ name: L3
 # E-041c: macos-15 and the R3-1b scenarios (packages/host/test/restore.l3.test.ts). E-053 adds
 # the runners to the matrix (macos-15-intel, macos-26), the scenario list and its report.
 # E-033.3: preview → Turn on (packages/host/test/turn-on.l3.test.ts); its "LFCP · L3 …" lists are
-# removed with the verification lists.
+# removed with the verification lists. It runs on macos-15-intel and macos-26 too.
 on:
   workflow_dispatch:
   # Its own files changed: the L3 setup is checked where it changes (workflow_dispatch reaches only
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15]
+        runner: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
