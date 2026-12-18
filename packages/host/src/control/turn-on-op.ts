@@ -87,6 +87,8 @@ const approved = (args: unknown): { previewId: string; planHash: string } | unde
 
 const argsOf = (entry: unknown): unknown => (entry as { args?: unknown }).args;
 
+type RunArgs = Parameters<OpHandler["run"]>[0];
+
 export function turnOnOp(o: TurnOnOptions): OpHandler {
   const now = o.now ?? Date.now;
   const newId = o.newId ?? randomUUID;
@@ -105,8 +107,70 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       )
       .run(`preview.${x}`, JSON.stringify(p));
 
+  /** The kept preview is the one the request approved (its id and planHash). */
+  const isApproved = (kept: StoredPreview, entry: unknown): boolean => {
+    const want = approved(argsOf(entry));
+    return kept.preview.id === want?.previewId && kept.preview.planHash === want.planHash;
+  };
+
+  /**
+   * X read again and its plan recomputed: drift keeps a new preview for `C`; otherwise the
+   * binding row is made and `C` shows it turning-on.
+   */
+  const recompute = async (
+    { row, entry, effect }: RunArgs,
+    ref: string,
+    x: string,
+    kept: StoredPreview,
+  ): Promise<OpOutcome> => {
+    const section = sectionInstallation(o.db, x) as string;
+    const read = await o.source.section(section, x);
+    if (read === undefined || !read.view.live) return { repeat: "network" };
+    const lists = await o.source.lists();
+    const p = o.process();
+    if (lists === undefined || p === undefined) return { repeat: "helper_unavailable" };
+    const at = now();
+    const current = preview({
+      id: newId(),
+      now: at,
+      filter: kept.preview.filter,
+      ...(read.me === undefined ? {} : { me: read.me }),
+      tasks: read.view.tasks,
+      unreadable: read.view.unreadable,
+      section: sectionTitle(read.title),
+      existingLists: lists,
+    });
+    if (refusal(ref, argsOf(entry)) !== undefined)
+      return { state: "stale", code: "stale_generation" };
+    if (!effect()) return { state: "stale", code: "stale_generation" };
+    // A later preview replaced the approved one while X was read.
+    const again = storedPreview(o.db, x);
+    if (again === undefined || !isApproved(again, entry))
+      return { state: "rejected", code: "snapshot_changed" };
+    if (!checkDrift(kept.preview, current, at).ok) {
+      keep(x, { installation: o.installation, section, rid: row.id, preview: current });
+      return { wait: true };
+    }
+    const made = new Bootstrap({
+      db: o.db,
+      journal: o.journal,
+      transport: p.transport,
+      instanceId: o.instanceId,
+      stopped: o.stopped ?? (() => false),
+      now,
+    }).prepare({
+      installationId: section,
+      resourceId: x,
+      section: sectionTitle(read.title),
+      listName: kept.preview.list,
+      filter: kept.preview.filter,
+    });
+    if (made.state === "refused") return { state: "failed", code: "not_permitted" };
+    return { wait: true };
+  };
+
   /** The binding's bootstrap, after `C` showed it turning-on; applied once `C` shows it on. */
-  const bootstrap = async (ref: string, x: string, b: Bound): Promise<OpOutcome> => {
+  const bootstrap = async (run: RunArgs, ref: string, x: string, b: Bound): Promise<OpOutcome> => {
     const shown = o.shown(ref).state;
     if (b.state === "active")
       return shown === undefined || shown === "preview" || shown === "turning-on"
@@ -179,7 +243,8 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       const code = refusal(binding, argsOf(entry));
       return code === undefined ? undefined : { state: "rejected", code };
     },
-    run: async ({ row, entry, effect }) => {
+    run: async (run) => {
+      const { row, entry } = run;
       const ref = row.binding;
       const x = refHex(ref);
       if (ref === null || x === undefined) return { state: "rejected", code: "not_permitted" };
@@ -191,52 +256,12 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
           : { wait: true };
       const b = bindingOf(o.db, x);
       // This request's binding: X had none when its first effect began.
-      if (b !== undefined && row.effectStartedAt !== null) return bootstrap(ref, x, b);
+      if (b !== undefined && row.effectStartedAt !== null) return bootstrap(run, ref, x, b);
       const code = refusal(ref, argsOf(entry));
       if (code !== undefined) return { state: "rejected", code };
-      const want = approved(argsOf(entry)) as { previewId: string; planHash: string };
-      if (kept?.preview.id !== want.previewId || kept.preview.planHash !== want.planHash)
+      if (kept === undefined || !isApproved(kept, entry))
         return { state: "rejected", code: "snapshot_changed" };
-      const section = sectionInstallation(o.db, x) as string;
-      const read = await o.source.section(section, x);
-      if (read === undefined || !read.view.live) return { repeat: "network" };
-      const lists = await o.source.lists();
-      const p = o.process();
-      if (lists === undefined || p === undefined) return { repeat: "helper_unavailable" };
-      const at = now();
-      const current = preview({
-        id: newId(),
-        now: at,
-        filter: kept.preview.filter,
-        ...(read.me === undefined ? {} : { me: read.me }),
-        tasks: read.view.tasks,
-        unreadable: read.view.unreadable,
-        section: sectionTitle(read.title),
-        existingLists: lists,
-      });
-      if (refusal(ref, argsOf(entry)) !== undefined)
-        return { state: "stale", code: "stale_generation" };
-      if (!effect()) return { state: "stale", code: "stale_generation" };
-      if (!checkDrift(kept.preview, current, at).ok) {
-        keep(x, { installation: o.installation, section, rid: row.id, preview: current });
-        return { wait: true };
-      }
-      const made = new Bootstrap({
-        db: o.db,
-        journal: o.journal,
-        transport: p.transport,
-        instanceId: o.instanceId,
-        stopped: o.stopped ?? (() => false),
-        now,
-      }).prepare({
-        installationId: section,
-        resourceId: x,
-        section: sectionTitle(read.title),
-        listName: kept.preview.list,
-        filter: kept.preview.filter,
-      });
-      if (made.state === "refused") return { state: "failed", code: "not_permitted" };
-      return { wait: true };
+      return recompute(run, ref, x, kept);
     },
   };
 }

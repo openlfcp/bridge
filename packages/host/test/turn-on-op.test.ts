@@ -60,6 +60,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-to-"));
   db = openBridgeDatabase(join(dir, "bridge.sqlite"));
   now = T0;
+  duringRead = undefined;
   db.prepare(
     "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('base', 'b', 'p', 'r', 'l', 'x')",
   ).run();
@@ -91,8 +92,15 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** Runs once while the next read of the section is under way. */
+let duringRead: (() => void) | undefined;
 const source: PreviewSource = {
-  section: async () => ({ view: { tasks, unreadable: [], live: true }, title: "Work", me: ME }),
+  section: async () => {
+    const f = duringRead;
+    duringRead = undefined;
+    f?.();
+    return { view: { tasks, unreadable: [], live: true }, title: "Work", me: ME };
+  },
   lists: async () => (await transport.lists()).lists.map((l) => l.title),
 };
 
@@ -328,6 +336,26 @@ describe("E-033.3: turn-on (A§6.1)", () => {
     expect(c.event(rid)).toMatchObject({ state: "rejected", code: "uncertified" });
     expect(bindingRow()?.state).toBe("removed");
     expect(listsTitled("LFCP · Work 2")).toHaveLength(0);
+    await cc.stop();
+  });
+
+  it("a preview replacing the approved one while X is read: snapshot_changed, nothing bound", async () => {
+    const c = replica();
+    const cc = client(c.port, { current: CERTIFIED });
+    const args = await previewed(c, cc);
+    const kept = storedPreview(db, XHEX);
+    duringRead = () =>
+      db
+        .prepare("UPDATE meta SET value = ? WHERE key = ?")
+        .run(
+          JSON.stringify({ ...kept, rid: "later", preview: { ...kept?.preview, id: "pv-later" } }),
+          `preview.${XHEX}`,
+        );
+    const rid = c.ask("turn-on", args);
+    await settle(cc);
+    expect(c.event(rid)).toMatchObject({ state: "rejected", code: "snapshot_changed" });
+    expect(bindingRow()).toBeUndefined();
+    expect(storedPreview(db, XHEX)?.preview.id).toBe("pv-later");
     await cc.stop();
   });
 
