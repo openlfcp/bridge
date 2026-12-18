@@ -103,7 +103,7 @@ export function eventOf(row: ExecRow): { state: EventState; code?: string; detai
 
 const OPS: ReadonlySet<string> = new Set(SERVICE_CONTROL_V1_OPS);
 /** The ops that name a section with no binding row yet. */
-const ROWLESS_OPS: ReadonlySet<string> = new Set(["pair-section", "preview"]);
+const ROWLESS_OPS: ReadonlySet<string> = new Set(["pair-section", "preview", "turn-on"]);
 const iso = () => new Date().toISOString();
 
 interface Raw {
