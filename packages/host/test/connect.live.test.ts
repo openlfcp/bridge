@@ -458,7 +458,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     db.close();
   });
   /** Two links of the same root: the older J waits when the newer link arrives (A§4.4). */
-  async function superseded(tag: string) {
+  async function superseded(tag: string, open?: (path: string) => Promise<NodeInstallation>) {
     const url = (server as LiveServer).url;
     const db = openBridgeDatabase(join(dir, `bridge-${tag}.sqlite`));
     const installations = join(dir, `installations-${tag}`);
@@ -473,6 +473,7 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
       emit: (e: Event) => events.push(e),
       log: () => {},
       connected: (id: string) => void connected.push(id),
+      ...(open === undefined ? {} : { open }),
       newId: () => ids.shift() as string,
       now: () => Date.now() + clock.skew,
       service: () => ({
@@ -913,6 +914,61 @@ describe.skipIf(skip !== undefined)("BaseConnect, live", { timeout: 240_000 }, (
     await newer.close();
     older.root.close();
     t.db.close();
+  });
+
+  it("reopening a consumed rival with an unreadable journal defers the callback", async () => {
+    let inaccessible = false;
+    const t = await superseded("unread-reopen", async (path) => {
+      if (inaccessible && path.endsWith("-new")) throw new Error("new journal inaccessible");
+      return openNodeInstallation(path);
+    });
+    try {
+      const current = JSON.parse(t.meta("connect.handshake") ?? "{}");
+      delete current.operation;
+      delete current.code;
+      t.db
+        .prepare("UPDATE meta SET value = ? WHERE key = 'connect.handshake'")
+        .run(JSON.stringify(current));
+      const approve = async (p: typeof t.older, code: string | undefined, attempt: string) => {
+        const approval = await approvePairing({
+          ...p.root.flow,
+          review: await p.review(code),
+          preset: "service",
+          scope: [p.C],
+          control: p.rootC.serviceControl,
+          approvalRecord: { role: "base", origin: attempt },
+        });
+        if (approval.kind === "approval-record-pending") await p.finish(approval.operation);
+        else expect(approval.kind).toBe("approved");
+      };
+      await approve(t.older, codeOf(t.events.slice(0, 2)), "att-old");
+      await approve(t.newer, codeOf(t.events), "att-new");
+      t.restart();
+      inaccessible = true;
+      await t.tick(() => t.connected.length > 0);
+      expect(t.connected).toEqual(["base-unread-reopen-old"]);
+      const [rival] = JSON.parse(t.meta("connect.superseded") ?? "[]");
+      expect(rival).toMatchObject({ attempt: "att-new", answer: "current", lost: true });
+      expect(rival.operation).toBeUndefined();
+      const callbacks = () =>
+        t.events.filter(
+          (e) =>
+            e.type === "callback" &&
+            e.url.includes("event=already-connected") &&
+            e.url.includes("attempt=att-new"),
+        );
+      expect(callbacks()).toHaveLength(0);
+      const reopened = await t.bridge.open(t.newer.connect("att-new"));
+      expect({ result: reopened, callbacks: callbacks().length }).toEqual({
+        result: "waiting",
+        callbacks: 0,
+      });
+    } finally {
+      await t.older.close();
+      await t.newer.close();
+      t.older.root.close();
+      t.db.close();
+    }
   });
 
   it("the link of a kept attempt again takes that attempt up: no new installation, the other is kept", async () => {

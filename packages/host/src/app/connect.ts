@@ -658,6 +658,16 @@ export class BaseConnect {
 
   /** The current outcome of `x`'s J: approved, still open (waiting or rejected), or not known. */
   async #jOutcome(x: Handshake): Promise<"approved" | "open" | "unknown"> {
+    // No operation known: its request may be in the SDK journal. Unreadable now: not known.
+    if (x.operation === undefined) {
+      try {
+        const found = await this.#recover(x);
+        if (found === undefined) return "open";
+        x = found;
+      } catch {
+        return "unknown";
+      }
+    }
     if (x.operation === undefined) return "open";
     let node: NodeInstallation;
     try {
@@ -685,7 +695,9 @@ export class BaseConnect {
     if (x.consumed === true || x.retiring !== undefined) return "consumed";
     const j = await this.#jOutcome(x);
     if (j !== "approved") return j;
-    this.#saveSuperseded({ ...x, consumed: true });
+    // A request taken up from the journal was saved by #recover: keep its operation.
+    const cur = this.#superseded().find((y) => y.installation === x.installation) ?? x;
+    this.#saveSuperseded({ ...cur, consumed: true });
     return "consumed";
   }
 
