@@ -568,18 +568,22 @@ export class BaseConnect {
   async #pollSuperseded(): Promise<void> {
     for (const h of this.#superseded()) {
       // A base recorded in this very loop (by an earlier entry) turns the rest into rivals.
-      let now = this.#superseded().find((x) => x.installation === h.installation);
-      if (now?.answer !== undefined) {
-        const base = this.#base();
-        if (base?.c !== undefined) {
-          const { answer: kind, ...cleared } = now;
-          this.#saveSuperseded(cleared);
-          await this.#answerRival(cleared, { root: base.root, c: base.c }, kind);
-          now = this.#superseded().find((x) => x.installation === h.installation);
+      try {
+        let now = this.#superseded().find((x) => x.installation === h.installation);
+        if (now?.answer !== undefined) {
+          const base = this.#base();
+          if (base?.c !== undefined) {
+            // The answer stays recorded until the callback is sent or its J is known consumed.
+            await this.#answerRival(now, { root: base.root, c: base.c }, now.answer);
+            now = this.#superseded().find((x) => x.installation === h.installation);
+          }
         }
+        if (now?.settled === true) this.#settle(now);
+        else if (now !== undefined) await this.#poll(now, true);
+      } catch (e) {
+        // One inaccessible attempt is kept and tried again on the next tick; the others go on.
+        this.#o.log(`connect: a kept attempt is not reachable now: ${String(e)}`);
       }
-      if (now?.settled === true) this.#settle(now);
-      else if (now !== undefined) await this.#poll(now, true);
     }
   }
 
@@ -602,13 +606,16 @@ export class BaseConnect {
     base: { readonly root: string; readonly c: string },
     kind: "current" | "other",
   ): Promise<void> {
-    const state = await this.#jState(x);
+    const { answer: _recorded, ...bare } =
+      this.#superseded().find((y) => y.installation === x.installation) ?? x;
+    const state = await this.#jState(bare);
     if (state === "unknown") {
-      this.#saveSuperseded({ ...x, answer: kind });
+      this.#saveSuperseded({ ...bare, answer: kind });
       return;
     }
     if (state === "consumed") return;
-    this.#answerBase(x, base);
+    this.#answerBase(bare, base);
+    this.#saveSuperseded(bare);
     if (kind === "current")
       this.#failed(x.root === base.root ? "already_connected" : "other_account");
   }
@@ -616,7 +623,12 @@ export class BaseConnect {
   /** The current outcome of `x`'s J: approved, still open (waiting or rejected), or not known. */
   async #jOutcome(x: Handshake): Promise<"approved" | "open" | "unknown"> {
     if (x.operation === undefined) return "open";
-    const node = await this.#node(x);
+    let node: NodeInstallation;
+    try {
+      node = await this.#node(x);
+    } catch {
+      return "unknown";
+    }
     try {
       const r = await completePairing({
         ...node.flow,
