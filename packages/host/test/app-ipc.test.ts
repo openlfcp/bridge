@@ -18,7 +18,7 @@ import { openBridgeDatabase } from "../src/db/database.js";
 import { STOP_FILE, stopState } from "../src/db/stop.js";
 import { EXIT, main } from "../src/index.js";
 import { takeRunLock } from "../src/run/cli.js";
-import type { Runtime } from "../src/runtime.js";
+import type { RunningProcess, Runtime } from "../src/runtime.js";
 
 const SECRET_URL = "lfcp-bridge://connect?c=abc#k=very-secret-link-key";
 
@@ -59,6 +59,14 @@ describe("parseCommand", () => {
       [
         { cmd: "remove", bindingId: "b1", ack: true },
         { cmd: "remove", bindingId: "b1", ack: true },
+      ],
+      [
+        { cmd: "depart", op: "uninstall" },
+        { cmd: "depart", op: "uninstall", ack: false, anyway: false },
+      ],
+      [
+        { cmd: "depart", op: "disconnect", ack: true, anyway: true },
+        { cmd: "depart", op: "disconnect", ack: true, anyway: true },
       ],
       [
         { cmd: "shutdown", reason: "update" },
@@ -116,6 +124,8 @@ describe("parseCommand", () => {
       { cmd: "check", autostart: 1 },
       { cmd: "remove", bindingId: "" },
       { cmd: "remove", bindingId: "b", ack: "yes" },
+      { cmd: "depart", op: "reset" },
+      { cmd: "depart", op: "uninstall", anyway: 1 },
       { cmd: "shutdown" },
       { cmd: "shutdown", reason: "pause" },
       { cmd: "openURL", url: "https://example.org/#k=very-secret-link-key" },
@@ -293,6 +303,9 @@ function harness(
     connectTickMs?: number;
     /** The run process's menu remove (A§6.3). */
     remove?: (bindingId: string, ack: boolean) => Promise<{ state: string; code?: string }>;
+    /** The run process's departure (A§6.3): the replies, and the listener it is given. */
+    depart?: NonNullable<RunningProcess["depart"]>;
+    onDeparture?: RunningProcess["onDeparture"];
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -312,6 +325,8 @@ function harness(
       if (starts <= (o.failStart ?? 0)) throw new Error("helper did not start");
       return {
         ...(o.remove === undefined ? {} : { remove: o.remove }),
+        ...(o.depart === undefined ? {} : { depart: o.depart }),
+        ...(o.onDeparture === undefined ? {} : { onDeparture: o.onDeparture }),
         stop: async (reason) => {
           stops.push(reason ?? "");
           if (o.stopMs) await new Promise((r) => setTimeout(r, o.stopMs));
@@ -665,6 +680,45 @@ describe("AppHost", () => {
       },
       { v: 1, type: "reply", id: "r2", ok: true, result: { state: "executing" } },
     ]);
+  });
+
+  it("depart replies at its admission, tells the phases as departure events, restarts after a disconnect", async () => {
+    let tell: ((e: { op: "disconnect"; state: "removing" | "done" }) => void) | undefined;
+    const h = harness({
+      depart: (op, a) =>
+        a.ack === true
+          ? { state: "removing", op }
+          : { state: "rejected", code: "unresolved_work", detail: '{"effecting":2}' },
+      onDeparture: (l) => {
+        tell = l;
+        return () => {};
+      },
+    });
+    await h.host.begin();
+    await h.send({ id: "d1", cmd: "depart", op: "disconnect" });
+    await h.send({ id: "d2", cmd: "depart", op: "disconnect", ack: true });
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "d1",
+        ok: false,
+        error: { code: "failed", detail: "unresolved_work", data: { effecting: 2 } },
+      },
+      { v: 1, type: "reply", id: "d2", ok: true, result: { op: "disconnect", state: "removing" } },
+    ]);
+    tell?.({ op: "disconnect", state: "removing" });
+    expect(h.starts()).toBe(1);
+    tell?.({ op: "disconnect", state: "done" });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(h.events.filter((e) => e.type === "departure")).toEqual([
+      { v: 1, type: "departure", op: "disconnect", state: "removing" },
+      { v: 1, type: "departure", op: "disconnect", state: "done" },
+    ]);
+    // The base installation is retired: the process starts again; the host runs on, no STOP.
+    expect(h.starts()).toBe(2);
+    expect(h.exits).toEqual([]);
+    expect(existsSync(join(home, STOP_FILE))).toBe(false);
   });
 
   it("check replies with every row; injected failures show as each row's error", async () => {

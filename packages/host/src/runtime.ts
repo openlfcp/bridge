@@ -14,6 +14,7 @@ import type { ShellCode } from "./app/serve.js";
 import { type BootstrapTransport, LIST_PREFIX, VERIFY_PREFIX } from "./bootstrap.js";
 import { type BridgeConfig, type BridgePaths, bridgePaths, loadConfig } from "./config.js";
 import type { QuestionEvent } from "./control/client.js";
+import type { DepartOp, DepartReply, DepartureEvent } from "./control/depart-op.js";
 import { type BridgeDatabase, openBridgeDatabase } from "./db/database.js";
 import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
@@ -60,6 +61,13 @@ export interface RunningProcess {
     bindingId: string,
     ack: boolean,
   ): Promise<{ state: string; code?: string; detail?: string }>;
+  /**
+   * Uninstall / Disconnect from Obsidian (IPC `depart`, A§6.3): Remove on every section, then the
+   * lifecycle record in every `C`. Replies at the admission; the phases come as `onDeparture`.
+   */
+  depart?(op: DepartOp, a: { ack?: boolean; anyway?: boolean }): DepartReply;
+  /** The departure's phases for the shell's `departure` events; an open one is told again. */
+  onDeparture?(listener: (e: DepartureEvent) => void): () => void;
   /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
   controlWrites?():
     | { readonly at?: number; readonly error?: string; readonly pending?: boolean }

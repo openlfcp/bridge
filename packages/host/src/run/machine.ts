@@ -50,6 +50,7 @@ import {
   type ControlPort,
   type QuestionEvent,
 } from "../control/client.js";
+import { Departure } from "../control/depart-op.js";
 import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
@@ -63,7 +64,7 @@ import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
 import { certificationTest } from "../db/instance-flags.js";
 import { Journal } from "../db/journal.js";
-import { stopState } from "../db/stop.js";
+import { stop, stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
 import { Runs } from "../executor/safe-mode.js";
 import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } from "../fault.js";
@@ -898,6 +899,20 @@ export async function machineProcess(o: {
     throw e;
   }
   const running = process;
+  // Uninstall / Disconnect (A§6.3): an open departure goes on from its row.
+  const routing = menuRouting(controls);
+  const departure = new Departure({
+    db,
+    journal,
+    remove: routing.remove,
+    published: (at) =>
+      controls.every((c) => {
+        const l = c.lifecycleShown();
+        return l?.op === "uninstall" && l.at === at;
+      }),
+    stop: () => stop(paths.home, "Uninstall"),
+  });
+  departure.resume();
   return {
     process: running,
     gate,
@@ -905,7 +920,9 @@ export async function machineProcess(o: {
     exclusive: (fn) => running.exclusive(fn),
     connected: () => running.connected(),
     refused429: () => running.refused429(),
-    ...menuRouting(controls),
+    ...routing,
+    depart: (op, a) => departure.depart(op, a),
+    onDeparture: (l) => departure.onDeparture(l),
     onQuestion: (l) => {
       questionListeners.add(l);
       // The questions already open (asked before, or readable once `C` loaded) go first.
@@ -915,7 +932,9 @@ export async function machineProcess(o: {
     // The helper and the storage are released whatever stop() says (review PR 9b #26).
     async stop(reason = "exit") {
       try {
+        const departing = departure.stop();
         await Promise.allSettled(controls.map((c) => c.stop()));
+        await departing;
         await running.stop(reason);
       } finally {
         await release();

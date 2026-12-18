@@ -11,6 +11,13 @@ export {
   type QuestionEvent,
 } from "./client.js";
 export {
+  DEPART_OPS,
+  type DepartOp,
+  type DepartReply,
+  Departure,
+  type DepartureEvent,
+} from "./depart-op.js";
+export {
   canAdvance,
   checkCode,
   EVENT_STATES,

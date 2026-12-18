@@ -601,6 +601,11 @@ export class ControlClient {
     return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
   }
 
+  /** `lifecycle` of `C` as last read: a departure waits until it shows its record (A§6.3). */
+  lifecycleShown(): Readonly<Record<string, unknown>> | undefined {
+    return this.#o.port.state()?.lifecycle as Readonly<Record<string, unknown>> | undefined;
+  }
+
   /** Whether `binding` (a local id) is one of this `C`'s. */
   owns(binding: string): boolean {
     return (this.#bindings() as BindingRow[]).some((b) => b.id === binding);

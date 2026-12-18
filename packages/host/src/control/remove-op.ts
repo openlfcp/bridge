@@ -281,6 +281,9 @@ export function removeOp(o: RemoveOptions): OpHandler {
   };
 }
 
+/** `at` of the record a departure publishes: the same write after a restart. */
+export const departureAt = (started: string) => `${started.slice(0, 19)}Z`;
+
 /**
  * `C.lifecycle` of an installation's `C` (A§6.3 step 5): the bindings under its root whose Remove
  * reached the lifecycle phase, for 7 days after it ended; undefined when there was none.
@@ -290,17 +293,30 @@ export function removedLifecycle(
   installation: string,
   now: number,
 ): Readonly<Record<string, unknown>> | undefined {
+  // A departure (depart-op.ts) names every removed binding in every `C`, also with none. A
+  // finished Disconnect stops there: a new connection's `C` must not tell the plugin to revoke it.
+  const dep = db
+    .prepare(
+      `SELECT op, started_at AS at, ended_at AS ended FROM lifecycle_ops
+        WHERE binding_id IS NULL AND op IN ('uninstall','disconnect') AND phase IN ('lifecycle','done')
+        ORDER BY started_at DESC, id DESC LIMIT 1`,
+    )
+    .get() as { op: string; at: string; ended: string | null } | undefined;
+  const departing =
+    dep !== undefined &&
+    (dep.ended === null ||
+      (dep.op === "uninstall" && now - Date.parse(dep.ended) < LIFECYCLE_KEEP_MS));
   const rows = db
     .prepare(
       `SELECT b.resource_id AS resource, o.generation, o.started_at AS at, o.ended_at AS ended
          FROM lifecycle_ops o JOIN bindings b ON b.id = o.binding_id
          JOIN installations i ON i.id = b.installation_id
         WHERE o.op = 'remove' AND o.phase IN ('lifecycle','done')
-          AND (b.installation_id = ?
+          AND (? OR b.installation_id = ?
             OR (i.root <> '' AND i.root = (SELECT root FROM installations WHERE id = ?)))
         ORDER BY o.started_at, o.id`,
     )
-    .all(installation, installation) as {
+    .all(departing ? 1 : 0, installation, installation) as {
     resource: string;
     generation: number;
     at: string;
@@ -309,12 +325,13 @@ export function removedLifecycle(
   const kept = rows.filter(
     (r) => r.ended === null || now - Date.parse(r.ended) < LIFECYCLE_KEEP_MS,
   );
-  if (rows.length === 0) return undefined;
+  if (rows.length === 0 && !departing) return undefined;
   const bindings = kept.flatMap((r) => {
     const binding = resourceRef(r.resource);
     return binding === undefined ? [] : [{ binding, generation: r.generation }];
   });
   // The time of the latest Remove that reached `C`: the same write after a restart.
+  if (departing) return { op: "uninstall", bindings, at: departureAt(dep.at) };
   const at = rows.map((r) => r.at).reduce((a, x) => (x > a ? x : a), "");
   return { op: "remove", bindings, at: `${at.slice(0, 19)}Z` };
 }
