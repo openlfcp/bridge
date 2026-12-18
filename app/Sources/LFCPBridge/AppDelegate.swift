@@ -143,14 +143,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   /// Back from System Settings: the first run looks at the access again.
   func applicationDidBecomeActive(_ notification: Notification) { recheckFirstRun() }
 
-  /// Opened again (Finder, Launchpad) while running: the same re-check.
+  /// Opened again (Finder, Launchpad) while running: the same re-check, and a first run that
+  /// was closed before access comes back.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    recheckFirstRun()
+    recheckFirstRun(reopen: true)
     return true
   }
 
-  private func recheckFirstRun() {
-    guard let run = firstRun, firstRunPanel.isOpen else { return }
+  private func recheckFirstRun(reopen: Bool = false) {
+    guard let run = firstRun else { return }
+    let pending = run.state != .granted && run.state != .done
+    guard firstRunPanel.isOpen || (reopen && pending) else { return }
     run.recheck()
     showFirstRun()
   }
