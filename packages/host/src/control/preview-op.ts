@@ -23,6 +23,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { FilterMode } from "@openlfcp/bridge-reminders/adapter";
+import { nextGeneration } from "../bootstrap.js";
 import type { BridgeDatabase } from "../db/database.js";
 import type { LfcpSectionView } from "../reconcile/section-view.js";
 import type { OpHandler } from "./client.js";
@@ -205,9 +206,14 @@ export interface TurnOnGate {
  * on, and `preview` — its id, planHash, filter and list; `items`, the included examples; `counts`,
  * included, excluded and each exclusion reason; and, for the UI, the filter's label, the labels of
  * the reasons, the excluded examples (`items` and these at most five titles together), and whether
- * Turn on is offered.
+ * Turn on is offered. `generation` is the one Turn on will give the binding (nextGeneration): one
+ * past a removed binding of X, so the plugin does not take the preview for the binding it revoked.
  */
-export function previewFields(p: Preview, gate: TurnOnGate): Record<string, unknown> {
+export function previewFields(
+  p: Preview,
+  gate: TurnOnGate,
+  generation = 0,
+): Record<string, unknown> {
   const included = p.examples.included.slice(0, PREVIEW_TITLES).map(title);
   const excluded = p.examples.excluded
     .slice(0, Math.max(0, PREVIEW_TITLES - included.length))
@@ -217,7 +223,7 @@ export function previewFields(p: Preview, gate: TurnOnGate): Record<string, unkn
   const reasons = (Object.keys(EXCLUSION_LABELS) as ExclusionReason[]).sort();
   return {
     state: "preview",
-    generation: 0,
+    generation,
     list: p.list,
     filter: p.filter,
     pending: { toApple: 0, toLfcp: 0 },
@@ -253,5 +259,8 @@ export function previewBindings(
 ): { readonly resource: string; readonly fields: Record<string, unknown> }[] {
   return [...storedPreviews(db, installation)]
     .filter(([x]) => !bound(db, x))
-    .map(([x, s]) => ({ resource: x, fields: previewFields(s.preview, gate) }));
+    .map(([x, s]) => ({
+      resource: x,
+      fields: previewFields(s.preview, gate, nextGeneration(db, x)),
+    }));
 }
