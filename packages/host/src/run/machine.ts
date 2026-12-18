@@ -61,6 +61,7 @@ import { turnOnOp } from "../control/turn-on-op.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
+import { certificationTest } from "../db/instance-flags.js";
 import { Journal } from "../db/journal.js";
 import { stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
@@ -566,7 +567,11 @@ export function hostControl(o: {
       app: o.service.app,
       artifactSliceId: o.decision().artifactSliceId ?? "",
       macos: o.service.macos,
-      cert: { state: o.decision().state, manifestSeq: 0, certTestMode: false },
+      cert: {
+        state: o.decision().state,
+        manifestSeq: 0,
+        certTestMode: certificationTest(db),
+      },
       capacity: {
         sections: sections(),
         max: MAX_SECTIONS,
@@ -576,13 +581,17 @@ export function hostControl(o: {
     status: o.status,
     // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
     previews: () =>
-      previewBindings(db, o.ports.id, { writes: o.decision().writes, state: o.decision().state }),
+      previewBindings(db, o.ports.id, {
+        writes: o.decision().writes || certificationTest(db),
+        state: o.decision().state,
+      }),
     // The removed bindings whose Principal the plugin revokes (A§6.3 step 5).
     lifecycle: () => removedLifecycle(db, o.ports.id, (o.now ?? Date.now)()),
     ops: {
       "pair-section": pair,
       preview: previewOp({
         db,
+        certTest: () => certificationTest(db),
         installation: o.ports.id,
         source: o.source,
         shown: (ref) =>
@@ -595,6 +604,7 @@ export function hostControl(o: {
         installation: o.ports.id,
         source: o.source,
         gate: () => ({ writes: o.decision().writes, state: o.decision().state }),
+        certTest: () => certificationTest(db),
         shown: (ref) => {
           const b = control.state()?.bindings[ref] as
             | { state?: unknown; preview?: { id?: unknown } }

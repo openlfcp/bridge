@@ -120,6 +120,8 @@ export function previewOp(o: {
   readonly source: PreviewSource;
   /** The preview id `C` shows in `bindings/<ref>` (its `preview.id`), if any. */
   readonly shown: (ref: string) => string | undefined;
+  /** The certification test mode: the list is a verification binding's (A§9.4). */
+  readonly certTest?: () => boolean;
   readonly now?: () => number;
   readonly newId?: () => string;
 }): OpHandler {
@@ -165,6 +167,7 @@ export function previewOp(o: {
         unreadable: read.view.unreadable,
         section: sectionTitle(read.title),
         existingLists: lists,
+        verification: o.certTest?.() === true,
       });
       // Bound or revoked while it was read: nothing is kept.
       if (refusal(row.binding, args) !== undefined)

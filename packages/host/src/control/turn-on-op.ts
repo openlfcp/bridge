@@ -58,6 +58,8 @@ export interface TurnOnOptions {
   readonly source: PreviewSource;
   /** The write gate's decision now (A§9.1). */
   readonly gate: () => TurnOnGate;
+  /** The certification test mode: the write gate lets the verification binding through (A§9.4). */
+  readonly certTest?: () => boolean;
   /** `bindings/<ref>` as `C` shows it: its state and its preview's id. */
   readonly shown: (ref: string) => { readonly state?: string; readonly preview?: string };
   readonly process: () => TurnOnProcess | undefined;
@@ -99,7 +101,7 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
     if (x === undefined || approved(args) === undefined) return "not_permitted";
     if (sectionInstallation(o.db, x) === undefined) return "not_permitted";
     if (bindingOf(o.db, x) !== undefined) return "not_permitted";
-    if (!o.gate().writes) return "uncertified";
+    if (!o.gate().writes && o.certTest?.() !== true) return "uncertified";
     return undefined;
   };
   const keep = (x: string, p: StoredPreview) =>
@@ -142,6 +144,7 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       unreadable: read.view.unreadable,
       section: sectionTitle(read.title),
       existingLists: lists,
+      verification: o.certTest?.() === true,
     });
     const code = refusal(ref, argsOf(entry));
     // Certification lost while X was read: nothing is made yet (A§9.1).
@@ -169,6 +172,7 @@ export function turnOnOp(o: TurnOnOptions): OpHandler {
       section: sectionTitle(read.title),
       listName: kept.preview.list,
       filter: kept.preview.filter,
+      ...(o.certTest?.() === true ? { verification: true } : {}),
     });
     if (made.state === "refused") return { state: "failed", code: "not_permitted" };
     return { wait: true };

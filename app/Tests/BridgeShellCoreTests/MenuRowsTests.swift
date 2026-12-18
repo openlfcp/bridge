@@ -91,6 +91,25 @@ final class SectionRowTests: XCTestCase {
     XCTAssertTrue(s.openQuestions.isEmpty)
   }
 
+  func testTheMenuShowsRowsWithTheirDetailAndCardsWithTheirButtons() {
+    var s = state([("work", "partly_synced"), ("home", "active")])
+    s.apply(.question(Question(
+      questionId: "q1", bindingId: "home", kind: "import", counts: ["new": 2], items: ["Milk", "Eggs"],
+      options: ["accept", "suppress"])))
+    let items = MenuModel.items(s)
+    let work = items.first { $0.title == "LFCP · Work · Partly synced" }
+    XCTAssertEqual(work?.children.map(\.title), ["A change to “Work” couldn't be saved.", "Export diagnostics"])
+    XCTAssertEqual(work?.children.last?.button, .exportDiagnostics)
+    let titles = items.map(\.title)
+    let home = titles.firstIndex(of: "LFCP · Home · Needs your answer")!
+    XCTAssertEqual(
+      Array(titles[(home + 1)...(home + 6)]),
+      ["2 new reminders in “LFCP · Home”. Add them to “Home”?", "    • Milk", "    • Eggs", "Add them",
+       "Keep only in Reminders", "Decide later"])
+    XCTAssertEqual(items[home + 4].button, .send(.answer(questionId: "q1", choice: "accept")))
+    XCTAssertEqual(items[home + 4].enabled, true)
+  }
+
   func testPauseResumeAndTheCheckModeBanner() {
     var s = state([])
     XCTAssertEqual(MenuModel.items(s).first { $0.action == .pause }?.enabled, true)

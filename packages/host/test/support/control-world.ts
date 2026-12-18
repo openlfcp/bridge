@@ -45,6 +45,7 @@ import {
   validateControlChain,
 } from "@openlfcp/wire";
 import { expect } from "vitest";
+import { LIST_PREFIX, VERIFY_PREFIX } from "../../src/bootstrap.js";
 import { sectionInstallation } from "../../src/control/pair-section.js";
 import {
   type BridgeDatabase,
@@ -71,9 +72,11 @@ let n = 0;
 const uuid7 = () => `0196f2a0-0000-7000-8000-${String(++n).padStart(12, "0")}`;
 export const INSTANCE = "5e1f0000-0000-4000-8000-0000000c0de0";
 /** The write gate's decision (A§9.1) the host runs by. */
-export type Gate = TurnOnGate & { readonly state: "certified" | "uncertified" };
+export type Gate = TurnOnGate & { readonly state: "certified" | "uncertified" | "unavailable" };
 export const CERTIFIED: Gate = { writes: true, state: "certified" };
 export const UNCERTIFIED: Gate = { writes: false, state: "uncertified" };
+/** No artifact or certification manifest is kept (A§9.1): the gate is closed, "unavailable". */
+export const UNAVAILABLE: Gate = { writes: false, state: "unavailable" };
 
 /** A Resource of `profile` owned and hosted by the root, its DEK stored. */
 async function hosted(root: NodeInstallation, url: string, profile: string) {
@@ -250,7 +253,7 @@ export async function world(dir: string, url: string, name: string) {
     await transport.open({
       installationKey: "base",
       state: transportStateKV(db, "fake", "base"),
-      scope: { listTitlePrefixes: ["LFCP · "], listIds: [] as ListRef[] },
+      scope: { listTitlePrefixes: [LIST_PREFIX, VERIFY_PREFIX], listIds: [] as ListRef[] },
     });
     let process: BridgeProcess | undefined;
     const runtime = runtimeInstallations({

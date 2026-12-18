@@ -1,6 +1,6 @@
-// The menu's skeleton (U М2, mockups/menubar.md §2): what the status item shows, from what the
-// shell knows. The working screens and most actions are E-008 (question cards, Check…, Export
-// diagnostics…, Disconnect…, Uninstall…), updates E-056; here they are present and disabled.
+// The menu (U М2, mockups/menubar.md §2): what the status item shows, from what the shell knows —
+// section rows, question cards, Pause/Resume, Check…, Export diagnostics…. Disconnect… and
+// Uninstall… (E-008d) and updates (E-056) are present and disabled until their tasks.
 
 import Foundation
 
@@ -73,6 +73,8 @@ public struct MenuItem: Equatable {
   public var checked: Bool
   public var children: [MenuItem]
   public var isSeparator: Bool
+  /// A card's or a section's button (U П3): its action instead of a MenuAction.
+  public var button: ShellButton.Action?
 
   public init(
     _ title: String, action: MenuAction? = nil, enabled: Bool = true, checked: Bool = false,
@@ -84,6 +86,11 @@ public struct MenuItem: Equatable {
     self.checked = checked
     self.children = children
     self.isSeparator = false
+  }
+
+  public init(_ button: ShellButton) {
+    self.init(button.title)
+    self.button = button.action
   }
 
   public static let separator: MenuItem = {
@@ -102,7 +109,8 @@ public enum IconState: String, Sendable {
 public enum MenuModel {
   /// Actions that work in this build; the rest are shown disabled until their task.
   public static let working: Set<MenuAction> = [
-    .pause, .resume, .pasteLink, .toggleStartAtLogin, .openLoginItems, .quit,
+    .pause, .resume, .pasteLink, .check, .exportDiagnostics, .toggleStartAtLogin, .openLoginItems,
+    .quit,
   ]
 
   public static func headline(_ s: ShellState) -> String {
@@ -178,7 +186,7 @@ public enum MenuModel {
     if s.certTestMode { out.append(MenuItem(certTestBanner, enabled: false)) }
     out.append(.separator)
     if !s.sections.isEmpty {
-      out += s.sections.map { MenuItem(sectionLine($0, s), enabled: false) }
+      for section in s.sections { out += sectionItems(sectionRow(section, s)) }
       out.append(.separator)
     }
     if s.loginItem == .requiresApproval {
@@ -204,6 +212,21 @@ public enum MenuModel {
       item("Uninstall…", .uninstall),
       item("Quit LFCP Bridge", .quit),
     ]
+    return out
+  }
+
+  /// A section's row (its detail and buttons in a submenu), then its question cards in place.
+  static func sectionItems(_ row: SectionRow) -> [MenuItem] {
+    var detail = row.detail.map { [MenuItem($0, enabled: false)] } ?? []
+    detail += row.buttons.map(MenuItem.init)
+    var out = [MenuItem(row.line, enabled: false, children: detail)]
+    for card in row.cards {
+      out.append(MenuItem(card.text, enabled: false))
+      if let note = card.note { out.append(MenuItem(note, enabled: false)) }
+      out += card.examples.map { MenuItem("    • \($0)", enabled: false) }
+      out += card.buttons.map(MenuItem.init)
+      if let footer = card.footer { out.append(MenuItem(footer, enabled: false)) }
+    }
     return out
   }
 
