@@ -140,8 +140,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     handoff.open(urls)
   }
 
-  /// Back from System Settings (or reopened): the first run looks at the access again.
-  func applicationDidBecomeActive(_ notification: Notification) {
+  /// Back from System Settings: the first run looks at the access again.
+  func applicationDidBecomeActive(_ notification: Notification) { recheckFirstRun() }
+
+  /// Opened again (Finder, Launchpad) while running: the same re-check.
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    recheckFirstRun()
+    return true
+  }
+
+  private func recheckFirstRun() {
     guard let run = firstRun, firstRunPanel.isOpen else { return }
     run.recheck()
     showFirstRun()
