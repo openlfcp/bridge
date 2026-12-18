@@ -125,3 +125,6 @@ jobs:
       # E-033.2: the preview op through the run process's wiring — published, kept across a
       # restart, without Turn on on an uncertified OS.
       - run: pnpm vitest run packages/host/test/preview-op.live.test.ts
+      # E-033.3: Turn on through the run process's wiring — the list under the free name, active
+      # with strict 24 h; drift, an uncertified OS and an unknown outcome.
+      - run: pnpm vitest run packages/host/test/turn-on-op.live.test.ts

@@ -504,9 +504,10 @@ export function hostControl(o: {
   /** STOP is present: Turn on's bootstrap makes no effect (B16). */
   readonly stopped?: () => boolean;
   readonly onQuestion?: ControlClientOptions["onQuestion"];
-  /** Tests: the client's tick and jitter. */
+  /** Tests: the client's tick, jitter and clock. */
   readonly tickMs?: number;
   readonly random?: () => number;
+  readonly now?: () => number;
 }): ControlClient {
   const { db, journal } = o;
   const control = o.ports.control;
@@ -537,6 +538,7 @@ export function hostControl(o: {
     budget: o.budget,
     ...(o.tickMs === undefined ? {} : { tickMs: o.tickMs }),
     ...(o.random === undefined ? {} : { random: o.random }),
+    ...(o.now === undefined ? {} : { now: o.now }),
     service: () => ({
       instance: o.service.instance,
       kind: "reminders",

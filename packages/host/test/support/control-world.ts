@@ -301,6 +301,7 @@ export async function world(dir: string, url: string, name: string) {
     return {
       db,
       process: started,
+      transport,
       /** The bridge's view of C. */
       control,
       async stop() {
