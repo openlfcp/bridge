@@ -80,8 +80,12 @@ export interface AdmitOptions {
 export type Admitted = { readonly fresh: boolean; readonly row: ExecRow };
 
 export interface ControlExecOptions {
-  /** Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction. */
-  readonly dropUnapprovedDevice?: (row: ExecRow) => void;
+  /**
+   * Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction.
+   * `false`: D_X is approved and recorded already (consumed) — nothing dropped, the row goes on
+   * to `ready` (A§4.4).
+   */
+  readonly dropUnapprovedDevice?: (row: ExecRow) => boolean | void;
 }
 
 /** `events.detail` of an applied request cancelled after its first effect (A§3.3). */
@@ -261,6 +265,8 @@ export class ControlExec {
       if (finalState(r.state)) return "ignored";
       const pairing = r.op === "pair-section";
       if (pairing && r.state === "ready") return "noncancellable";
+      // Recorded but not yet `ready` (the consume is done): the journal stays, no cancel.
+      if (pairing && this.o.dropUnapprovedDevice?.(r) === false) return "noncancellable";
       if (r.effectStartedAt !== null && !pairing) {
         this.db
           .prepare(
@@ -274,7 +280,6 @@ export class ControlExec {
            WHERE id = ? AND state = 'prepared'`,
       );
       for (const e of r.effectIds) supersede.run(e);
-      if (pairing) this.o.dropUnapprovedDevice?.(r);
       this.db
         .prepare(
           `UPDATE control_exec SET state = 'cancelled', cancel_seen_at = coalesce(cancel_seen_at, ?),

@@ -151,8 +151,11 @@ export interface PairSectionOptions {
 }
 
 export interface PairSection extends OpHandler {
-  /** A cancel before the consume (ControlExec.dropUnapprovedDevice): D_X and its journal go. */
-  drop(rid: string): void;
+  /**
+   * A cancel before the consume (ControlExec.dropUnapprovedDevice): D_X and its journal go; false,
+   * nothing dropped, once the pairing is recorded.
+   */
+  drop(rid: string): boolean;
 }
 
 export function pairSectionOp(o: PairSectionOptions): PairSection {
@@ -186,13 +189,16 @@ export function pairSectionOp(o: PairSectionOptions): PairSection {
     rmSync(join(o.installations, p.installation), { recursive: true, force: true });
     return { wait: true };
   };
-  const drop = (rid: string) => {
+  /** false when the pairing is recorded already (consumed, A§4.4): then nothing is dropped. */
+  const drop = (rid: string): boolean => {
     const p = load(rid);
+    if (p?.ready) return false;
     o.db.prepare("DELETE FROM meta WHERE key = ?").run(META + rid);
-    if (p === undefined) return;
+    if (p === undefined) return true;
     const recorded = o.db.prepare("SELECT 1 FROM installations WHERE id = ?").get(p.installation);
     if (recorded === undefined)
       rmSync(join(o.installations, p.installation), { recursive: true, force: true });
+    return true;
   };
   const failed = (rid: string, code: string): OpOutcome => {
     drop(rid);

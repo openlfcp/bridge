@@ -171,6 +171,43 @@ describe("pair-section admission (A§5.2)", () => {
     expect(existsSync(d)).toBe(false);
     expect(db.prepare("SELECT 1 FROM meta WHERE key = 'section.r1'").get()).toBeUndefined();
   });
+  it("a cancel once the pairing is recorded, before ready: no cancel, the journal stays (A§4.4)", async () => {
+    const x = hex(1);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)").run(
+      JSON.stringify({ installation: "section-1", x, operation: "op-1" }),
+    );
+    sdk.completePairing.mockResolvedValue({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: Buffer.from(x, "hex"), status: "ready" }],
+    });
+    let cancelled: string | undefined;
+    const p = op({
+      open: fakeNode,
+      written: () => true,
+      published: () => "request-ready",
+      // The cancel comes while the running process opens the recorded installation.
+      opened: async () => {
+        cancelled = exec.cancel("r1");
+      },
+    });
+    const exec = new ControlExec(db, { dropUnapprovedDevice: (row) => p.drop(row.id) });
+    exec.admit({ kind: "request", id: "r1", op: "pair-section", binding: ref(x), author: "root" });
+    exec.advance("r1", "request-ready");
+    const row = exec.get("r1");
+    if (row === undefined) throw new Error("no control_exec row");
+    const out = await p.run({
+      row,
+      entry: request(1),
+      effect: () => exec.beforeEffect(row.id, false) === "go",
+    });
+    sdk.completePairing.mockReset();
+    expect(out).toEqual({ step: "ready" });
+    expect(cancelled).toBe("noncancellable");
+    expect(exec.get("r1")?.state).toBe("request-ready");
+    expect(sectionInstallation(db, x)).toBe("section-1");
+    exec.advance("r1", "ready");
+  });
 });
 
 describe("pair-section after a restart (A§3.3)", () => {

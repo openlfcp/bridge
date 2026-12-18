@@ -311,7 +311,11 @@ describe("the cancel table (A§3.3), one test per row", () => {
 
   it("pair-section after consume: no cancel; it goes on to its outcome, not lateCancel", () => {
     let dropped = 0;
-    const x = new ControlExec(d, { dropUnapprovedDevice: () => dropped++ });
+    const x = new ControlExec(d, {
+      dropUnapprovedDevice: () => {
+        dropped++;
+      },
+    });
     x.admit(pairReq("p1"));
     x.beforeEffect("p1", false);
     device("dX");
