@@ -147,7 +147,12 @@ export type Event =
       readonly type: "reply";
       readonly id: string | null;
       readonly ok: false;
-      readonly error: { readonly code: ErrorCode; readonly detail?: string };
+      readonly error: {
+        readonly code: ErrorCode;
+        readonly detail?: string;
+        /** What the failure carries beyond its detail (remove: the `unresolved_work` counts). */
+        readonly data?: Readonly<Record<string, unknown>>;
+      };
     };
 
 export type Parsed =

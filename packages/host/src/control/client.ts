@@ -231,6 +231,14 @@ type BindingRow = {
   list: string | null;
   filter: string;
 };
+/** What a menu request ended in, or its state when the host stopped first. */
+export interface MenuOutcome {
+  readonly state: string;
+  readonly code?: string;
+  /** `events.detail` (A§6.3: the `unresolved_work` counts, `markerRetired:false{reason}`). */
+  readonly detail?: string;
+}
+
 /** The author of an answer given in the menu (IPC), the host's own. */
 export const MENU_AUTHOR = "host:menu";
 /** `bindings/<ref>` of a section's Resource ID in hex; undefined when it is not one. */
@@ -248,6 +256,8 @@ export class ControlClient {
   readonly #answer: OpHandler | undefined;
   readonly #now: () => number;
   readonly #running = new Map<string, Promise<void>>();
+  /** Menu requests waiting for their row's outcome (Remove's wait), by row id. */
+  readonly #ends = new Map<string, (() => void)[]>();
   readonly #repeat = new Map<string, string>();
   /** A row to run again not before `at`, after `tries` repeatable outcomes in a row. */
   readonly #retry = new Map<string, { tries: number; at: number }>();
@@ -303,6 +313,8 @@ export class ControlClient {
     await Promise.allSettled([...this.#running.values()]);
     await this.#queue;
     this.#stopped = true;
+    // A menu request still open is answered with its state now (the row resumes at the next start).
+    for (const id of [...this.#ends.keys()]) this.#ended(id);
   }
 
   /** Whether `qid` is a question of this `C`. */
@@ -605,17 +617,26 @@ export class ControlClient {
 
   /**
    * The menu's Remove from Reminders (IPC `remove`, A§6.3): op remove on `binding` through the
-   * same admission and handler as a request in `C`; `ack` after `rejected{unresolved_work}`.
+   * same admission and handler as a request in `C`; `ack` after `rejected{unresolved_work}`. A
+   * menu request has no event in `C`: this waits for the row's outcome (past Remove's wait) and
+   * returns its detail — the `unresolved_work` counts, or a marker that stayed.
    */
-  remove(binding: string, ack: boolean): Promise<{ state: string; code?: string }> {
-    return this.#menuOp("remove", binding, ack ? { ack: true } : {});
+  remove(binding: string, ack: boolean): Promise<MenuOutcome> {
+    return this.#menuOp("remove", binding, ack ? { ack: true } : {}, true);
+  }
+
+  #ended(id: string): void {
+    const waiting = this.#ends.get(id) ?? [];
+    this.#ends.delete(id);
+    for (const w of waiting) w();
   }
 
   async #menuOp(
     op: string,
     binding: string,
     args: Readonly<Record<string, unknown>>,
-  ): Promise<{ state: string; code?: string }> {
+    toEnd = false,
+  ): Promise<MenuOutcome> {
     const s = this.#o.port.state();
     const b = (this.#bindings() as BindingRow[]).find((r) => r.id === binding);
     // A local op: it runs while `C` is unreadable too (the binding's row is the host's own).
@@ -640,7 +661,17 @@ export class ControlClient {
       row = this.#exec.get(row.id) ?? row;
     }
     void this.tick();
-    return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
+    // Each run of the row (a tick) may end it; the stop answers with the state it has then.
+    while (toEnd && row.endedAt === null && !this.#stopped) {
+      const id = row.id;
+      await new Promise<void>((done) => this.#ends.set(id, [...(this.#ends.get(id) ?? []), done]));
+      row = this.#exec.get(id) ?? row;
+    }
+    return {
+      state: row.state,
+      ...(row.code === null ? {} : { code: row.code }),
+      ...(row.detail === null ? {} : { detail: row.detail }),
+    };
   }
 
   /** A request of the menu, never in `C`, as its handler reads one. */
@@ -715,6 +746,7 @@ export class ControlClient {
         this.#running.delete(row.id);
         // A waiting row asks for no tick of its own: the next one (the interval, a change of `C`)
         // looks at it again.
+        this.#ended(row.id);
         if (!this.#stopped && !waiting) void this.tick();
       });
     this.#running.set(row.id, p);

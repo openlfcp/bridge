@@ -18,7 +18,8 @@
 // |                  | control_exec, with its limits (E-043); replied as answer                 |
 // | check            | the Check window (src/app/check.ts): ok with result, one row per check   |
 // | remove{bindingId,ack} | Remove from Reminders (A§6.3): op remove through the same          |
-// |                  | control_exec; failed{unresolved_work} until a repeat with ack            |
+// |                  | control_exec, replied at its outcome (past the wait): failed{unresolved_ |
+// |                  | work, data: counts} until a repeat with ack; ok{state, detail?: marker}  |
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -124,6 +125,19 @@ export interface AppHostOptions {
 function failure(e: unknown): string {
   const code = (e as { code?: unknown }).code;
   return typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : "error";
+}
+
+/** An outcome's `events.detail` (JSON of an object) as the reply carries it; else nothing. */
+function detailOf(detail: string | undefined): Record<string, unknown> | undefined {
+  if (detail === undefined) return undefined;
+  try {
+    const v: unknown = JSON.parse(detail);
+    return typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class AppHost {
@@ -410,12 +424,21 @@ export class AppHost {
     }
   }
 
-  #fail(id: string | null, code: ErrorCode, detail?: string): void {
+  #fail(
+    id: string | null,
+    code: ErrorCode,
+    detail?: string,
+    data?: Readonly<Record<string, unknown>>,
+  ): void {
     this.#emit({
       type: "reply",
       id,
       ok: false,
-      error: { code, ...(detail === undefined ? {} : { detail }) },
+      error: {
+        code,
+        ...(detail === undefined ? {} : { detail }),
+        ...(data === undefined ? {} : { data }),
+      },
     });
   }
 
@@ -491,10 +514,13 @@ export class AppHost {
         }
         // Not behind the queue's wait: the admission is synchronous in the run process.
         run().then(
-          (r) =>
-            r.state === "rejected" || r.state === "stale" || r.state === "failed"
-              ? this.#fail(id, "failed", r.code ?? r.state)
-              : this.#ok(id, { state: r.state }),
+          (r: { state: string; code?: string; detail?: string }) => {
+            // The outcome's detail (remove): the counts of unresolved work, a marker that stayed.
+            const data = detailOf(r.detail);
+            if (r.state === "rejected" || r.state === "stale" || r.state === "failed")
+              this.#fail(id, "failed", r.code ?? r.state, data);
+            else this.#ok(id, { state: r.state, ...(data === undefined ? {} : { detail: data }) });
+          },
           (e) => this.#fail(id, "failed", failure(e)),
         );
         return;

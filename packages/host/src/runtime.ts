@@ -53,9 +53,13 @@ export interface RunningProcess {
   retry?(bindingId: string): Promise<{ state: string; code?: string }>;
   /**
    * The menu's Remove from Reminders (IPC `remove`, A§6.3): op remove through the same
-   * control_exec admission as one in `C`; `ack` after `rejected{unresolved_work}`.
+   * control_exec admission as one in `C`; `ack` after `rejected{unresolved_work}`. Ends with the
+   * request's outcome and its detail (JSON: the counts, `markerRetired:false{reason}`).
    */
-  remove?(bindingId: string, ack: boolean): Promise<{ state: string; code?: string }>;
+  remove?(
+    bindingId: string,
+    ack: boolean,
+  ): Promise<{ state: string; code?: string; detail?: string }>;
   /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
   controlWrites?():
     | { readonly at?: number; readonly error?: string; readonly pending?: boolean }

@@ -234,6 +234,31 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     expect(c.event(r1)).toMatchObject({ state: "rejected", code: "unresolved_work" });
   });
 
+  it("the menu's Remove is answered at its outcome: the counts after the wait, the ack goes on", async () => {
+    const { proc, cc, settle } = await setup();
+    await proc.idle();
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    effecting();
+    let answered = false;
+    const out = cc.remove("b", false).finally(() => {
+      answered = true;
+    });
+    await settle();
+    // Still waiting for the started effect: no answer yet.
+    expect(answered).toBe(false);
+    now = T0 + REMOVE_WAIT_MS;
+    await settle();
+    const r1 = await out;
+    expect(r1).toMatchObject({ state: "rejected", code: "unresolved_work" });
+    expect(JSON.parse(r1.detail ?? "{}")).toMatchObject({ effecting: 1 });
+
+    b.t.setStatus({ state: "ok" });
+    const r2 = cc.remove("b", true);
+    for (let i = 0; i < 3; i++) await settle();
+    expect(await r2).toEqual({ state: "applied" });
+    expect(state()).toBe("removed");
+  });
+
   it("a bootstrapping binding takes the same path; an unknown marker step needs the ack (E19)", async () => {
     const { c, settle, ref } = await setup();
     b.db.prepare("UPDATE bindings SET state = 'bootstrapping' WHERE id = 'b'").run();
