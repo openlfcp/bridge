@@ -10,7 +10,8 @@
 // - The generation does not change: the approvals and a later Remove name the same one.
 // - The effect (the hold set or lifted) is written in the transaction that marks the request's
 //   first effect started (A§3.3), so a request run again after a restart neither repeats it nor
-//   undoes a later Turn on or Turn off. A binding already off (on) is applied at once.
+//   undoes a later Turn on or Turn off. A binding already off (on) marks the effect started all
+//   the same and changes nothing.
 // - The request is applied once `C` shows the binding off (no longer off); its write limit may
 //   hold that back by up to a minute (A§3.5).
 
@@ -71,25 +72,30 @@ function toggleOp(o: TurnOffOptions, to: Mode): OpHandler {
       const b = live(row.binding);
       // The binding removed since it was admitted.
       if (b === undefined) return STALE;
-      if (row.effectStartedAt === null && holds.has(b.id, "user_off") !== (to === "off")) {
-        const done = o.db.transaction(() => {
+      if (row.effectStartedAt === null) {
+        // Decided once: a binding already off (on) marks the effect started too, so a later tick
+        // or a restart does not undo a newer Turn on (Turn off).
+        const done = o.db.transaction((): boolean | "changed" => {
           if (!effect()) return false;
+          if (holds.has(b.id, "user_off") === (to === "off")) return true;
           if (to === "off") holds.set(b.id, "user_off", { request: row.id });
           else holds.lift(b.id, "user_off");
-          return true;
+          return "changed";
         })();
         // Cancelled before the effect: nothing changed.
-        if (!done) return STALE;
-        o.journal.append("info", to === "off" ? "binding.turned_off" : "binding.turned_on", {
-          bindingId: b.id,
-          params: {
-            text:
-              to === "off"
-                ? "Turned off: nothing is synchronized until Turn on; the list stays."
-                : "Turned on again: the bridge synchronizes this list.",
-          },
-        });
-        if (to === "on") o.pass?.(b.id);
+        if (done === false) return STALE;
+        if (done === "changed") {
+          o.journal.append("info", to === "off" ? "binding.turned_off" : "binding.turned_on", {
+            bindingId: b.id,
+            params: {
+              text:
+                to === "off"
+                  ? "Turned off: nothing is synchronized until Turn on; the list stays."
+                  : "Turned on again: the bridge synchronizes this list.",
+            },
+          });
+          if (to === "on") o.pass?.(b.id);
+        }
       }
       return settled(b);
     },

@@ -217,6 +217,58 @@ describe("E-034.1: Turn off / Turn on (A§6.3, T§3 Lifecycle)", () => {
     expect(new Holds(b.db).has("b", "user_off")).toBe(true);
     await cc.stop();
   });
+  it("a request already matching its state is decided once: a newer Turn off (on) is not undone", async () => {
+    const { proc, c, cc, settle } = await setup();
+    await b.task("Buy milk");
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    await settle();
+    // Ticks inside the binding's write limit: `C` keeps showing what it showed (A§3.5).
+    const tick = async () => {
+      await cc.tick();
+      await new Promise((r) => setTimeout(r, 0));
+      await proc.idle();
+    };
+    // Turn off, written to `C` at once; the binding's next write waits a minute.
+    const off = c.ask("turn-off", {}, { generation: 0 });
+    await tick();
+    await tick();
+    expect(c.entry()?.state).toBe("off");
+    expect(c.event(off)).toMatchObject({ state: "applied" });
+    // Turn on, then a duplicate while `C` still shows off: the duplicate changes nothing.
+    c.ask("resume-binding", {}, { generation: 0 });
+    await tick();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(false);
+    const dup = c.ask("resume-binding", {}, { generation: 0 });
+    await tick();
+    // A newer Turn off: the older duplicate Turn on must not lift it on a later tick.
+    c.ask("turn-off", {}, { generation: 0 });
+    await tick();
+    await tick();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(true);
+    await settle();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(true);
+    expect(c.event(dup)).toMatchObject({ state: "applied" });
+    // The reverse: Turn on written to `C`, then Turn off and a duplicate while `C` still shows on;
+    // a newer Turn on is not undone by the duplicate.
+    c.ask("resume-binding", {}, { generation: 0 });
+    await tick();
+    await tick();
+    expect(c.entry()?.state).toBe("on");
+    c.ask("turn-off", {}, { generation: 0 });
+    await tick();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(true);
+    const dupOff = c.ask("turn-off", {}, { generation: 0 });
+    await tick();
+    c.ask("resume-binding", {}, { generation: 0 });
+    await tick();
+    await tick();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(false);
+    await settle();
+    expect(new Holds(b.db).has("b", "user_off")).toBe(false);
+    expect(c.event(dupOff)).toMatchObject({ state: "applied" });
+    await cc.stop();
+  });
+
   it("Turned off while a pass awaits a global find: the pass writes no link (A§6.3)", async () => {
     b = await bridge();
     await b.task("Tea");
