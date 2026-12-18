@@ -377,10 +377,13 @@ const V6: Migration = {
     "DELETE FROM meta WHERE substr(key, 1, 14) = 'hold_accepted:'",
     // E-036 (A§5.3, E17): 0.5's database is at version 5, so the bindings that exist when this
     // step runs are 0.5's. The first start of 0.6 unbinds exactly these once TCC is granted
-    // (src/app/legacy-unbind.ts); a binding made later is never in the list.
+    // (src/app/legacy-unbind.ts); a binding made later is never in the list. An installation
+    // marks a database of 0.5 even when every binding was removed (the list is then empty, the
+    // notice is still due); a fresh database has no installation and stays silent.
     `INSERT OR IGNORE INTO meta (key, value)
-       SELECT 'legacy05.unbind', json_object('state', 'pending', 'bindings', json_group_array(id))
-       FROM bindings WHERE state <> 'removed' HAVING count(*) > 0`,
+       SELECT 'legacy05.unbind', json_object('state', 'pending', 'bindings', json(ids))
+       FROM (SELECT json_group_array(id) AS ids FROM bindings WHERE state <> 'removed')
+       WHERE EXISTS (SELECT 1 FROM installations)`,
   ],
   down: [
     "DELETE FROM meta WHERE key = 'legacy05.unbind'",

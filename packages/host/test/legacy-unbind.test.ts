@@ -90,6 +90,33 @@ describe("0.5's bindings at the first start of 0.6", () => {
     );
   });
 
+  it("a 0.5 database with only removed bindings still gets the notice after TCC", async () => {
+    const x = await snapshot05();
+    const y = openBridgeDatabase(":memory:", { migrations: MIGRATIONS.slice(0, V05) });
+    y.prepare(
+      "INSERT INTO installations (id, dir, principal, root, label, created_at) VALUES ('i1', '/x', 'p', 'r', 'Mac', '2026-10-01T00:00:00Z')",
+    ).run();
+    y.prepare(
+      `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref,
+         target_title, state, bootstrap_step, created_at)
+       VALUES ('b-gone', 'i1', 'lfcp1:g', 'apple-reminders', 'eventkit', 'l', 'LFCP · Old', 'removed', 'done', '2026-10-01T00:00:00Z')`,
+    ).run();
+    migrateTo(y, SCHEMA_VERSION);
+    expect(y.prepare("SELECT value FROM meta WHERE key = 'legacy05.unbind'").get()).toEqual({
+      value: '{"state":"pending","bindings":[]}',
+    });
+    const events: Event[] = [];
+    const legacy = new LegacyUnbind({
+      db: y,
+      journal: new Journal(y),
+      instanceId: ME,
+      stopped: () => false,
+      emit: (e) => events.push(e),
+    });
+    await legacy.tick(rig(x).process);
+    expect(events).toEqual([{ type: "legacy05", lists: 0 }]);
+  });
+
   it("after TCC: markers retired, bindings removed, lists and reminders stay, installations untouched", async () => {
     const x = await snapshot05();
     const { legacy, events, process } = rig(x);
