@@ -214,7 +214,7 @@ describe("ControlClient", () => {
     const cc = client(c.port);
     await cc.tick();
     expect(c.s.status).toMatchObject({ state: "running", heartbeatAt: "2026-11-19T10:00:00Z" });
-    expect(c.s.bindings[REF1]).toMatchObject({ state: "active", generation: 0, filter: "default" });
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "on", generation: 0, filter: "default" });
     const n = c.commits.length;
     // Ticks all through the 3 idle hours: nothing, no heartbeat every 30 minutes (E28).
     for (let t = 0; t < HEARTBEAT_MS; t += 5 * 60_000) {
@@ -783,7 +783,7 @@ describe("ControlClient", () => {
     const c = fakeC();
     const cc = client(c.port);
     await cc.tick();
-    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "on" });
     expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
     const puts = () => c.commits.flat().filter((i) => i.intent === "binding.put");
     const before = puts().length;
@@ -797,8 +797,8 @@ describe("ControlClient", () => {
     new Holds(db).lift("b1", "foreign_bridge");
     now += BINDING_WRITE_MS;
     await cc.tick();
-    expect(puts().at(-1)).toMatchObject({ fields: { state: "active", needsAttention: null } });
-    expect(c.s.bindings[REF1]).toMatchObject({ state: "active" });
+    expect(puts().at(-1)).toMatchObject({ fields: { state: "on", needsAttention: null } });
+    expect(c.s.bindings[REF1]).toMatchObject({ state: "on" });
     expect(c.s.bindings[REF1]).not.toHaveProperty("needsAttention");
     // No null written for a field `C` does not hold.
     now += BINDING_WRITE_MS;

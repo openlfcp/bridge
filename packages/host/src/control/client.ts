@@ -202,6 +202,15 @@ const changedFields = (
  * write limit, and never make a unit of their own before the idle heartbeat (E28, A§3.5).
  */
 const LAZY = new Set(["lastCompleteCheckAt", "pending"]);
+/**
+ * `bindings[X].state` of a binding row (A§6.1): its bootstrap, then its approval, is turning-on;
+ * an active binding is on. needs-attention and partly-synced go over it (shownState).
+ */
+const V1_STATES: Readonly<Record<string, string>> = {
+  bootstrapping: "turning-on",
+  pending_dry_run: "turning-on",
+  active: "on",
+};
 /** The kept `#unacked` of a queued change `C` later rejected. */
 const REJECTED = "rejected";
 type BindingRow = {
@@ -931,7 +940,7 @@ export class ControlClient {
       const fields = changedFields(
         {
           // needs-attention and partly-synced over the stored state (A§6.1, §7.2–7.3).
-          state: shownState(this.#o.db, b.id, b.state),
+          state: shownState(this.#o.db, b.id, V1_STATES[b.state] ?? b.state),
           generation: st.generation,
           list: b.list ?? "",
           filter: b.filter,
@@ -940,6 +949,8 @@ export class ControlClient {
           refused: st.refused,
           unconfirmed: st.unconfirmed,
           needsAttention: attention === undefined ? null : { code: attention.code },
+          // The preview it was turned on from (A§6.1): the binding's entry has none.
+          preview: null,
         },
         s.bindings[ref],
       );
