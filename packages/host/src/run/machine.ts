@@ -45,6 +45,7 @@ import type { BridgeConfig, BridgePaths } from "../config.js";
 import { ControlClient, type QuestionEvent } from "../control/client.js";
 import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
+import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
 import { Questions } from "../control/questions.js";
 import { retryHelperOp } from "../control/retry-helper.js";
 import { TryAgain } from "../db/attention.js";
@@ -58,6 +59,7 @@ import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } f
 import { AccessTracker, metaAccessStore } from "../lfcp/access.js";
 import { bridgeBudget, type ConnectionBudget } from "../lfcp/budget.js";
 import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
+import { sectionView } from "../reconcile/section-view.js";
 import { DatabaseKV, type RunningProcess } from "../runtime.js";
 import { HelperSupervisor } from "../supervisor.js";
 import { BridgeProcess, type InstallationPorts } from "./process.js";
@@ -542,6 +544,28 @@ export async function machineProcess(o: {
     opening.set(id, run);
     return run;
   };
+  // What the preview op reads (E-033.2): the section through its own installation, opened here if
+  // pair-section's open failed, and the titles of the Reminders lists.
+  const previewSource: PreviewSource = {
+    section: async (id, x) => {
+      await openSection(id);
+      const ports = process?.installation(id);
+      if (ports === undefined) return undefined;
+      const R = resourceId(fromHex(x));
+      await ports.host.open(R);
+      const view = sectionView(ports.host, R);
+      if (view === undefined) return undefined;
+      return {
+        view,
+        title: ports.host.replica(R)?.snapshot().title.value ?? "",
+        ...(ports.me === undefined ? {} : { me: ports.me }),
+      };
+    },
+    lists: async () => {
+      const l = await transport?.lists().catch(() => undefined);
+      return l?.complete === true ? l.lists.map((x) => x.title) : undefined;
+    },
+  };
   const release = async () => {
     releasing = true;
     await Promise.allSettled(controls.map((c) => c.stop()));
@@ -649,8 +673,12 @@ export async function machineProcess(o: {
               : supervisor.state === "unavailable"
                 ? { state: "unavailable", message: "helper_unavailable" }
                 : { state: "running" },
+        // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
+        previews: () =>
+          previewBindings(db, p.id, { writes: gate.decision.writes, state: gate.decision.state }),
         ops: {
           "pair-section": pair,
+          preview: previewOp({ db, installation: p.id, source: previewSource }),
           "retry-helper": retryHelperOp({
             db,
             pass: (b, before) => process?.passInBackground(b, before),

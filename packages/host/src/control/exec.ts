@@ -98,6 +98,8 @@ export function eventOf(row: ExecRow): { state: EventState; code?: string; detai
 }
 
 const OPS: ReadonlySet<string> = new Set(SERVICE_CONTROL_V1_OPS);
+/** The ops that name a section with no binding row yet. */
+const ROWLESS_OPS: ReadonlySet<string> = new Set(["pair-section", "preview"]);
 const iso = () => new Date().toISOString();
 
 interface Raw {
@@ -220,10 +222,11 @@ export class ControlExec {
         .prepare("SELECT generation, state FROM bindings WHERE id = ?")
         .get(i.binding) as { generation: number; state: string } | undefined;
       // A request for another generation, or for a binding no longer there, is stale (A§3.4).
-      // pair-section names the section it creates (A§4.3): no local row yet is no staleness.
+      // pair-section names the section it creates (A§4.3), preview the section it plans for
+      // (A§6.1): no local row yet is no staleness.
       if (
         b === undefined
-          ? !(i.kind === "request" && i.op === "pair-section")
+          ? !(i.kind === "request" && ROWLESS_OPS.has(i.op))
           : b.state === "removed" || (i.generation ?? b.generation) !== b.generation
       )
         return { state: "stale" as const, code: "stale_generation" };

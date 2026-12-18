@@ -57,6 +57,19 @@ export {
   preview,
 } from "./preview.js";
 export {
+  PREVIEW_TITLES,
+  type PreviewSource,
+  previewBindings,
+  previewFields,
+  previewOp,
+  refHex,
+  type StoredPreview,
+  storedPreview,
+  storedPreviews,
+  TITLE_MAX,
+  type TurnOnGate,
+} from "./preview-op.js";
+export {
   QUESTION_KINDS,
   type QuestionDraft,
   Questions,
