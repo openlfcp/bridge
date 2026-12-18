@@ -19,6 +19,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { setCertificationTest } from "../src/db/instance-flags.js";
 import { STRICT_MS, storedPreview } from "../src/index.js";
 import { sectionView } from "../src/reconcile/section-view.js";
+import { bumpControl } from "../src/run/process.js";
 import {
   CERTIFIED,
   type Gate,
@@ -230,6 +231,37 @@ describe.skipIf(skip !== undefined)("the turn-on op, live", { timeout: 300_000 }
     expect(listsTitled(w, "LFCP Verify · Work")).toHaveLength(1);
     await waitFor("verification mode", () => modes.at(-1) === "verification", 30_000);
     expect(modes).not.toContain("verified");
+    await host.stop();
+    await w.close();
+  });
+
+  it("certification test mode turned on later restricts the running helper for a retained verification binding", async () => {
+    const server = await startServer();
+    servers.push(server);
+    const w = await world(dir, server.url, "cert-mode-later");
+    const host = await w.start(CERTIFIED, { now: fast() });
+    const modes: string[] = [];
+    (host.transport as unknown as { setWriteMode: (m: string) => Promise<void> }).setWriteMode =
+      async (m) => {
+        modes.push(m);
+      };
+    setCertificationTest(host.db, true);
+    await paired(w, host);
+    const rid = await w.ask();
+    await waitFor("preview applied", () => w.event(rid)?.state === "applied", 60_000);
+    const kept = storedPreview(host.db, w.xHex)?.preview;
+    if (kept === undefined) throw new Error("no preview kept");
+    const on = await w.ask("turn-on", { previewId: kept.id, planHash: kept.planHash });
+    await waitFor("turn-on final", () => w.event(on)?.state === "applied", 60_000);
+    expect(bindingOf(host, w)).toMatchObject({ state: "active", verification: 1 });
+    // Off: the retained verification binding goes back to the manifest's mode.
+    setCertificationTest(host.db, false);
+    bumpControl(host.db);
+    await waitFor("verified mode", () => modes.at(-1) === "verified", 30_000);
+    // On again, with no restart and no new Turn on: the helper is restricted again.
+    setCertificationTest(host.db, true);
+    bumpControl(host.db);
+    await waitFor("verification mode again", () => modes.at(-1) === "verification", 30_000);
     await host.stop();
     await w.close();
   });

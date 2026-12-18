@@ -748,7 +748,9 @@ export class BridgeProcess {
     const lifts = this.#liftsSince(holds);
     this.#holdsSeen = holds;
     if (lifts.length > 0) this.#o.onHoldsLifted?.(new Set(lifts.map((l) => l.reason)), lifts);
-    this.#background(this.passAll());
+    // The flag of certification test mode (A§9.4) changes in another process: the helper's write
+    // mode follows it before the passes, which would otherwise run in the previous mode.
+    this.#background(this.writesChanged().then(() => this.passAll()));
   }
 
   /** The holds seen at the last look that `holds` no longer has. */
