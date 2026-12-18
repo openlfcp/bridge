@@ -30,7 +30,11 @@ final class MenuModelTests: XCTestCase {
     s.apply(.status(state: .running, reason: nil, sections: []))
     let enabled = MenuModel.items(s).filter { $0.enabled }.map { $0.title }
     XCTAssertEqual(
-      enabled, ["Pause syncing", "Paste connection link…", "Settings", "Quit LFCP Bridge"])
+      enabled,
+      [
+        "Pause syncing", "Paste connection link…", "Check…", "Export diagnostics…", "Settings",
+        "Quit LFCP Bridge",
+      ])
   }
 
   func testPausedShowsResumeAndTheStoppedIcon() {
