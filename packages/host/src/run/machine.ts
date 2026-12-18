@@ -54,6 +54,7 @@ import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
 import { Questions } from "../control/questions.js";
+import { removedLifecycle, removeOp } from "../control/remove-op.js";
 import { retryHelperOp } from "../control/retry-helper.js";
 import { resumeBindingOp, turnOffOp } from "../control/turn-off-op.js";
 import { turnOnOp } from "../control/turn-on-op.js";
@@ -570,6 +571,8 @@ export function hostControl(o: {
     // The kept previews (E-033.2); Turn on offered by the gate's decision when published.
     previews: () =>
       previewBindings(db, o.ports.id, { writes: o.decision().writes, state: o.decision().state }),
+    // The removed bindings whose Principal the plugin revokes (A§6.3 step 5).
+    lifecycle: () => removedLifecycle(db, o.ports.id, (o.now ?? Date.now)()),
     ops: {
       "pair-section": pair,
       preview: previewOp({
@@ -601,6 +604,22 @@ export function hostControl(o: {
       }),
       "turn-off": turnOffOp(toggle),
       "resume-binding": resumeBindingOp(toggle),
+      remove: removeOp({
+        db,
+        journal,
+        process: () => o.process(),
+        instanceId: o.service.instance,
+        ...(o.stopped === undefined ? {} : { stopped: o.stopped }),
+        published: (ref, generation) =>
+          (
+            (
+              control.state()?.lifecycle as {
+                bindings?: { binding?: string; generation?: unknown }[];
+              }
+            )?.bindings ?? []
+          ).some((x) => x.binding === ref && Number(x.generation) === generation),
+        ...(o.now === undefined ? {} : { now: o.now }),
+      }),
       "retry-helper": retryHelperOp({
         db,
         pass: (b, before) => o.process()?.passInBackground(b, before),
