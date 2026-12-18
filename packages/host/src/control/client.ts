@@ -118,7 +118,8 @@ export interface ControlClientOptions {
   readonly random?: () => number;
   /**
    * `bindings/<X>` of the sections with no binding row yet (the preview op, A§6.1), X in hex. A
-   * binding row of X takes its entry over; the same write limit applies.
+   * binding row of X takes its entry over; the same write limit applies, but a change of
+   * `preview.turnOn` (the write gate, A§9.1) goes with the service's cert at once.
    */
   readonly previews?: () => readonly {
     readonly resource: string;
@@ -910,7 +911,13 @@ export class ControlClient {
       if (ref === undefined || boundRefs.has(ref)) continue;
       const fields = changedFields(p.fields, s.bindings[ref]);
       if (fields === undefined) continue;
-      if (now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS)
+      // Turn on follows the gate as soon as `C` shows it (service.cert, A§9.1): not limited.
+      const turnOn = (v: unknown) => (v as { preview?: { turnOn?: unknown } })?.preview?.turnOn;
+      const gateMoved = turnOn(p.fields) !== turnOn(s.bindings[ref]);
+      if (
+        !gateMoved &&
+        now - (this.#bindingWritten.get(ref) ?? Number.NEGATIVE_INFINITY) < BINDING_WRITE_MS
+      )
         continue;
       this.#bindingWritten.set(ref, now);
       out.push({ intent: "binding.put", binding: ref, fields });

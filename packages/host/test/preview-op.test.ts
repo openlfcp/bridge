@@ -452,4 +452,23 @@ describe("E-033.2 L2: the preview C shows is the one applied (§4 SC7)", () => {
     expect(c.port.state()?.events[third]).toMatchObject({ state: "applied" });
     expect(c.port.state()?.bindings[XREF]).toMatchObject({ filter: "all" });
   });
+
+  it("a withdrawn certification hides Turn on with the cert C shows, within the write limit", async () => {
+    const c = replicaC();
+    const gate = { current: CERTIFIED };
+    const cc = client(c.port, gate);
+    c.ask(XREF);
+    await settle(cc);
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({ preview: { turnOn: true } });
+    gate.current = { writes: false, state: "uncertified" };
+    now += 10_000;
+    await settle(cc);
+    await cc.stop();
+    expect(c.rejected).toEqual([]);
+    expect(c.port.state()?.service?.cert).toMatchObject({ state: "uncertified" });
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({
+      state: "preview",
+      preview: { turnOn: false, blocked: "uncertified" },
+    });
+  });
 });
