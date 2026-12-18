@@ -15,6 +15,8 @@
 //   Both are read when it is published, so a later certification offers Turn on without a new
 //   preview.
 // - A new preview of X replaces the one kept; a binding row of X takes its `bindings/<X>` over.
+// - The list name takes at most SECTION_TITLE_MAX characters of the section title, so the entry
+//   stays within §4 SC7's 4 KiB whatever the title; the plan, its hash and `C` share that name.
 
 import { randomUUID } from "node:crypto";
 import type { FilterMode } from "@openlfcp/bridge-reminders/adapter";
@@ -29,6 +31,13 @@ const FILTERS: readonly FilterMode[] = ["default", "mine", "all"];
 /** §4 SC7: at most five example titles in a preview, of at most 80 characters each. */
 export const PREVIEW_TITLES = 5;
 export const TITLE_MAX = 80;
+/** The characters of the section title the list name takes (the entry's 4 KiB, §4 SC7). */
+export const SECTION_TITLE_MAX = 80;
+
+/** The section title as the list name takes it: trimmed, at most SECTION_TITLE_MAX characters. */
+export function sectionTitle(t: string): string {
+  return [...t.trim()].slice(0, SECTION_TITLE_MAX).join("").trim();
+}
 
 /** The section and the Reminders lists, as the op reads them. */
 export interface PreviewSource {
@@ -139,7 +148,7 @@ export function previewOp(o: {
         ...(read.me === undefined ? {} : { me: read.me }),
         tasks: read.view.tasks,
         unreadable: read.view.unreadable,
-        section: read.title,
+        section: sectionTitle(read.title),
         existingLists: lists,
       });
       // Bound or revoked while it was read: nothing is kept.

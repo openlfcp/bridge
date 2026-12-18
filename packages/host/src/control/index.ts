@@ -63,6 +63,8 @@ export {
   previewFields,
   previewOp,
   refHex,
+  SECTION_TITLE_MAX,
+  sectionTitle,
   type StoredPreview,
   storedPreview,
   storedPreviews,

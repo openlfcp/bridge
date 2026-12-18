@@ -24,6 +24,8 @@ import {
   type PreviewSource,
   previewBindings,
   previewOp,
+  SECTION_TITLE_MAX,
+  sectionTitle,
   storedPreview,
   type TurnOnGate,
 } from "../src/index.js";
@@ -371,6 +373,39 @@ describe("E-033.2 L2: an uncertified OS (A§9.1)", () => {
     expect(c.port.state()?.bindings[XREF]).toMatchObject({
       state: "preview",
       preview: { planHash: expected().planHash, turnOn: true, blocked: "" },
+    });
+  });
+});
+
+describe("E-033.2 L2: the preview C shows is the one applied (§4 SC7)", () => {
+  it("a long section title and long example titles stay within the entry's 4 KiB", async () => {
+    const c = replicaC();
+    const wide = "😀".repeat(200);
+    const tasks = [1, 2, 3, 4, 5, 6].map((n) =>
+      task(`t${n}`, { title: `${n}${wide}`, due: "2026-12-20", assignees: { [ME]: true } }),
+    );
+    const done = [1, 2].map((n) => task(`d${n}`, { title: `${n}${wide}`, status: "done" }));
+    const src: PreviewSource = {
+      section: async () => ({
+        view: { tasks: [...tasks, ...done], unreadable: [], live: true },
+        title: `Work ${"é".repeat(2_500)}`,
+        me: ME,
+      }),
+      lists: async () => [],
+    };
+    const cc = client(c.port, { current: CERTIFIED }, src);
+    const rid = c.ask(XREF);
+    await settle(cc);
+    await cc.stop();
+    expect(c.rejected).toEqual([]);
+    expect(c.port.state()?.events[rid]).toMatchObject({ state: "applied" });
+    const kept = storedPreview(db, XHEX)?.preview;
+    expect(kept?.list).toBe(`LFCP · ${sectionTitle(`Work ${"é".repeat(2_500)}`)}`);
+    expect([...sectionTitle(`Work ${"é".repeat(2_500)}`)]).toHaveLength(SECTION_TITLE_MAX);
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({
+      state: "preview",
+      list: kept?.list,
+      preview: { list: kept?.list, planHash: kept?.planHash },
     });
   });
 });
