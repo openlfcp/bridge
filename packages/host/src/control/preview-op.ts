@@ -15,6 +15,9 @@
 //   Both are read when it is published, so a later certification offers Turn on without a new
 //   preview.
 // - A new preview of X replaces the one kept; a binding row of X takes its `bindings/<X>` over.
+// - The request is applied once `C` shows its preview (`bindings/<X>.preview.id`): the binding's
+//   write limit may hold it back, and the person must not see `applied` over an older preview. A
+//   request whose preview a later one replaced before it was shown is stale.
 // - The list name takes at most SECTION_TITLE_MAX characters of the section title, so the entry
 //   stays within §4 SC7's 4 KiB whatever the title; the plan, its hash and `C` share that name.
 
@@ -61,6 +64,8 @@ export interface StoredPreview {
   readonly installation: string;
   /** The section's own installation (A§4.3). */
   readonly section: string;
+  /** The request that made it (control_exec id); applied once `C` shows it. */
+  readonly rid?: string;
   readonly preview: Preview;
 }
 
@@ -113,6 +118,8 @@ export function previewOp(o: {
   /** The installation owning this `C`. */
   readonly installation: string;
   readonly source: PreviewSource;
+  /** The preview id `C` shows in `bindings/<ref>` (its `preview.id`), if any. */
+  readonly shown: (ref: string) => string | undefined;
   readonly now?: () => number;
   readonly newId?: () => string;
 }): OpHandler {
@@ -136,6 +143,14 @@ export function previewOp(o: {
       const code = refusal(row.binding, args);
       if (code !== undefined) return { state: "rejected", code };
       const x = refHex(row.binding) as string;
+      const kept = storedPreview(o.db, x);
+      // Kept by an earlier run of this row: applied once `C` shows it (the write limit).
+      if (kept?.rid === row.id)
+        return o.shown(row.binding as string) === kept.preview.id
+          ? { state: "applied" }
+          : { wait: true };
+      // Its preview kept, then replaced by a later request's before `C` showed it.
+      if (row.effectStartedAt !== null) return { state: "stale", code: "stale_generation" };
       const section = sectionInstallation(o.db, x) as string;
       const read = await o.source.section(section, x);
       if (read === undefined || !read.view.live) return { repeat: "network" };
@@ -155,13 +170,18 @@ export function previewOp(o: {
       if (refusal(row.binding, args) !== undefined)
         return { state: "stale", code: "stale_generation" };
       if (!effect()) return { state: "stale", code: "stale_generation" };
-      const kept: StoredPreview = { installation: o.installation, section, preview: p };
+      const next: StoredPreview = {
+        installation: o.installation,
+        section,
+        rid: row.id,
+        preview: p,
+      };
       o.db
         .prepare(
           "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         )
-        .run(`${KEY}${x}`, JSON.stringify(kept));
-      return { state: "applied" };
+        .run(`${KEY}${x}`, JSON.stringify(next));
+      return { wait: true };
     },
   };
 }

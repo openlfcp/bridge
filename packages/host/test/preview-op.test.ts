@@ -185,6 +185,8 @@ const client = (
         db,
         installation: "base",
         source: src,
+        shown: (ref) =>
+          (port.state()?.bindings[ref] as { preview?: { id?: string } } | undefined)?.preview?.id,
         now: () => now,
         newId: () => `pv-${++n}`,
       }),
@@ -407,5 +409,47 @@ describe("E-033.2 L2: the preview C shows is the one applied (§4 SC7)", () => {
       list: kept?.list,
       preview: { list: kept?.list, planHash: kept?.planHash },
     });
+  });
+
+  it("a second preview is applied only once C shows it, after the binding's write limit", async () => {
+    const c = replicaC();
+    const cc = client(c.port, { current: CERTIFIED });
+    c.ask(XREF);
+    await settle(cc);
+    now += 10_000;
+    const second = c.ask(XREF, { filter: "mine" });
+    await settle(cc);
+    expect(c.port.state()?.events[second]).toMatchObject({ state: "executing" });
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({ filter: "default" });
+    now += BINDING_WRITE_MS;
+    await settle(cc);
+    await cc.stop();
+    expect(c.rejected).toEqual([]);
+    expect(c.port.state()?.events[second]).toMatchObject({ state: "applied" });
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({
+      filter: "mine",
+      preview: { id: storedPreview(db, XHEX)?.preview.id, filter: "mine" },
+    });
+  });
+
+  it("a preview replaced before C showed it is stale", async () => {
+    const c = replicaC();
+    const cc = client(c.port, { current: CERTIFIED });
+    c.ask(XREF);
+    await settle(cc);
+    now += 10_000;
+    const second = c.ask(XREF, { filter: "mine" });
+    await settle(cc);
+    const third = c.ask(XREF, { filter: "all" });
+    await settle(cc);
+    now += BINDING_WRITE_MS;
+    await settle(cc);
+    await cc.stop();
+    expect(c.port.state()?.events[second]).toMatchObject({
+      state: "stale",
+      code: "stale_generation",
+    });
+    expect(c.port.state()?.events[third]).toMatchObject({ state: "applied" });
+    expect(c.port.state()?.bindings[XREF]).toMatchObject({ filter: "all" });
   });
 });

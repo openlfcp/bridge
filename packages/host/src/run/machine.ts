@@ -678,7 +678,14 @@ export async function machineProcess(o: {
           previewBindings(db, p.id, { writes: gate.decision.writes, state: gate.decision.state }),
         ops: {
           "pair-section": pair,
-          preview: previewOp({ db, installation: p.id, source: previewSource }),
+          preview: previewOp({
+            db,
+            installation: p.id,
+            source: previewSource,
+            shown: (ref) =>
+              (control.state()?.bindings[ref] as { preview?: { id?: unknown } } | undefined)
+                ?.preview?.id as string | undefined,
+          }),
           "retry-helper": retryHelperOp({
             db,
             pass: (b, before) => process?.passInBackground(b, before),
