@@ -17,6 +17,7 @@ import {
   type RemoveProcess,
   removedLifecycle,
   removeOp,
+  resumeBindingOp,
 } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
 import { type Bridge, bridge } from "./support/bridge.js";
@@ -79,6 +80,11 @@ async function setup(stub?: (proc: BridgeProcess) => RemoveProcess) {
       port: c.port,
       lifecycle: () => removedLifecycle(b.db, "i", now),
       ops: {
+        "resume-binding": resumeBindingOp({
+          db: b.db,
+          journal: new Journal(b.db),
+          shown: () => "on",
+        }),
         remove: removeOp({
           db: b.db,
           journal: new Journal(b.db),
@@ -209,6 +215,23 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     const r3 = c.ask("remove", { ack: true }, { generation: 0 });
     await settle();
     expect(c.event(r3)).not.toMatchObject({ state: "applied" });
+  });
+
+  it("the binding stays paused through the wait: resume-binding is rejected while Remove is open", async () => {
+    const { proc, c, settle } = await setup();
+    await proc.idle();
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    effecting();
+    const r1 = c.ask("remove", {}, { generation: 0 });
+    await settle();
+    expect(c.event(r1)).toMatchObject({ state: "executing" });
+    const on = c.ask("resume-binding", {}, { generation: 0 });
+    await settle();
+    expect(c.event(on)).toMatchObject({ state: "rejected", code: "not_permitted" });
+    expect(new Holds(b.db).has("b", "user_off")).toBe(true);
+    now = T0 + REMOVE_WAIT_MS;
+    await settle();
+    expect(c.event(r1)).toMatchObject({ state: "rejected", code: "unresolved_work" });
   });
 
   it("a bootstrapping binding takes the same path; an unknown marker step needs the ack (E19)", async () => {
