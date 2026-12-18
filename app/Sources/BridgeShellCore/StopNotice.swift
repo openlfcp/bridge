@@ -18,7 +18,9 @@ public final class StopNotice {
   let osVersion: String
   let notify: (String) -> Void
   /// When the last notification went out; the app keeps it across launches.
-  public private(set) var lastNotifiedAt: TimeInterval?
+  public private(set) var lastNotifiedAt: TimeInterval? { didSet { onChange?(lastNotifiedAt) } }
+  /// Called whenever lastNotifiedAt changes, the weekly timer included: the app persists it.
+  public var onChange: ((TimeInterval?) -> Void)?
   private var timer: Cancellable?
 
   public init(
@@ -43,6 +45,8 @@ public final class StopNotice {
   public func evaluate() {
     timer?.cancel()
     timer = nil
+    // Unknown (no gate result yet): neither notify nor forget the last notice.
+    guard source.certState() != nil else { return }
     guard stopped else {
       lastNotifiedAt = nil
       return

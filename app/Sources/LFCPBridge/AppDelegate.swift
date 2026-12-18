@@ -77,8 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   let reminders = EventKitAccess()
   var firstRun: FirstRun?
   var stopNotice: StopNotice?
-  /// cert.state from the last Check report's manifest row (E-051 pushes it).
+  /// cert.state from the last check report's manifest row: Check's or the hourly hidden one.
   var lastCertState: String?
+  var certProbe: Timer?
   private var shownCheck = CheckWindow.State.closed
   private var shownExport = ExportWindow.State.closed
 
@@ -129,8 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
       source: self, clock: WallClock(), osVersion: osVersion,
       lastNotifiedAt: UserDefaults.standard.object(forKey: "stopNotifiedAt") as? Double,
       notify: postNotification)
+    notice.onChange = { UserDefaults.standard.set($0, forKey: "stopNotifiedAt") }
     stopNotice = notice
-    evaluateStopNotice()
+    // The stop notice must not wait for someone to open Check (A§9.3a): ask the host hourly.
+    certProbe = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+      self?.probeCertState()
+    }
     #if LFCP_TEST_HOOKS
       TestHooks.start(self)
     #endif
@@ -183,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     switch event {
     case .hello(let version, _):
       helloVersion = version
+      probeCertState()
     case .codeCheck(let id, let paths):
       // The write gate (A§9.1): Security.framework reads the bundle, off the main queue.
       let bundle = Bundle.main.bundleURL
@@ -426,11 +432,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
 
   func certState() -> String? { lastCertState }
 
-  func evaluateStopNotice() {
-    guard let notice = stopNotice else { return }
-    notice.evaluate()
-    UserDefaults.standard.set(notice.lastNotifiedAt, forKey: "stopNotifiedAt")
-  }
+  func evaluateStopNotice() { stopNotice?.evaluate() }
+
+  /// A check nobody sees: its manifest row carries cert.state (the host has no push of it).
+  func probeCertState() { supervisor.send(.check(autostart: loginItemState())) }
 
   /// Paste connection link… (A§4.1): the plugin's Copy link, handed over as if it were opened.
   func pasteLink() {

@@ -49,4 +49,20 @@ final class StopNoticeTests: XCTestCase {
     m.evaluate()
     XCTAssertEqual(count, 0)
   }
+
+  func testUnknownKeepsTheWeekAndEveryChangeIsReported() {
+    let cert = FakeCertState(nil)
+    let clock = FakeScheduler()
+    var saved: [TimeInterval?] = []
+    let n = StopNotice(source: cert, clock: clock, osVersion: "26.3", lastNotifiedAt: -24 * 3600) { _ in }
+    n.onChange = { saved.append($0) }
+    n.evaluate()
+    XCTAssertEqual(n.lastNotifiedAt, -24 * 3600)
+    XCTAssertTrue(clock.pending.isEmpty)
+    cert.state = "uncertified"
+    n.evaluate()
+    XCTAssertTrue(saved.isEmpty)
+    clock.advance(6 * 24 * 3600)
+    XCTAssertEqual(saved, [6 * 24 * 3600])
+  }
 }
