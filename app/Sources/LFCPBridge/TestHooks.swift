@@ -6,6 +6,7 @@
 //   report           write <logs>/test-hooks/report.json (status item, host, URLs, login item)
 //   pause, resume    the menu's Pause syncing / Resume syncing
 //   shutdown-update  quit with shutdown{reason:update}, as Sparkle's install will (E-056)
+// A fake-host.mjs put there before the start replaces the host (scripts/app/ax-test.sh).
 
 #if LFCP_TEST_HOOKS
   import AppKit
@@ -16,6 +17,17 @@
 
     static func directory(_ d: AppDelegate) -> URL {
       d.logs.appendingPathComponent("test-hooks", isDirectory: true)
+    }
+
+    /// node <logs>/test-hooks/fake-host.mjs instead of bridge.mjs, when the test put it there.
+    static func host(_ d: AppDelegate, _ config: ProcessHostLauncher.Config)
+      -> ProcessHostLauncher.Config
+    {
+      let fake = directory(d).appendingPathComponent("fake-host.mjs")
+      guard FileManager.default.fileExists(atPath: fake.path) else { return config }
+      var c = config
+      c.arguments = [fake.path]
+      return c
     }
 
     static func start(_ d: AppDelegate) {
