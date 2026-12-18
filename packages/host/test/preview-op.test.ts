@@ -1,6 +1,7 @@
-// E-033.2 L2: the `preview` op through a profile-validating `C` (A§6.1): `bindings/<X>` with state
-// "preview" before any binding row, kept across a restart, and without Turn on on an uncertified
-// OS (A§9.1).
+// E-033.2: the `preview` op of a ControlClient over a profile-validating `C` in memory (A§6.1):
+// `bindings/<X>` with state "preview" before any binding row, kept across a reopen of the store,
+// and without Turn on on an uncertified OS (A§9.1). L2, through the run process's wiring against
+// the reference server, is preview-op.live.test.ts.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -225,7 +226,7 @@ const expected = () =>
     existingLists: ["LFCP · Work", "Groceries"],
   });
 
-describe("E-033.2 L2: preview publishes bindings/<X> before any binding row (A§6.1)", () => {
+describe("E-033.2: preview publishes bindings/<X> before any binding row (A§6.1)", () => {
   it("state preview with planHash, counts, examples and labels; C admits it", async () => {
     const c = replicaC();
     const src = source();
@@ -354,7 +355,7 @@ describe("E-033.2 L2: preview publishes bindings/<X> before any binding row (A§
   });
 });
 
-describe("E-033.2 L2: an uncertified OS (A§9.1)", () => {
+describe("E-033.2: an uncertified OS (A§9.1)", () => {
   it("the preview is published without Turn on; once certified, Turn on is offered", async () => {
     const c = replicaC();
     const gate = { current: { writes: false, state: "uncertified" } as TurnOnGate };
@@ -379,7 +380,7 @@ describe("E-033.2 L2: an uncertified OS (A§9.1)", () => {
   });
 });
 
-describe("E-033.2 L2: the preview C shows is the one applied (§4 SC7)", () => {
+describe("E-033.2: the preview C shows is the one applied (§4 SC7)", () => {
   it("a long section title and long example titles stay within the entry's 4 KiB", async () => {
     const c = replicaC();
     const wide = "😀".repeat(200);

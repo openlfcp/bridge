@@ -69,9 +69,9 @@ jobs:
       - run: pnpm build
       - run: pnpm test
 
-  # T§2: L2 of the base connection (E-031), the menu (E-008) and the connection budget (E-032)
-  # on every PR, against the reference server at server.lock; LFCP_REQUIRE_LIVE=1 makes a
-  # missing server a failure, never a skip.
+  # T§2: L2 of the base connection (E-031), the menu (E-008), the connection budget (E-032) and the
+  # preview op (E-033.2) on every PR, against the reference server at server.lock;
+  # LFCP_REQUIRE_LIVE=1 makes a missing server a failure, never a skip.
   live-connect:
     runs-on: ubuntu-latest
     env:
@@ -122,3 +122,6 @@ jobs:
       - run: pnpm vitest run packages/host/test/budget.live.test.ts
       # E-032: pair-section — the 8-section cap, a pairing under a 429 storm.
       - run: pnpm vitest run packages/host/test/pair-section.live.test.ts
+      # E-033.2: the preview op through the run process's wiring — published, kept across a
+      # restart, without Turn on on an uncertified OS.
+      - run: pnpm vitest run packages/host/test/preview-op.live.test.ts
