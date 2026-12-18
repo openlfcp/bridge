@@ -55,6 +55,7 @@ import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-sect
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
 import { Questions } from "../control/questions.js";
 import { retryHelperOp } from "../control/retry-helper.js";
+import { resumeBindingOp, turnOffOp } from "../control/turn-off-op.js";
 import { turnOnOp } from "../control/turn-on-op.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
@@ -530,6 +531,17 @@ export function hostControl(o: {
         throw e;
       }),
   });
+  // Turn off / Turn on of a binding (A§6.3).
+  const toggle = {
+    db,
+    journal,
+    shown: (ref: string) => {
+      const st = (control.state()?.bindings[ref] as { state?: unknown } | undefined)?.state;
+      return typeof st === "string" ? st : undefined;
+    },
+    pass: (b: string) => o.process()?.passInBackground(b),
+    ...(o.now === undefined ? {} : { now: o.now }),
+  };
   const client: ControlClient = new ControlClient({
     db,
     installation: o.ports.id,
@@ -587,6 +599,8 @@ export function hostControl(o: {
         instanceId: o.service.instance,
         ...(o.stopped === undefined ? {} : { stopped: o.stopped }),
       }),
+      "turn-off": turnOffOp(toggle),
+      "resume-binding": resumeBindingOp(toggle),
       "retry-helper": retryHelperOp({
         db,
         pass: (b, before) => o.process()?.passInBackground(b, before),
