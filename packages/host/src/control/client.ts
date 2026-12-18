@@ -720,10 +720,16 @@ export class ControlClient {
     this.#running.set(row.id, p);
   }
 
-  /** The request of a menu row (`retry`), again from control_exec: after a repeat, a restart. */
+  /** The request of a menu row (`retry`, `remove`), again from control_exec: after a repeat, a restart. */
   #menuRequestOf(row: ExecRow): ServiceControlRequest | undefined {
     if (row.author !== MENU_AUTHOR || row.op === null || row.generation === null) return undefined;
-    const b = (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
+    // A Remove goes on after its unbind (until `C` shows its lifecycle): a removed row too.
+    const b =
+      row.op === "remove"
+        ? (this.#o.db
+            .prepare("SELECT resource_id AS r FROM bindings WHERE id = ?")
+            .get(row.binding) as { r: string } | undefined)
+        : (this.#bindings() as BindingRow[]).find((r) => r.id === row.binding);
     return b === undefined
       ? undefined
       : this.#menuRequest(row.op, b.r, row.generation, row.receivedAt);

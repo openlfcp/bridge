@@ -335,4 +335,23 @@ describe("E-034.2: Remove from Reminders (A§6.3, B19)", () => {
     expect((c.event(r1) as { detail?: string }).detail).toBeUndefined();
     expect(state()).toBe("removed");
   });
+
+  it("the menu's Remove ends once C shows the lifecycle, after the binding is removed", async () => {
+    const { c, cc, settle, ref } = await setup();
+    const out = cc.remove("b", false);
+    await settle();
+    await settle();
+    expect(await out).toMatchObject({ state: expect.any(String) });
+    expect(state()).toBe("removed");
+    expect(c.port.state()?.lifecycle).toMatchObject({ bindings: [{ binding: ref }] });
+    expect(
+      b.db.prepare("SELECT phase, ended_at IS NOT NULL AS ended FROM lifecycle_ops").get(),
+    ).toEqual({
+      phase: "done",
+      ended: 1,
+    });
+    expect(
+      b.db.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM control_exec").get(),
+    ).toEqual({ state: "applied", ended: 1 });
+  });
 });
