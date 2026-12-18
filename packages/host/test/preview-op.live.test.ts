@@ -37,7 +37,6 @@ import {
   dataEpoch,
   generateObjectId,
   generateResourceId,
-  type ResourceId,
   toBase64url,
   toHex,
 } from "@openlfcp/core";
