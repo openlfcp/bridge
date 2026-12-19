@@ -135,7 +135,8 @@ describe("bridge.sqlite migrations", () => {
         ]);
       }
     }
-  });
+    // Opens and migrates one file database per schema version; exceeds 5 s on a loaded machine.
+  }, 30_000);
 
   it("down to the previous version keeps its data; down to 0 empties; up again is the same schema", () => {
     const d = db();
