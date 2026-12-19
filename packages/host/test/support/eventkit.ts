@@ -44,8 +44,23 @@ export function l3Skip(): string | undefined {
   return why;
 }
 
-/** One command of the person app, through LaunchServices; its JSON answer. */
+/**
+ * One command of the person app, through LaunchServices; its JSON answer. The person app is a
+ * separate process, so an item the helper just wrote can be unknown to its store for a moment:
+ * "no reminder" / "no LFCP … list" answers are asked again for a few seconds.
+ */
 async function person(...args: string[]): Promise<Record<string, unknown>> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await personOnce(...args);
+    } catch (e) {
+      if (attempt >= 5 || !/"error":"no (reminder|LFCP)/.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
+async function personOnce(...args: string[]): Promise<Record<string, unknown>> {
   const dir = mkdtempSync(join(tmpdir(), "lfcp-l3-person-"));
   try {
     const out = join(dir, "out.json");
