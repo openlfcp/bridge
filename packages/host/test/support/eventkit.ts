@@ -157,6 +157,8 @@ export interface EventKitRig extends BridgeRig {
   }): void;
   /** The list's reminders, as the helper reads them now. */
   items(): Promise<readonly AppleItem[]>;
+  /** The reminders of another list (e.g. one the person moved reminders to), as the helper reads them now. */
+  itemsOf(list: string): Promise<readonly AppleItem[]>;
   /** Waits until the helper reads what `ok` expects (another process's save reaches it a little later). */
   until(ok: (items: readonly AppleItem[]) => boolean, what: string): Promise<readonly AppleItem[]>;
 }
@@ -346,6 +348,7 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
         (await person("create", list.id, title, ...(due === undefined ? [] : [due]))).id as string,
     },
     items,
+    itemsOf: async (id) => (await transport.snapshot(id as ListRef)).items,
     until: (ok, what) => until(items, ok, what),
     async restart() {
       await transport.close();

@@ -105,6 +105,10 @@ describe.skipIf(skip !== undefined)("T§3 R3-1b on EventKit (L3)", { timeout: 30
       const inDest = async () =>
         Promise.all(moved.map(async (id) => ({ id, ...(await rig.person.show(id)) })));
       const movedBefore = await inDest();
+      // Their full items too (bridge task URL, due date, recurrence), as the helper reads them.
+      const destItems = async () => stable(await rig.itemsOf(dest));
+      const destBefore = await destItems();
+      expect(destBefore.map((x) => x.ref.id).sort()).toEqual([...moved].sort());
       movedBefore.forEach((m, k) => {
         expect(m.list).toBe(dest);
         expect(m).toMatchObject({ ...shown[k], list: dest });
@@ -128,6 +132,7 @@ describe.skipIf(skip !== undefined)("T§3 R3-1b on EventKit (L3)", { timeout: 30
       expect((await bb.sync()).prepared).toEqual([]);
       expect(stable(await rig.items())).toEqual(before);
       expect(await inDest()).toEqual(movedBefore);
+      expect(await destItems()).toEqual(destBefore);
     },
   );
 
