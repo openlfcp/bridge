@@ -217,6 +217,66 @@
       "title": "Support smoke: update N to N+1",
       "source": "A§7.3, T§4 step 3",
       "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-QUARANTINE-ACCEPT-CREATE",
+      "title": "Support smoke: a lost create answer, quarantine list shows the intent, quarantine accept finds the reminder by the link URL and links it",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-MARKER-RETRY-RESOLVE",
+      "title": "Support smoke: bind --retry-marker is refused with marker_exists and prints the marker id, bind --resolve-marker makes the binding active",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-QUARANTINE-IGNORE",
+      "title": "Support smoke: quarantine ignore",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-MIGRATE-STATUS",
+      "title": "Support smoke: migrate status",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-SAFE-MODE-RESET",
+      "title": "Support smoke: safe-mode reset is refused while doctor sees the cause and works after it is gone",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-NO-EXTERNAL-ID-REFUSAL",
+      "title": "Support smoke: a candidate without externalId stays a refusal",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-SUPPORT-JOURNAL-AUTHOR",
+      "title": "Support smoke: each support command is journaled with the author support CLI",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-CLI-OPENS-APP",
+      "title": "Support smoke: with the app stopped the CLI starts it through open -b and runs the same command",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-CLI-NO-HELPER",
+      "title": "Support smoke: the CLI never spawns the helper itself (process tree)",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
+    },
+    {
+      "id": "SMOKE-SUPPORT-SERIALIZED",
+      "title": "Support smoke: a pass and a support command run serialized, never two executors of one intent",
+      "source": "A§7.3, T§3 R3-3",
+      "levels": ["L6"]
     }
   ]
 }
