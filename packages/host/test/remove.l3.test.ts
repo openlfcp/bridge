@@ -208,6 +208,17 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
       expect(state()).toEqual({ state: "removed" });
       await rig.until((items) => !items.some((i) => i.linkUrl === url), "the marker retired");
       expect(c.port.state()?.lifecycle).toMatchObject({ op: "remove" });
+
+      // Inert: the intent x1 is kept, never sent again, not by a recovery either.
+      const intentState = () =>
+        (bb.db.prepare("SELECT state FROM intents WHERE id = 'x1'").get() as { state: string })
+          .state;
+      const kept = intentState();
+      expect(await bb.e.run("x1")).toMatchObject({ kind: "skipped" });
+      expect(await bb.e.recoverAll()).toEqual(
+        expect.not.arrayContaining([expect.objectContaining({ kind: "applied" })]),
+      );
+      expect(intentState()).toBe(kept);
     },
   );
 });
