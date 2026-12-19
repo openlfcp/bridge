@@ -73,7 +73,7 @@ users.**
 ## Limits
 
 - **One bridge per Apple ID.** A second bridge is detected and stops (hold `foreign_bridge`); nothing
-  locks. Moving to another Mac: [replacing the Mac](docs/guides/replacing-the-mac.md).
+  locks. Moving to another Mac: remove the Mac in Obsidian (the plugin's list of devices), uninstall the app on the old Mac, then install the app on the new one and connect it from the plugin. If a list is in the way, contact support.
 - **Only the fields in [docs/fields.md](docs/fields.md) sync.** Tags, subtasks, flags, images,
   attachments and scheduled dates do not.
 - **A personal time or alarm wins** over clearing the due date: that becomes a question, not a write.
