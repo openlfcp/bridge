@@ -213,7 +213,7 @@ const dep = (
       o.published ??
       ((at) => {
         const l = cc.lifecycleShown();
-        return l?.op === "uninstall" && l.at === at;
+        return l?.op === "uninstall" && l.at === at && cc.writeState().pending === undefined;
       }),
     stop: () => {
       o.stop?.();
@@ -409,6 +409,21 @@ describe("E-035.1: the departure op (A§6.3)", () => {
     d.depart("uninstall", {});
     await until(settle, () => state() === "removed");
     expect(told.at(-1)?.state).toBe("removing");
+    d.depart("uninstall", { anyway: true });
+    await until(settle, () => told.at(-1)?.state === "done");
+    await d.stop();
+  });
+
+  it("an unreadable C does not stall Remove: its deadline and unbind run, anyway ends the wait", async () => {
+    const { proc, cc, settle, down } = await setup();
+    await proc.idle();
+    effecting();
+    down.on = true;
+    const { d, told } = dep(cc, { published: () => false });
+    d.depart("uninstall", { ack: true });
+    await settle();
+    now = T0 + REMOVE_WAIT_MS;
+    await until(settle, () => state() === "removed");
     d.depart("uninstall", { anyway: true });
     await until(settle, () => told.at(-1)?.state === "done");
     await d.stop();

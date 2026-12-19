@@ -426,6 +426,9 @@ export class ControlClient {
     const s = this.#o.port.state();
     if (s === undefined) {
       if (extra.length > 0) throw new Error("C is not synchronised");
+      // The host's own menu ops (Remove) do not need `C`: they go on, so their deadline and unbind run.
+      for (const row of this.#exec.open())
+        if (row.author === MENU_AUTHOR) this.#run(row, undefined);
       return;
     }
     this.#sync(s);
