@@ -18,6 +18,9 @@ final class IPCTests: XCTestCase {
       (.check(autostart: .requiresApproval), ["cmd": "check", "autostart": "requiresApproval"]),
       (.export(path: "/Users/x/Desktop/d.zip"), ["cmd": "export", "path": "/Users/x/Desktop/d.zip"]),
       (.remove(bindingId: "b1", ack: true), ["cmd": "remove", "bindingId": "b1", "ack": true]),
+      (.depart(op: .uninstall, ack: false, anyway: false), ["cmd": "depart", "op": "uninstall"]),
+      (.depart(op: .disconnect, ack: true, anyway: false), ["cmd": "depart", "op": "disconnect", "ack": true]),
+      (.depart(op: .uninstall, ack: false, anyway: true), ["cmd": "depart", "op": "uninstall", "anyway": true]),
       (.shutdown(.update), ["cmd": "shutdown", "reason": "update"]),
       (.shutdown(.quit), ["cmd": "shutdown", "reason": "quit"]),
       (.shutdown(.logout), ["cmd": "shutdown", "reason": "logout"]),
@@ -29,6 +32,41 @@ final class IPCTests: XCTestCase {
       let expected = fields.merging(["v": 1, "id": "7"]) { a, _ in a }
       XCTAssertEqual(NSDictionary(dictionary: decode(line)), NSDictionary(dictionary: expected), line)
     }
+  }
+
+  func testDepartureEventsAndTheUnresolvedWorkRefusal() {
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"uninstall","state":"lifecycle"}"#),
+      .departure(op: .uninstall, state: .lifecycle))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"disconnect","state":"done"}"#),
+      .departure(op: .disconnect, state: .done))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"unresolved","counts":{"effecting":1}}"#),
+      .departure(op: .uninstall, state: .unresolved, counts: ["effecting": 1]))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"done","sections":["#
+          + #"{"binding":"b1","listTitle":"LFCP · Home","markerRetired":false,"reason":"no_marker"},"#
+          + #"{"binding":"b2","listTitle":null,"markerRetired":true}]}"#),
+      .departure(
+        op: .uninstall, state: .done,
+        sections: [
+          DepartureSection(
+            binding: "b1", listTitle: "LFCP · Home", markerRetired: false, reason: "no_marker"),
+          DepartureSection(binding: "b2", listTitle: nil, markerRetired: true),
+        ]))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"later","state":"done"}"#),
+      .unknown(type: "departure"))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"reply","id":"4","ok":false,"error":{"code":"failed","detail":"unresolved_work","data":{"a":1,"b":1}}}"#),
+      .unresolvedWork(id: "4", counts: ["a": 1, "b": 1]))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"5","ok":false,"error":{"code":"failed","detail":"x"}}"#),
+      .reply(id: "5", ok: false, errorCode: "failed"))
   }
 
   func testCodeIdentityLines() {
