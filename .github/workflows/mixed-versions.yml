@@ -5,9 +5,14 @@ name: mixed-versions
 # against the bridge. Automatic updates are switched on in a release (SUAutomaticallyUpdate = true,
 # scripts/app/package-app.sh SU_AUTO_UPDATE=1) only when this job is green: the packaging jobs of
 # app.yml and release.yml read its result. It fails when there is no such suite (vitest finds no
-# test file), so until the suites exist automatic updates stay off.
+# test file), so until the suites exist automatic updates stay off. The workflow itself stays green
+# in that case: the verdict is the output `green` ("1" or "0"), not the job result.
 on:
   workflow_call:
+    outputs:
+      green:
+        description: '"1" when the T§3 suites ran and passed, "0" otherwise'
+        value: ${{ jobs.mixed-versions.outputs.green }}
 
 permissions:
   contents: read
@@ -15,6 +20,8 @@ permissions:
 jobs:
   mixed-versions:
     runs-on: ubuntu-latest
+    outputs:
+      green: ${{ steps.suites.outputs.green }}
     steps:
       - uses: actions/checkout@v5
       # The TypeScript SDK, as in ci.yml (docs/devel/sdk-pin.md).
@@ -34,5 +41,12 @@ jobs:
       - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: T§3 suites (no suite is a failure)
-        run: pnpm exec vitest run mixed-versions
+      - name: T§3 suites (no suite counts as not green)
+        id: suites
+        run: |
+          if pnpm exec vitest run mixed-versions; then
+            echo "green=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "green=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::T§3 mixed-versions is not green (or absent): automatic updates stay off in the package"
+          fi

@@ -209,7 +209,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: macos-15
     outputs:
-      auto_update: ${{ needs.mixed-versions.result == 'success' && '1' || '0' }}
+      auto_update: ${{ needs.mixed-versions.outputs.green == '1' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v5
       # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
@@ -249,7 +249,7 @@ jobs:
         env:
           NODE_CACHE: ${{ runner.temp }}/node-cache
           BUILD_NUMBER: ${{ github.run_number }}
-          SU_AUTO_UPDATE: ${{ needs.mixed-versions.result == 'success' && '1' || '0' }}
+          SU_AUTO_UPDATE: ${{ needs.mixed-versions.outputs.green == '1' && '1' || '0' }}
         run: scripts/app/package-app.sh "$RUNNER_TEMP/out"
       - name: No test hooks in the release build
         run: scripts/app/check-no-test-hooks.sh "$RUNNER_TEMP/out/LFCP Bridge.app"
