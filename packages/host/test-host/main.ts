@@ -12,15 +12,19 @@
 //   and replies out, one JSON object a line. Once the run process runs, one more line of its own:
 //   {"v":1,"type":"test-host-ready","pid","state","server","gate","instance","version"}.
 // - Everything it writes is under --state: the data directory, its logs (HOME is never touched).
+// - Its own commands, `test-host.*` lines on stdin (commands.ts): `test-host.raise-hold` raises a
+//   guard question in C. Every other line goes to the shell's channel as it is.
 // - SIGTERM, SIGINT, `shutdown` or stdin closed: the host stops, exit 0.
 // - Exit 2: bad arguments or the server does not answer /health.
 
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { FakeStore, FakeTransport } from "@openlfcp/bridge-reminders/fake";
 import { initializeAutomerge } from "@openlfcp/shared-objects";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../src/bootstrap.js";
 import { main, VERSION } from "../src/commands.js";
 import { DatabaseKV, machineRuntime } from "../src/runtime.js";
+import { TestCommands } from "./commands.js";
 import { FAKE_TRANSPORT, fakeProcess, GATES, type TestGate } from "./process.js";
 
 export const READY = "test-host-ready";
@@ -84,12 +88,29 @@ async function testHost(argv: readonly string[]): Promise<number> {
   const store = new FakeStore();
   let instance = "";
   let ready = false;
-  return main(["run", "--app"], {
+  let commands: TestCommands | undefined;
+  // The shell's channel: stdin without the `test-host.*` lines, which are answered here.
+  const input = new PassThrough();
+  let rest = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    rest += chunk;
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      const reply = commands?.handle(line);
+      if (reply === undefined) input.write(`${line}\n`);
+      else process.stdout.write(`${reply}\n`);
+    }
+  });
+  process.stdin.on("end", () => input.end(rest === "" ? undefined : rest));
+  const code = await main(["run", "--app"], {
     out: err,
     err,
     runtime: async () => {
       const rt = await machineRuntime(env);
       instance = rt.config.bridgeInstanceId;
+      commands = new TestCommands(rt.db);
       return {
         ...rt,
         // Support commands open no helper either.
@@ -115,7 +136,7 @@ async function testHost(argv: readonly string[]): Promise<number> {
       };
     },
     app: {
-      input: process.stdin,
+      input,
       write: (line) => {
         process.stdout.write(`${line}\n`);
         if (ready) return;
@@ -139,6 +160,8 @@ async function testHost(argv: readonly string[]): Promise<number> {
     // No LaunchAgent of 0.5 here: run --app finds none to retire.
     launchAgent05: { path: join(a.state, "no-launch-agent.plist"), home: a.state },
   });
+  commands?.close();
+  return code;
 }
 
 process.exitCode = await testHost(process.argv.slice(2));
