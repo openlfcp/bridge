@@ -33,6 +33,7 @@ final class MenuModelTests: XCTestCase {
       enabled,
       [
         "Pause syncing", "Paste connection link…", "Check…", "Export diagnostics…", "Settings",
+        "Check for Updates…",
         "Disconnect from Obsidian…", "Uninstall…", "Quit LFCP Bridge",
       ])
   }
