@@ -9,13 +9,16 @@
 //   complete <id>              completes the reminder (completion date: now)
 //   reopen <id>                reopens it
 //   delete <id>                deletes it
-//   show <id>                  {"notes": …, "priority": …, "alarms": [seconds before…], "completed": …,
+//   show <id>                  {"list": its calendar id, "title": …, "notes": …, "priority": …, "alarms": [seconds before…], "completed": …,
 //                              "completionDate": "YYYY-MM-DD" (local) or null}
 //   create <calendar id> <title> [YYYY-MM-DD]
 //                              a new reminder in the list, with the due date if given: {"id": …}
 //   edit <id> key=value…       title=…, notes=…, priority=<0-9>, due=YYYY-MM-DD (the time of day stays),
 //                              time=HH:MM (a time on the due), alarm=<seconds before> (a relative
 //                              alarm), recur=daily|none
+//   create-list <title>        a new list (the title starts with "LFCP Verify · "): {"id": …}
+//   move <id> <calendar id>    moves the reminder to another "LFCP Verify · " list, as dragging it
+//                              there in Reminders does: {"id": …}
 //   delete-list <calendar id>  deletes the list ("LFCP Verify · …" or "LFCP · L3 …")
 //   cleanup                    deletes every list titled "LFCP Verify · …" or "LFCP · L3 …"
 
@@ -141,12 +144,27 @@ do {
       completionDate = f.string(from: d)
     }
     emit([
-      "ok": true, "notes": r.notes ?? "", "priority": r.priority, "completed": r.isCompleted,
+      "ok": true, "list": r.calendar.calendarIdentifier, "title": r.title ?? "",
+      "notes": r.notes ?? "", "priority": r.priority, "completed": r.isCompleted,
       "alarms": (r.alarms ?? []).map { -$0.relativeOffset }, "completionDate": completionDate,
     ])
   case "delete":
     try store.remove(reminder(arg), commit: true)
     emit(["ok": true])
+  case "create-list":
+    guard arg.hasPrefix(prefix) else { fail("create-list: the title must start with \(prefix)") }
+    let c = EKCalendar(for: .reminder, eventStore: store)
+    c.title = arg
+    guard let source = store.defaultCalendarForNewReminders()?.source else { fail("no source") }
+    c.source = source
+    try store.saveCalendar(c, commit: true)
+    emit(["ok": true, "id": c.calendarIdentifier])
+  case "move":
+    guard args.count > 2 else { fail("move <id> <calendar id>") }
+    let r = reminder(arg)
+    r.calendar = verificationList(args[2])
+    try store.save(r, commit: true)
+    emit(["ok": true, "id": r.calendarItemIdentifier])
   case "delete-list":
     guard let c = store.calendar(withIdentifier: arg), ours(c) else {
       fail("no \(prefix)or \(turnOnPrefix)list \(arg)")
