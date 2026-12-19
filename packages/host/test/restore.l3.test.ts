@@ -122,4 +122,35 @@ describe.skipIf(skip !== undefined)("T§3 R3-1b on EventKit (L3)", { timeout: 30
       ]);
     },
   );
+
+  scenarioIt(
+    "S06-RESTORE-SECOND-HOLD",
+    "Restore waits behind a second hold: nothing done until it is lifted, then the same pass goes",
+    async () => {
+      const rig = await eventKitRig("R3-1b second hold");
+      const { bb, tasks, byTitle } = await linked(rig, 12);
+      for (let k = 0; k < 8; k++) await rig.person.complete(byTitle.get(`T${k}`)?.ref.id as string);
+      await rig.until((i) => i.filter((x) => x.completed).length === 8, "8 completed");
+      expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_status"] });
+      restore(bb, "guard_mass_status", "prefer_lfcp_status");
+
+      // A second hold arrives before the answered pass: nothing is written, the answer waits.
+      new Holds(bb.db).set("b", "ownership_lost");
+      expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["ownership_lost"] });
+      expect(rows(bb, "SELECT state, outcome FROM authorizations")).toEqual([
+        { state: "pending", outcome: null },
+      ]);
+      expect((await rig.items()).filter((i) => i.completed)).toHaveLength(8);
+
+      // Lifted: the same pass carries the 8 writes and consumes the authorization.
+      new Holds(bb.db).lift("b", "ownership_lost");
+      const r = await bb.sync();
+      expect(r.prepared).toHaveLength(8);
+      expect(rows(bb, "SELECT state, outcome FROM authorizations")).toEqual([
+        { state: "consumed", outcome: "consumed" },
+      ]);
+      await rig.until((i) => i.every((x) => !x.completed), "all 12 open");
+      for (const t of tasks) expect(bb.now(t.id).status).toBe("todo");
+    },
+  );
 });

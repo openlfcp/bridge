@@ -10,7 +10,9 @@ import { toBase64url, toHex } from "@openlfcp/core";
 import { afterEach, describe, expect } from "vitest";
 import {
   ControlClient,
+  Holds,
   Journal,
+  REMOVE_WAIT_MS,
   type RemoveProcess,
   removedLifecycle,
   removeOp,
@@ -31,6 +33,51 @@ afterEach(async () => {
   await b?.close();
   b = undefined;
 });
+
+/** The client over `c` whose Remove runs through `process` on the L3 binding. */
+function removeClient(
+  bb: Bridge,
+  process: RemoveProcess,
+  c: ReturnType<typeof replicaC>,
+  now: () => number,
+) {
+  return new ControlClient({
+    db: bb.db,
+    installation: "i",
+    port: c.port,
+    lifecycle: () => removedLifecycle(bb.db, "i", now()),
+    ops: {
+      remove: removeOp({
+        db: bb.db,
+        journal: new Journal(bb.db),
+        process: () => process,
+        instanceId: INSTANCE,
+        published: (r, generation) =>
+          (
+            (
+              c.port.state()?.lifecycle as {
+                bindings?: { binding?: string; generation?: number }[];
+              }
+            )?.bindings ?? []
+          ).some((x) => x.binding === r && x.generation === generation),
+        now,
+      }),
+    },
+    service: () => ({
+      instance: INSTANCE,
+      kind: "reminders",
+      label: "L3 Mac",
+      platform: "macos",
+      app: "0.6.0",
+      artifactSliceId: "",
+      macos: "15.0",
+      cert: { state: "certified", manifestSeq: 0, certTestMode: false },
+      capacity: { sections: 1, max: 8, devicesFree: 7 },
+    }),
+    status: () => ({ state: "running" }),
+    now,
+  });
+}
 
 describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout: 300_000 }, () => {
   scenarioIt(
@@ -66,42 +113,7 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
       let now = Date.now();
       const ref = toBase64url(bb.R as unknown as Uint8Array);
       const c = replicaC(now, ref);
-      const cc = new ControlClient({
-        db: bb.db,
-        installation: "i",
-        port: c.port,
-        lifecycle: () => removedLifecycle(bb.db, "i", now),
-        ops: {
-          remove: removeOp({
-            db: bb.db,
-            journal: new Journal(bb.db),
-            process: () => process,
-            instanceId: INSTANCE,
-            published: (r, generation) =>
-              (
-                (
-                  c.port.state()?.lifecycle as {
-                    bindings?: { binding?: string; generation?: number }[];
-                  }
-                )?.bindings ?? []
-              ).some((x) => x.binding === r && x.generation === generation),
-            now: () => now,
-          }),
-        },
-        service: () => ({
-          instance: INSTANCE,
-          kind: "reminders",
-          label: "L3 Mac",
-          platform: "macos",
-          app: "0.6.0",
-          artifactSliceId: "",
-          macos: "15.0",
-          cert: { state: "certified", manifestSeq: 0, certTestMode: false },
-          capacity: { sections: 1, max: 8, devicesFree: 7 },
-        }),
-        status: () => ({ state: "running" }),
-        now: () => now,
-      });
+      const cc = removeClient(bb, process, c, () => now);
 
       const rid = c.ask("remove", {}, { generation: 0 });
       for (let i = 0; i < 10 && c.event(rid)?.state !== "applied"; i++) {
@@ -127,6 +139,86 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
       // The marker stays: the helper with access still reads it in the list.
       const items = await rig.items();
       expect(items.filter((i) => i.linkUrl === url)).toHaveLength(1);
+    },
+  );
+
+  scenarioIt(
+    "S06-REMOVE-UNRESOLVED",
+    "Remove with an effect in flight: rejected{unresolved_work}; after the ack the marker is retired",
+    async () => {
+      const rig = await eventKitRig("Remove unresolved");
+      const bb = await bridge({ rig });
+      b = bb;
+      const url = markerUrl(INSTANCE, toHex(bb.R));
+      const made = await rig.transport.apply({
+        opKey: randomUUID(),
+        kind: "marker_create",
+        list: rig.list.id,
+        markerUrl: url,
+      });
+      expect(made.ok).toBe(true);
+      await rig.until((items) => items.some((i) => i.linkUrl === url), "the marker");
+      // An effect started and not ended (a crash between its start and its outcome).
+      bb.db
+        .prepare(
+          `INSERT INTO intents (id, binding_id, task_id, installation_id, direction, kind, fields_json,
+             basis_json, payload_json, operation_id, state, created_at)
+           VALUES ('x1', 'b', 't-x1', 'i', 'to_apple', 'update', '[]', '{}', '{}', 'op', 'effecting', ?)`,
+        )
+        .run(new Date().toISOString());
+
+      const process: RemoveProcess = {
+        exclusive: (fn) => fn(),
+        transport: rig.transport,
+        writesChanged: async () => {},
+      };
+      let now = Date.now();
+      const c = replicaC(now, toBase64url(bb.R as unknown as Uint8Array));
+      const cc = removeClient(bb, process, c, () => now);
+      const tick = async () => {
+        await cc.tick();
+        await new Promise((r) => setTimeout(r, 100));
+        now += 1_000;
+      };
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await tick();
+      };
+      const state = () => bb.db.prepare("SELECT state FROM bindings WHERE id = 'b'").get();
+
+      const r1 = c.ask("remove", {}, { generation: 0 });
+      await settle();
+      // The hold at once; the started effect is waited for, not decided before the deadline.
+      expect(new Holds(bb.db).has("b", "user_off")).toBe(true);
+      expect(c.event(r1)).toMatchObject({ state: "executing" });
+      now += REMOVE_WAIT_MS;
+      await settle();
+      const ev = c.event(r1) as { state: string; code?: string; detail?: string };
+      expect(ev).toMatchObject({ state: "rejected", code: "unresolved_work" });
+      expect(JSON.parse(ev.detail ?? "{}")).toMatchObject({ effecting: 1, prepared: 0 });
+      expect(state()).toEqual({ state: "active" });
+      expect((await rig.items()).filter((i) => i.linkUrl === url)).toHaveLength(1);
+
+      // The ack goes on: the binding removed, the marker retired in the real list, C.lifecycle.
+      // The effect is still unsettled; the ack's own wait ends at its deadline, then it goes on.
+      const r2 = c.ask("remove", { ack: true }, { generation: 0 });
+      await settle();
+      now += REMOVE_WAIT_MS;
+      for (let i = 0; i < 10 && c.event(r2)?.state !== "applied"; i++) await tick();
+      expect(c.event(r2)).toMatchObject({ state: "applied" });
+      expect(state()).toEqual({ state: "removed" });
+      await rig.until((items) => !items.some((i) => i.linkUrl === url), "the marker retired");
+      expect(c.port.state()?.lifecycle).toMatchObject({ op: "remove" });
+
+      // Inert: the intent x1 is kept, never sent again, not by a recovery either.
+      const intentState = () =>
+        (bb.db.prepare("SELECT state FROM intents WHERE id = 'x1'").get() as { state: string })
+          .state;
+      const kept = intentState();
+      expect(await bb.e.run("x1")).toMatchObject({ kind: "skipped" });
+      expect(await bb.e.recoverAll()).toEqual(
+        expect.not.arrayContaining([expect.objectContaining({ kind: "applied" })]),
+      );
+      expect(intentState()).toBe(kept);
     },
   );
 });
