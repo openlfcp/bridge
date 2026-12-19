@@ -115,7 +115,24 @@ jobs:
           NODE_CACHE: ${{ runner.temp }}/node-cache
           BUILD_NUMBER: ${{ github.run_number }}
           SU_AUTO_UPDATE: ${{ needs.mixed-versions.outputs.green == '1' && '1' || '0' }}
-        run: scripts/app/package-app.sh "$RUNNER_TEMP/out"
+          # Sparkle starts only with both in Info.plist (Updater.swift); the key is public (the
+          # repository variable holds what `appcast.mjs keygen` printed for the release key).
+          SU_FEED_URL: https://github.com/openlfcp/bridge/releases/latest/download/appcast.xml
+          SU_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          if [ "$MODE" = developer-id ]; then
+            : "${SU_PUBLIC_ED_KEY:?no SPARKLE_PUBLIC_ED_KEY (repository variable): the release would have no updater}"
+          fi
+          scripts/app/package-app.sh "$RUNNER_TEMP/out"
+      - name: Updater keys in Info.plist (developer-id)
+        if: env.MODE == 'developer-id'
+        run: |
+          plist="$RUNNER_TEMP/out/LFCP Bridge.app/Contents/Info.plist"
+          for k in SUFeedURL SUPublicEDKey; do
+            v="$(/usr/libexec/PlistBuddy -c "Print :$k" "$plist")"
+            [ -n "$v" ] || { echo "::error::$k is empty in Info.plist"; exit 1; }
+            echo "$k = $v"
+          done
       - name: No test hooks in the release build
         run: scripts/app/check-no-test-hooks.sh "$RUNNER_TEMP/out/LFCP Bridge.app"
       - name: Signature and designated requirement
