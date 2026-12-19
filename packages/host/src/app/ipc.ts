@@ -6,13 +6,15 @@
 //
 //   shell → host   {"v":1,"id":"7","cmd":"pause"}
 //                  pause · resume · answer{questionId,choice} · export{path} · remove{bindingId,ack?}
-//                  shutdown{reason} · openURL{url} · retry{bindingId} · check{autostart?}
+//                  depart{op,ack?,anyway?} · shutdown{reason} · openURL{url} · retry{bindingId} · check{autostart?}
 //                  legacyNoticeSeen: the 0.5 notice was closed (E-036)
 //                  codeIdentity{requestId, …}: the answer to codeCheck (A§9.1 (3)–(5), E-051b)
 //   host → shell   {"v":1,"type":"hello","version":"0.5.0","pid":123}          once, first
 //                  {"v":1,"type":"status","state":"running",…}
 //                  {"v":1,"type":"question",…,"counts":{…},"items":[…],"options":[…]}
 //                  {"v":1,"type":"needsAttention",…}
+//                  {"v":1,"type":"departure","op":"uninstall","state":"removing"}: an Uninstall or
+//                  Disconnect under way (A§6.3): removing · unresolved{counts} · lifecycle · done; told again at a restart
 //                  {"v":1,"type":"reply","id":"7","ok":true}  /  "ok":false,"error":{"code":…}
 //                  {"v":1,"type":"codeCheck","id":"c1","paths":[…]}: the write gate asks the shell
 //                  {"v":1,"type":"pairing","state":"code","code":"k7qm-…"}: the base connection
@@ -32,6 +34,12 @@ export const IPC_VERSION = 1;
 export const MAX_LINE = 64 * 1024;
 
 export const SHUTDOWN_REASONS = ["update", "quit", "logout"] as const;
+/** The departures of `depart` (control/depart-op.ts); here so that this file stays pure. */
+export const DEPART_OPS = ["uninstall", "disconnect"] as const;
+export type DepartOp = (typeof DEPART_OPS)[number];
+/** The phases of a departure the shell sees. */
+export type DepartState = "removing" | "unresolved" | "lifecycle" | "done";
+
 export type ShutdownReason = (typeof SHUTDOWN_REASONS)[number];
 
 export type Command =
@@ -40,6 +48,16 @@ export type Command =
   | { readonly cmd: "answer"; readonly questionId: string; readonly choice: string }
   | { readonly cmd: "export"; readonly path: string }
   | { readonly cmd: "remove"; readonly bindingId: string; readonly ack: boolean }
+  /**
+   * Uninstall… / Disconnect from Obsidian… (A§6.3, control/depart-op.ts): Remove on every section.
+   * `ack`: the one confirmation of unresolved work; `anyway`: «Remove anyway» while it waits for `C`.
+   */
+  | {
+      readonly cmd: "depart";
+      readonly op: DepartOp;
+      readonly ack: boolean;
+      readonly anyway: boolean;
+    }
   | { readonly cmd: "shutdown"; readonly reason: ShutdownReason }
   | { readonly cmd: "openURL"; readonly url: string }
   /** The menu's [Try again] (E-008, A§7.2): op retry-helper on the binding, the limits of E-043. */
@@ -108,6 +126,7 @@ export type Event =
       /** The question is gone (answered, or resolved by itself). */
       readonly resolved?: boolean;
     } & Omit<QuestionEvent, "resolved">)
+  | { readonly type: "departure"; readonly op: DepartOp; readonly state: DepartState }
   | {
       readonly type: "needsAttention";
       readonly bindingId: string;
@@ -249,6 +268,16 @@ export function parseCommand(line: string): Parsed {
       if (!nonEmpty(v.bindingId)) return bad("bindingId");
       if (v.ack !== undefined && typeof v.ack !== "boolean") return bad("ack");
       return done({ cmd: "remove", bindingId: v.bindingId, ack: v.ack === true });
+    case "depart":
+      if (!DEPART_OPS.includes(v.op as DepartOp)) return bad(`op: one of ${DEPART_OPS.join(", ")}`);
+      if (v.ack !== undefined && typeof v.ack !== "boolean") return bad("ack");
+      if (v.anyway !== undefined && typeof v.anyway !== "boolean") return bad("anyway");
+      return done({
+        cmd: "depart",
+        op: v.op as DepartOp,
+        ack: v.ack === true,
+        anyway: v.anyway === true,
+      });
     case "shutdown":
       if (!SHUTDOWN_REASONS.includes(v.reason as ShutdownReason))
         return bad(`reason: one of ${SHUTDOWN_REASONS.join(", ")}`);

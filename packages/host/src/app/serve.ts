@@ -20,6 +20,10 @@
 // | remove{bindingId,ack} | Remove from Reminders (A§6.3): op remove through the same          |
 // |                  | control_exec, replied at its outcome (past the wait): failed{unresolved_ |
 // |                  | work, data: counts} until a repeat with ack; ok{state, detail?: marker}  |
+// | depart{op,ack,anyway} | Uninstall / Disconnect from Obsidian (control/depart-op.ts): replied at  |
+// |                  | its admission, ok{op, state} or failed{unresolved_work, data: counts};    |
+// |                  | its phases come as `departure` events (told again after a restart); a     |
+// |                  | finished disconnect restarts the run process without the base installation|
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -409,6 +413,11 @@ export class AppHost {
         }
         this.#process = p;
         p.onQuestion?.((q) => this.#emit({ type: "question", ...q }));
+        p.onDeparture?.((e) => {
+          this.#emit({ type: "departure", ...e });
+          // The base installation is retired: the process opens the active ones only.
+          if (e.op === "disconnect" && e.state === "done") void this.#restartProcess();
+        });
         this.#o.log("app: run process started");
         this.#settle();
       } catch (e) {
@@ -548,6 +557,14 @@ export class AppHost {
           },
           (e) => this.#fail(id, "failed", failure(e)),
         );
+        return;
+      }
+      case "depart": {
+        const r = this.#process?.depart?.(c.op, { ack: c.ack, anyway: c.anyway });
+        if (r === undefined) this.#fail(id, "not_implemented", c.cmd);
+        else if (r.state === "rejected")
+          this.#fail(id, "failed", r.code ?? r.state, detailOf(r.detail));
+        else this.#ok(id, { op: r.op ?? c.op, state: r.state });
         return;
       }
       case "check":
