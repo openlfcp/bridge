@@ -128,3 +128,62 @@ jobs:
       # E-033.3: Turn on through the run process's wiring — the list under the free name, active
       # with strict 24 h; drift, an uncertified OS and an unknown outcome.
       - run: pnpm vitest run packages/host/test/turn-on-op.live.test.ts
+
+  # E-025a.3: the test host (docs/devel/test-host.md) on every runner — packed the way another
+  # repository packs it (scripts/test-host-pack.mjs: the SDK at sdk-ts.lock, install, the bundle),
+  # then started as a child process against the reference server at server.lock: the ready line,
+  # a connect over IPC, SIGTERM with no process or file left behind.
+  test-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
+      LFCP_REQUIRE_LIVE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - id: locks
+        run: |
+          echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
+          echo "sdk=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/server
+          ref: ${{ steps.locks.outputs.server }}
+          path: vendor/server-src
+      - id: sdk-rs-lock
+        run: echo "commit=$(jq -er .commit vendor/server-src/sdk-rs.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-rs
+          ref: ${{ steps.sdk-rs-lock.outputs.commit }}
+          path: vendor/sdk-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/server-src
+      - name: Build the server
+        working-directory: vendor/server-src
+        run: cargo build --release --locked -p lfcp-server
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.locks.outputs.sdk }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Pack the test host as a consumer does
+        run: node scripts/test-host-pack.mjs --sdk-ts vendor/sdk-ts-src --out build/test-host
+      - name: The pack runs outside the checkout
+        run: |
+          cp -R build/test-host "$RUNNER_TEMP/test-host"
+          cat "$RUNNER_TEMP/test-host/test-host.json"
+          set +e; node "$RUNNER_TEMP/test-host/bridge-test-host.mjs"; code=$?; set -e
+          test "$code" = 2
+      - run: pnpm vitest run packages/host/test/test-host.live.test.ts
