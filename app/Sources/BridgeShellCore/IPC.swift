@@ -28,6 +28,8 @@ public enum ShellCommand: Equatable, Sendable {
   case export(path: String)
   case remove(bindingId: String, ack: Bool)
   case shutdown(ShutdownReason)
+  /// The person closed the notice of 0.5's unbound bindings (U М1.5): not shown again.
+  case legacyNoticeSeen
   /// A lfcp-bridge:// URL, handed over as it came. It may carry a link secret: never log it.
   case openURL(String)
   /// The answer to the host's codeCheck{id} (the write gate, A§9.1 (3)–(5)).
@@ -37,6 +39,7 @@ public enum ShellCommand: Equatable, Sendable {
     switch self {
     case .pause: return "pause"
     case .resume: return "resume"
+    case .legacyNoticeSeen: return "legacyNoticeSeen"
     case .answer: return "answer"
     case .retry: return "retry"
     case .check: return "check"
@@ -52,7 +55,7 @@ public enum ShellCommand: Equatable, Sendable {
   public func line(id: String) -> String {
     var o: [String: Any] = ["v": IPC.version, "id": id, "cmd": name]
     switch self {
-    case .pause, .resume: break
+    case .pause, .resume, .legacyNoticeSeen: break
     case .check(let a): o["autostart"] = a?.rawValue
     case .retry(let b): o["bindingId"] = b
     case .answer(let q, let c):
@@ -193,6 +196,8 @@ public enum HostEvent: Equatable, Sendable {
   case codeCheck(id: String, paths: [String])
   /// The base connection (A§4.1): state code (with code), waiting, connected, failed (with reason).
   case pairing(state: String, code: String?, reason: String?)
+  /// A bridge of 0.5 was found and its `lists` bindings were unbound (E-036): U М1.5.
+  case legacy05(lists: Int)
   /// An obsidian://openlfcp-bridge callback for the shell to open (no secrets).
   case callback(url: String)
   /// A v1 line of a type (or a status state) this shell does not know: a newer host.
@@ -240,6 +245,9 @@ public enum HostEvent: Equatable, Sendable {
     case "pairing":
       guard let state = str("state") else { return nil }
       return .pairing(state: state, code: str("code"), reason: str("reason"))
+    case "legacy05":
+      guard let lists = o["lists"] as? Int else { return nil }
+      return .legacy05(lists: lists)
     case "callback":
       guard let url = str("url") else { return nil }
       return .callback(url: url)

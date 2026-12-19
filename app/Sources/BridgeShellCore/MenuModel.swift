@@ -46,7 +46,7 @@ public struct ShellState: Equatable {
       openQuestions[q.questionId] = q.resolved ? nil : q
     case .check(_, let report):
       certTestMode = report.rows["manifest"]?.certTestMode ?? false
-    case .hello, .reply, .codeCheck, .pairing, .callback, .unknown:
+    case .hello, .reply, .codeCheck, .pairing, .callback, .legacy05, .unknown:
       break
     }
   }

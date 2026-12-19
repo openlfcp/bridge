@@ -68,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   let checkPanel = PanelWindow(title: "Check", id: "check")
   let exportPanel = PanelWindow(title: "Export diagnostics", id: "export")
   let firstRunPanel = PanelWindow(title: "Welcome to LFCP Bridge", id: "first-run")
+  let legacyPanel = PanelWindow(title: "LFCP Bridge", id: "legacy-05")
+  let legacyNotice = LegacyNotice()
   let osVersion: String = {
     let v = ProcessInfo.processInfo.operatingSystemVersion
     return "\(v.majorVersion).\(v.minorVersion)"
@@ -121,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     checkPanel.onPress = { [weak self] in self?.press($0, from: self?.checkPanel) }
     exportPanel.onPress = { [weak self] in self?.press($0, from: self?.exportPanel) }
     firstRunPanel.onPress = { [weak self] in self?.press($0, from: self?.firstRunPanel) }
+    legacyPanel.onPress = { [weak self] in self?.press($0, from: self?.legacyPanel) }
     reminders.onAnswer = { [weak self] in self?.showFirstRun() }
     let run = FirstRun(access: reminders)
     firstRun = run
@@ -240,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     check.apply(event)
     export.apply(event)
     firstRun?.apply(event)
+    if case .legacy05 = event {
+      legacyNotice.apply(event)
+      legacyPanel.show(legacyNotice.text, legacyNotice.buttons)
+    }
     renderWindows()
     refresh()
   }
@@ -384,6 +391,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .proceed:
       firstRun?.proceed()
       showFirstRun()
+    case .acknowledgeLegacy05:
+      if let command = legacyNotice.acknowledge() { _ = supervisor.send(command) }
+      legacyPanel.close()
     case .showInFinder:
       if case .saved(let path) = export.state {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
