@@ -60,7 +60,9 @@ describe("appcast", () => {
 
   it("keygen and item agree on the key (CLI)", () => {
     const d = tmp();
-    const pub = execFileSync("node", [cli, "keygen", join(d, "k.pem")], { encoding: "utf8" }).trim();
+    const pub = execFileSync("node", [cli, "keygen", join(d, "k.pem")], {
+      encoding: "utf8",
+    }).trim();
     writeFileSync(join(d, "a.zip"), "zip bytes");
     const xml = execFileSync(
       "node",
@@ -73,7 +75,9 @@ describe("appcast", () => {
       format: "der",
       type: "spki",
     });
-    expect(verify(null, readFileSync(join(d, "a.zip")), key, Buffer.from(sig, "base64"))).toBe(true);
+    expect(verify(null, readFileSync(join(d, "a.zip")), key, Buffer.from(sig, "base64"))).toBe(
+      true,
+    );
     expect(xml).toContain('length="9"');
   });
 });

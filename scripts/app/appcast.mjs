@@ -15,7 +15,10 @@ import { pathToFileURL } from "node:url";
 
 /** SUPublicEDKey of a private key (PEM text or a KeyObject). */
 export function publicKeyOf(key) {
-  return createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
+  return createPublicKey(key)
+    .export({ format: "der", type: "spki" })
+    .subarray(-32)
+    .toString("base64");
 }
 
 /** sparkle:edSignature of an archive's bytes. */
