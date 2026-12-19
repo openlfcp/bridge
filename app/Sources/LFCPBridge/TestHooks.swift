@@ -6,6 +6,10 @@
 //   report           write <logs>/test-hooks/report.json (status item, host, URLs, login item)
 //   pause, resume    the menu's Pause syncing / Resume syncing
 //   shutdown-update  quit with shutdown{reason:update}, as Sparkle's install will (E-056)
+//   uninstall        Uninstall… and its [Uninstall] button (scripts/app/uninstall-test.sh)
+//   remove-anyway    the window's [Remove anyway] (no plugin is present in CI)
+// The removal's external tool calls (tccutil) are appended to <logs>/test-hooks/removal-run.log
+// (TestHooks.recordRun) before they run.
 // A fake-host.mjs put there before the start replaces the host (scripts/app/ax-test.sh).
 
 #if LFCP_TEST_HOOKS
@@ -40,8 +44,23 @@
       d.log.info("test hooks: on (L5 smoke build)")
     }
 
+    /// One line per external tool the removal runs: «<executable> <arguments>».
+    static func recordRun(_ executable: String, _ arguments: [String]) {
+      let dir = logsDirectory().appendingPathComponent("test-hooks", isDirectory: true)
+      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let file = dir.appendingPathComponent("removal-run.log")
+      let line = Data(([executable] + arguments).joined(separator: " ").appending("\n").utf8)
+      if let handle = try? FileHandle(forWritingTo: file) {
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
+      } else {
+        try? line.write(to: file)
+      }
+    }
+
     static func poll(_ d: AppDelegate, _ dir: URL) {
-      for name in ["report", "pause", "resume", "shutdown-update"] {
+      for name in ["report", "pause", "resume", "shutdown-update", "uninstall", "remove-anyway"] {
         let file = dir.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: file.path) else { continue }
         try? FileManager.default.removeItem(at: file)
@@ -50,6 +69,10 @@
         case "report": report(d)
         case "pause": d.perform(.pause)
         case "resume": d.perform(.resume)
+        case "uninstall":
+          d.perform(.uninstall)
+          d.press(.departureConfirm, from: d.departPanel)
+        case "remove-anyway": d.press(.departureRemoveAnyway, from: d.departPanel)
         default:
           d.terminateReason = .update
           NSApp.terminate(nil)
