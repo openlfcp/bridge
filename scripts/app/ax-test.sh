@@ -7,6 +7,8 @@
 #      the re-check succeeds (✓ Access to Reminders). The real system dialog is L7 (H-2).
 #   2. the status item's menu shows the fake host's section rows and question card; its answer
 #      button sends `answer` over IPC to the host, and the card goes away.
+#   3. Disconnect from Obsidian… in the menu opens U М4's confirmation; [Disconnect] sends
+#      `depart` op disconnect over IPC, the fake host's departure runs to done, and the app stays.
 #
 #   scripts/app/ax-test.sh <LFCP Bridge.app built with TEST_HOOKS=1> <work dir>
 set -euo pipefail
@@ -96,6 +98,27 @@ ok "the host got answer q1 accept over IPC"
 grep -qF "Add them" "$WORK/menu-after.txt" && fail "the card is still in the menu"
 grep -qF "LFCP · Home · Up to date" "$WORK/menu-after.txt" || fail "the Home row did not clear"
 ok "the answered card went away"
+
+echo "== 3. Disconnect from Obsidian… from the menu runs the departure against the fake host"
+"$AX" menu "$BID" "Disconnect from Obsidian…" >/dev/null || fail "pressing Disconnect from Obsidian…"
+"$AX" text "$BID" departure-text "Disconnect this Mac from Obsidian? Your lists stay." ||
+  fail "no Disconnect confirmation"
+ok "the confirmation of U М4"
+"$AX" press "$BID" Disconnect || fail "Disconnect"
+departed() { grep -q '"cmd":"depart"' "$HOOKS/commands.jsonl" 2>/dev/null; }
+for _ in $(seq 1 40); do departed && break; sleep 0.25; done
+departed || fail "the host got no depart"
+grep '"cmd":"depart"' "$HOOKS/commands.jsonl" |
+  jq -e 'select(.op == "disconnect" and (.ack | not) and (.anyway | not))' ||
+  fail "the depart is not a plain disconnect"
+ok "the host got depart disconnect over IPC"
+"$AX" text "$BID" departure-text "Done. This Mac was disconnected from Obsidian." ||
+  fail "the departure did not finish"
+ok "the departure finished"
+"$AX" press "$BID" OK || fail "OK"
+sleep 1
+pgrep -x "LFCP Bridge" >/dev/null || fail "the app ended after a disconnect"
+ok "the app keeps running after a disconnect"
 
 pkill -x "LFCP Bridge" || true
 echo "== AX: all checks passed"
