@@ -25,6 +25,9 @@ public final class DepartureFlow {
 
   public private(set) var phase: Phase = .idle
   /// The outcome of each section's Remove, as the host last told it (A§6.3).
+  /// Late unresolved work of an admitted departure: the host still waits for the acknowledgement,
+  /// so dismissing the prompt does not end it and the same menu choice restores it.
+  private var pending: (op: DepartOp, changes: Int)?
   public private(set) var sections: [DepartureSection] = []
   /// Called when the host reports an uninstall or a disconnect `done`.
   public var onHostDone: ((DepartOp) -> Void)?
@@ -50,6 +53,11 @@ public final class DepartureFlow {
   /// Uninstall… / Disconnect from Obsidian… in the menu.
   public func ask(_ op: DepartOp) {
     guard !isBusy else { return }
+    if let p = pending, p.op == op {
+      phase = .unresolved(op, changes: p.changes)
+      return
+    }
+    pending = nil
     sections = []
     phase = .confirming(op)
   }
@@ -60,7 +68,7 @@ public final class DepartureFlow {
     case .confirming(let op), .failed(let op, _):
       if isAppRemovalFailure { return nil }
       phase = .sending(op)
-      return .depart(op: op, ack: false, anyway: false)
+      return .depart(op: op, ack: pending?.op == op, anyway: false)
     case .unresolved(let op, _):
       phase = .sending(op)
       return .depart(op: op, ack: true, anyway: false)
@@ -76,7 +84,8 @@ public final class DepartureFlow {
   /// [Cancel] (or [OK] after the end).
   public func cancel() {
     switch phase {
-    case .confirming, .unresolved, .failed, .finished: phase = .idle
+    case .confirming, .unresolved, .failed: phase = .idle
+    case .finished: pending = nil; phase = .idle
     default: break
     }
   }
@@ -109,7 +118,7 @@ public final class DepartureFlow {
 
   // MARK: the shell's own removal (Removal.swift)
 
-  public func appRemovalStarted() { phase = .removingApp }
+  public func appRemovalStarted() { pending = nil; phase = .removingApp }
   public func appRemovalFinished() { phase = .finished(.uninstall) }
   public func appRemovalFailed() { phase = .failed(.uninstall, Self.couldNotFinish) }
 
@@ -120,7 +129,13 @@ public final class DepartureFlow {
     case .unresolvedWork(_, let counts):
       switch phase {
       case .sending(let op), .running(let op, _), .unresolved(let op, _):
-        phase = .unresolved(op, changes: counts.values.reduce(0, +))
+        let n = counts.values.reduce(0, +)
+        var late = pending != nil
+        if case .running = phase { late = true }
+        if late { pending = (op, n) }
+        phase = .unresolved(op, changes: n)
+      case .idle:
+        if let p = pending { pending = (p.op, counts.values.reduce(0, +)) }
       default: break
       }
     case .reply(_, let ok, _):
@@ -136,9 +151,16 @@ public final class DepartureFlow {
         let n = counts.values.reduce(0, +)
         // Without counts the refusal of the next depart brings the number; keep a known one.
         if n == 0, case .unresolved = phase { return }
+        if n == 0, let p = pending, p.op == op {
+          if case .idle = phase { return }
+          phase = .unresolved(op, changes: p.changes)
+          return
+        }
+        pending = (op, n)
         phase = .unresolved(op, changes: n)
         return
       }
+      pending = nil
       phase = .running(op, state)
       if state == .done {
         if op == .disconnect { phase = .finished(.disconnect) }

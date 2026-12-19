@@ -136,6 +136,34 @@ final class DepartureTests: XCTestCase {
     XCTAssertEqual(f.confirm(), .depart(op: .disconnect, ack: true, anyway: false))
   }
 
+  func testReopeningLateUnresolvedWorkRestoresTheConfirmation() {
+    for op in [DepartOp.uninstall, .disconnect] {
+      let f = DepartureFlow()
+      f.ask(op)
+      _ = f.confirm()
+      f.apply(.departure(op: op, state: .removing))
+      f.apply(.departure(op: op, state: .unresolved, counts: ["effecting": 2]))
+      f.cancel()
+      XCTAssertEqual(f.phase, .idle)
+      f.ask(op)
+      XCTAssertEqual(f.phase, .unresolved(op, changes: 2))
+      XCTAssertEqual(f.confirm(), .depart(op: op, ack: true, anyway: false))
+      f.apply(.departure(op: op, state: .lifecycle))
+      XCTAssertEqual(f.phase, .running(op, .lifecycle))
+    }
+  }
+
+  func testCancelledAdmissionRefusalIsNotPending() {
+    let f = DepartureFlow()
+    f.ask(.uninstall)
+    _ = f.confirm()
+    f.apply(.unresolvedWork(id: "1", counts: ["pending": 1]))
+    f.cancel()
+    f.ask(.uninstall)
+    XCTAssertEqual(f.phase, .confirming(.uninstall))
+    XCTAssertEqual(f.confirm(), .depart(op: .uninstall, ack: false, anyway: false))
+  }
+
   func testPartialOutcomesAreNamedBySection() {
     let f = DepartureFlow()
     f.ask(.uninstall)
