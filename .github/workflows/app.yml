@@ -98,7 +98,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the development app (native slice, ad-hoc, test hooks)
         run: TEST_HOOKS=1 scripts/app/build-dev-app.sh "$RUNNER_TEMP/app"
-      - name: L5 AX test (first run with TCC denied → allowed; the menu's answer over IPC)
+      - name: L5 AX test (first run with TCC denied → allowed; the menu's answer and Disconnect over IPC)
         run: scripts/app/ax-test.sh "$RUNNER_TEMP/app/LFCP Bridge.app" "$RUNNER_TEMP/ax"
       - name: Collect the logs
         if: always()

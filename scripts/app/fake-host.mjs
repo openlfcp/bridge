@@ -1,6 +1,7 @@
 // A fake host for the L5 AX test (scripts/app/ax-test.sh), speaking docs/reference/app-ipc-v1.md:
 // two sections (one partly synced, one with an import question), every command logged to
-// commands.jsonl next to this file and answered ok; an answer resolves its question.
+// commands.jsonl next to this file and answered ok; an answer resolves its question; a disconnect
+// (`depart` op disconnect) goes through removing → lifecycle → done.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -37,5 +38,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   appendFileSync(log, `${JSON.stringify(c)}\n`);
   emit({ type: "reply", id: c.id, ok: true });
   if (c.cmd === "answer" && c.questionId === "q1") emit({ ...question, resolved: true });
+  if (c.cmd === "depart" && c.op === "disconnect") {
+    for (const [i, state] of ["removing", "lifecycle", "done"].entries()) {
+      setTimeout(() => emit({ type: "departure", op: "disconnect", state }), 300 * (i + 1));
+    }
+  }
   if (c.cmd === "shutdown") process.exit(0);
 }
