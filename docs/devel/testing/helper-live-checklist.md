@@ -1,73 +1,82 @@
-# Helper: живая проверка EventKit (для владельца)
+# Helper: live EventKit check (for the owner)
 
-Что проверяется только на Mac с доступом к Напоминаниям (TCC нажимает человек). Остальное покрыто без TCC:
-- `helper/scripts/build.sh` — тесты HelperCore на memory-бэкенде;
-- `helper/scripts/smoke.mjs` — приложение целиком: `status`, `serve`, `open` + FIFO, выход при смерти host-pid.
+What can only be checked on a Mac with access to Reminders (a person clicks the TCC dialog). The rest
+is covered without TCC:
 
-Живой прогон пишет **только** в новый список `LFCP Verify · Helper <время>` (verification-режим, D-010 r4 §7.6). Реальные
-списки не трогаются: helper отказывает в записи вне `LFCP Verify · …`, это проверяется на шаге 2.
+- `helper/scripts/build.sh` — HelperCore tests on the memory backend;
+- `helper/scripts/smoke.mjs` — the whole app: `status`, `serve`, `open` + FIFO, exit when the host pid dies.
 
-## Команды (копипастой)
+The live run writes **only** to a new list, `LFCP Verify · Helper <time>` (verification mode, D-010 r4
+§7.6). Real lists are not touched: the helper refuses to write outside `LFCP Verify · …`, which check 2
+proves.
+
+## Commands
+
+Run from a checkout of this repository:
 
 ```sh
-cd ~/dev/openlfcp-work/mvp-0.5/bridge/helper
+cd helper
 scripts/build.sh
 scripts/sign-dev.sh --login-keychain
 node scripts/smoke.mjs
 node scripts/live-check.mjs
 ```
 
-- `scripts/sign-dev.sh --login-keychain` один раз создаёт в login keychain самоподписанный сертификат «LFCP Bridge Dev»
-  и подписывает им приложение. Без флага скрипт login keychain только читает: если сертификата нет, он останавливается.
-  При первой подписи macOS может спросить «codesign wants to use the key…» → **Always Allow**.
-- `live-check.mjs` запускает приложение через `open`, как это будет делать мост. При первом запуске появится диалог
-  «LFCP Reminders Helper» → Напоминания → **Разрешить**.
-- Ручные шаги выделены жёлтым, после каждого нужно нажать Enter. Ввод `s` + Enter пропускает шаг.
-- Результат — `helper/build/live-check-<время>.json`, его нужно передать обратно.
-- Без iPhone и ручных шагов: `node scripts/live-check.mjs --no-manual`.
+- `scripts/sign-dev.sh --login-keychain` creates the self-signed certificate "LFCP Bridge Dev" in the
+  login keychain once and signs the app with it. Without the flag the script only reads the login
+  keychain and stops if the certificate is missing. At the first signing macOS may ask "codesign wants
+  to use the key…" → **Always Allow**.
+- `live-check.mjs` starts the app through `open`, as the bridge does. The first run shows the dialog
+  "LFCP Reminders Helper" → Reminders → **Allow**.
+- Manual steps are highlighted in yellow; press Enter after each. `s` + Enter skips a step.
+- The result is `helper/build/live-check-<time>.json`; send it back.
+- Without an iPhone and manual steps: `node scripts/live-check.mjs --no-manual`.
 
-После прогона удали список «LFCP Verify · Helper …» в Reminders вручную: helper списки не удаляет.
+After the run, delete the list "LFCP Verify · Helper …" in Reminders by hand: the helper never deletes
+lists.
 
-## Что проверяет `live-check.mjs`
+## What `live-check.mjs` checks
 
-| # | Проверка | Как |
+| # | Check | How |
 |---|---|---|
-| 1 | Приложение — свой субъект TCC (родитель `launchd`), доступ выдан ему, а не Terminal | `ready.parentPath`, `access.request` |
-| 2 | Гейт записи: без `hello writes` → `writes_disabled`; в verification — только `LFCP Verify · …` | `lists.create` |
-| 3 | `lists.create`, повтор названия → `list_exists` | — |
-| 4 | create: `written` = прочитанное; идемпотентность по ссылке; полный снимок | `items.create`, `items.snapshot` |
-| 5 | update с текущим `rev`; устаревший → `conflict_changed`; `rev` из ответа = `rev` записи | `items.update`, `items.get` |
-| 6 | **Ручной.** Время 09:00, заметка и будильник, поставленные человеком, переживают смену даты мостом (B2, B15); `dueDate: null` → `personal_conflict` (B12) | iPhone + `items.update` |
-| 7 | **Ручной.** Ссылка моста лежит в `EKReminder.url`, а Reminders.app (iOS и macOS 26) это поле не показывает. Поле «URL» карточки — другое хранилище, и EventKit его не видит (R-023, F3). Скрипт проверяет, что можно наблюдать: (а) helper читает ссылку обратно; (б) `https://example.com`, вписанный человеком в поле «URL» карточки, ссылку не трогает; (в) `restoreUrl` при уже стоящей ссылке отвечает ok и ничего не пишет. В карточке ссылки не видно — это ожидаемо. `restoreUrl` на пустой ссылке и на чужом URL (`personal_conflict`) проверен в `helper/Tests/HelperCoreTests/WriteTests.swift`: из Напоминаний такое состояние не создать | iPhone + `items.get`, `items.restoreUrl` |
-| 8 | Маркеры: создание (выполненная запись), идемпотентность, retire только точного маркера | `markers.*` |
-| 9 | `EKEventStoreChanged` после своей записи и после правки с iPhone (задержка) | события `changed` |
-| 10 | **Ручной.** `sleep` / `wake` от NSWorkspace | сон Mac на ~30 с |
+| 1 | The app is its own TCC subject (parent `launchd`), and access was granted to it, not to Terminal | `ready.parentPath`, `access.request` |
+| 2 | The write gate: without `hello writes` → `writes_disabled`; in verification mode only `LFCP Verify · …` | `lists.create` |
+| 3 | `lists.create`; a repeated title → `list_exists` | — |
+| 4 | create: `written` equals what is read back; idempotent by link; a full snapshot | `items.create`, `items.snapshot` |
+| 5 | update with the current `rev`; a stale one → `conflict_changed`; the `rev` in the answer equals the record's `rev` | `items.update`, `items.get` |
+| 6 | **Manual.** A time of 09:00, a note and an alarm set by a person survive the bridge changing the date (B2, B15); `dueDate: null` → `personal_conflict` (B12) | iPhone + `items.update` |
+| 7 | **Manual (F3).** The bridge's link lives in `EKReminder.url`, and Reminders.app (iOS and macOS 26) does not show that field. The "URL" field on the reminder card is a different store that EventKit cannot see. The script checks what can be observed: (a) the helper reads the link back; (b) an `https://example.com` a person types into the card's "URL" field does not touch the link; (c) `restoreUrl` when the link is already there answers ok and writes nothing. The link is not visible on the card — expected, and the person-facing text says so ("The link in a reminder is used by LFCP Bridge; it doesn't open Obsidian"). `restoreUrl` on an empty link and on a foreign URL (`personal_conflict`) is covered in `helper/Tests/HelperCoreTests/WriteTests.swift`: Reminders cannot produce that state | iPhone + `items.get`, `items.restoreUrl` |
+| 8 | Markers: create (a completed item), idempotence, retire only the exact marker | `markers.*` |
+| 9 | `EKEventStoreChanged` after its own write and after an edit from the iPhone (with a delay) | `changed` events |
+| 10 | **Manual.** `sleep` / `wake` from NSWorkspace | put the Mac to sleep for ~30 s |
 
-## Дополнительно, вне скрипта
+In the automated scenario (`verification-run.md`, step 11) this check is the part that only a person
+can do: typing a URL into the card on the iPhone.
 
-1. **Подпись переживает пересборку (O6).** После успешного прогона выполни:
+## Beyond the script
+
+1. **The signature survives a rebuild (O6).** After a successful run:
    ```sh
    scripts/sign-dev.sh
    node scripts/live-check.mjs --no-manual
    ```
-   Второго диалога TCC быть не должно, первая проверка — `full Reminders access granted`. Если диалог появился —
-   записать: значит, TCC не принял стабильную подпись.
-2. **Stale-object, `-3002`, задержки, повторы** — прогон R-001 из спайка (у helper то же поведение EventKit):
-   ```sh
-   cd ~/dev/openlfcp-work/mvp-0.5/r-001
-   ./run-live.sh --move-test
-   ```
-   Для мостового гейта (§7.6) из его `results.json` важны три значения:
+   There must be no second TCC dialog, and the first check is `full Reminders access granted`. If a
+   dialog appears, record it: TCC did not accept the stable signature.
+2. **Stale object, `-3002`, delays, repeats** — the R-001 spike run (the helper has the same EventKit
+   behaviour). Three values of its `results.json` matter for the bridge's gate (§7.6):
    - `questions.alarms.staleObjectWrite.userNotesPreserved`;
    - `questions.alarms.notesUntouched`;
    - `questions.identity.timeline`.
-3. **TCC в настройках.** Системные настройки → Конфиденциальность и безопасность → Напоминания: там должен быть
-   «LFCP Reminders Helper», а не Terminal. Если выключить доступ при работающем helper, придёт событие `access_changed`.
+3. **TCC in Settings.** System Settings → Privacy & Security → Reminders must list "LFCP Reminders
+   Helper", not Terminal. Turning access off while the helper runs sends the `access_changed` event.
 
-## Что не проверяется нигде, кроме живого прогона
+## What is checked nowhere but in a live run
 
-- Что `requestFullAccessToReminders` из LSUIElement-приложения, запущенного через `open -g`, показывает диалог поверх окон.
-- Что `NSWorkspace` присылает `didWake` / `willSleep` процессу без окон (`NSApplication.shared`, `.accessory`).
-- Что EventKit сохраняет только изменённые свойства. При записи `title` / `priority` / `completed` / даты notes, время и
-  будильники не меняются (шаг 6, плюс stale-object из R-001).
-- `com.apple.reminderkit -3002`: по заказу не воспроизводится. Повтор с `reset()` проверен только unit-тестом политики.
+- That `requestFullAccessToReminders` from an LSUIElement app started with `open -g` shows its dialog
+  over other windows.
+- That `NSWorkspace` delivers `didWake` / `willSleep` to a process without windows
+  (`NSApplication.shared`, `.accessory`).
+- That EventKit saves only the changed properties: a `title` / `priority` / `completed` / date write
+  leaves notes, time and alarms alone (check 6, plus stale-object from R-001).
+- `com.apple.reminderkit -3002`: it cannot be reproduced on demand. A repeat with `reset()` is checked
+  only by a unit test of the policy.

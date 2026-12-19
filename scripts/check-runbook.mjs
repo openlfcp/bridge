@@ -43,6 +43,9 @@ export function cliOf(src) {
   const flags = new Set();
   for (const m of text.matchAll(/opts\.get\("([a-z-]+)"\)/g)) flags.add(m[1]);
   for (const m of text.matchAll(/"--([a-z][a-z-]*)"/g)) flags.add(m[1]);
+  // Flags read through a list of names (`for (const kind of kinds) opts.get(kind)`).
+  for (const list of text.matchAll(/const kinds = \[([^\]]*)\]/g))
+    for (const m of list[1].matchAll(/"([a-z][a-z-]*)"/g)) flags.add(m[1]);
   // usage: lfcp-bridge <command> <words>: the --flags outside [...] are required.
   const usage = new Map();
   for (const m of text.matchAll(/usage: lfcp-bridge ([a-z-]+(?: add)?) ([^"`\n]*)/g)) {

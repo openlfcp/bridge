@@ -31,8 +31,8 @@ for a decision.
 If the connection to Reminders broke while the list was being created, the bridge cannot know whether
 the list exists. It does not guess by the title. It prints the lists with that title and waits:
 
-    lfcp-bridge bind --binding <id> --resolve-list <list id>   # this is the list the bridge created
-    lfcp-bridge bind --binding <id> --resolve-list none        # none of them: create it again
+    lfcp-bridge bind --resolve-list <binding> <list id>  # this is the list the bridge created
+    lfcp-bridge bind --resolve-list <binding> none        # none of them: create it again
 
 For `none`, rename the lists with that title first. An unknown ownership marker is handled the same
 way, even when the marker is visible: the bridge prints the markers with its url in the list and
