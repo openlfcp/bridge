@@ -1,5 +1,5 @@
 // T§3 R3-1b at L3 (E-041c) and the guards of T§5 steps 14-16 and 19 (E-053.5) on the real EventKit
-// store, through the helper app. STEP-14-16-19: 8 of 12 completed (or 4 deleted) in Reminders →
+// store, through the helper app. STEP-14-16-19: 8 of 12 completed (4 moved to another list, 4 shared Tasks deleted) in Reminders →
 // hold → the answer given in C (support/guard-answer.ts, as the verification run does; not
 // Holds.restore) → one pass → the holds clear and the reminders stay as they were (same ids,
 // completion and fields, none recreated). S06-RESTORE-SECOND-HOLD: a Restore waits behind a second
@@ -7,6 +7,7 @@
 // (support/eventkit.ts); the L3 job (.github/workflows/l3.yml) requires it.
 
 import type { AppleItem } from "@openlfcp/bridge-reminders";
+import { deleteTask } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect } from "vitest";
 import { Holds, type Intent } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
@@ -89,35 +90,84 @@ describe.skipIf(skip !== undefined)("T§3 R3-1b on EventKit (L3)", { timeout: 30
 
   scenarioIt(
     "STEP-14-16-19",
-    "mass unlink guard: 4 deleted in Reminders, answered in C [Accept], the 4 Tasks unlinked and not recreated",
+    "move guard: 4 reminders moved to another list, answered in C [Accept], the 4 Tasks unlinked, the moved reminders untouched",
     async () => {
-      const rig = await eventKitRig("guard unlink via C");
-      // 12 links: 4 deleted is a mass unlink (> 3), not a count drop.
+      const rig = await eventKitRig("guard move via C");
+      // 12 links: 4 moved out is a mass unlink (> 3).
       const { bb, tasks, byTitle } = await linked(rig, 12);
-      for (let k = 0; k < 4; k++) await rig.person.delete(byTitle.get(`T${k}`)?.ref.id as string);
+      const dest = await rig.person.newList("guard move target");
+      const moved = [0, 1, 2, 3].map((k) => byTitle.get(`T${k}`)?.ref.id as string);
+      const shown = await Promise.all(moved.map((id) => rig.person.show(id)));
+      for (const id of moved) expect(await rig.person.move(id, dest)).toBe(id);
       await rig.until((i) => i.length === 8, "8 reminders left");
       const before = stable(await rig.items());
+      // The same reminders in the destination list: the same ids, completion and fields.
+      const inDest = async () =>
+        Promise.all(moved.map(async (id) => ({ id, ...(await rig.person.show(id)) })));
+      const movedBefore = await inDest();
+      movedBefore.forEach((m, k) => {
+        expect(m.list).toBe(dest);
+        expect(m).toMatchObject({ ...shown[k], list: dest });
+      });
 
       expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
       for (const t of tasks) expect(bb.link(t.id)?.state).toBe("linked");
       const c = guardAnswers(bb);
-      expect(await c.question("guard_mass_unlink")).toMatchObject({ kind: "unlink-deleted" });
+      expect(await c.question("guard_mass_unlink")).toMatchObject({ kind: "unlink-moved" });
       const { aid, qid } = await c.answer("guard_mass_unlink", "accept");
       expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
 
-      // The answered pass unlinks the 4 (accepted), the acceptance consumed.
       expect((await bb.sync()).applied).toMatchObject({ kind: "applied" });
       for (let k = 0; k < 12; k++)
-        expect(bb.link(tasks[k]?.id as string)?.state).toBe(k < 4 ? "unlinked" : "linked");
-      expect(rows(bb, "SELECT state, outcome FROM acceptances")).toEqual([
-        { state: "consumed", outcome: "consumed" },
-      ]);
+        expect(bb.link(tasks[k]?.id as string)).toMatchObject(
+          k < 4 ? { state: "unlinked", state_reason: "moved_out" } : { state: "linked" },
+        );
       expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
       await c.settled(aid, qid);
-      // Not recreated: the next pass writes nothing, the 8 reminders stand as they were.
+      // Nothing written back: the next pass is empty, the 8 stand, the 4 stay as moved.
       expect((await bb.sync()).prepared).toEqual([]);
       expect(stable(await rig.items())).toEqual(before);
-      expect(rows(bb, "SELECT key FROM journal WHERE key = 'link.recreated'")).toEqual([]);
+      expect(await inDest()).toEqual(movedBefore);
+    },
+  );
+
+  scenarioIt(
+    "STEP-14-16-19",
+    "task deletion guard: 4 shared Tasks deleted, answered in C [Accept], all 12 reminders untouched and not recreated",
+    async () => {
+      const rig = await eventKitRig("guard task gone via C");
+      const { bb, tasks } = await linked(rig, 12);
+      const before = stable(await rig.items());
+      expect(before).toHaveLength(12);
+
+      // The deletion is on the shared side (another device's), not in Reminders.
+      for (let k = 0; k < 4; k++) await bb.edit(deleteTask(bb.now(tasks[k]?.id as string)));
+      expect((await bb.sync()).applied).toMatchObject({
+        kind: "held",
+        holds: expect.arrayContaining(["guard_mass_unlink"]),
+      });
+      const c = guardAnswers(bb);
+      expect(await c.question("guard_mass_unlink")).toMatchObject({ kind: "unlink-task-gone" });
+      // Every hold the pass set is answered in C (a count drop may come with the mass unlink).
+      const answers: { aid: string; qid: string }[] = [];
+      for (let n = 0; n < 4; n++) {
+        const held = rows(bb, "SELECT reason FROM binding_holds") as { reason: string }[];
+        if (held.length === 0) break;
+        answers.push(await c.answer(held[0]?.reason as string, "accept"));
+      }
+      expect(answers.length).toBeGreaterThan(0);
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
+
+      expect((await bb.sync()).applied).toMatchObject({ kind: "applied" });
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
+      for (let k = 0; k < 12; k++)
+        expect(bb.link(tasks[k]?.id as string)?.state).toBe(k < 4 ? "task_gone" : "linked");
+      for (const a of answers) await c.settled(a.aid, a.qid);
+      // The bridge deletes nothing in Reminders and recreates nothing: the same 12, as they were.
+      expect(stable(await rig.items())).toEqual(before);
+      expect((await bb.sync()).prepared).toEqual([]);
+      expect(stable(await rig.items())).toEqual(before);
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
     },
   );
 
