@@ -15,27 +15,32 @@ For people, the same list is the "Learn more" text in Obsidian (U П7):
 
 ## The inventory
 
-| Reminders field | Visible to EventKit | LFCP counterpart | Decision |
-|---|---|---|---|
-| Title | yes | Task title | **Synced**, both ways. A line break becomes a space on the way to Reminders |
-| Completed | yes | Task status and completion date | **Synced**, both ways (see below) |
-| Due date (date only) | yes | Task due date | **Synced**, both ways; only the date |
-| Due time | yes | none | **Personal.** Kept when the date moves |
-| Priority | yes | Task priority | **Synced**, both ways, in three buckets (see below) |
-| Notes | yes | none | **Personal** |
-| Alarms (by time or by place) | yes | none | **Personal.** Never moved or deleted, even when one matches the due date |
-| Early reminder | yes | none | **Personal** |
-| Repeat rule | yes | none | **Personal**, and it locks the Task's status and due date (see below) |
-| Location | yes | none | **Personal** |
-| URL field of the reminder card | no: the card's field is not `EKReminder.url` | none | **Personal**; the bridge does not see it and never touches it |
-| Link of the bridge (`lfcp://task/…`) | yes, in `EKReminder.url` | the Task's identity | **Used by the bridge**; Reminders does not show it on the card, and it does not open Obsidian |
-| Tags | no (EventKit has none) | none | **Not available.** Tags added in Reminders stay there |
-| Flag | not reliably | none | **Not available** |
-| Subtasks | not as a field | none | **Not available** |
-| Images, attachments | no | none | **Not available** |
-| Sections inside a list | no | none | **Not available** |
-| Start (scheduled) date | no | Task scheduled date | **Not synced** in 0.6 |
-| Assignee | no | Task assignee | **Not synced.** A new reminder comes in unassigned |
+The EventKit column is confirmed: it is what the bridge reads and writes in 0.6. The CloudKit Web
+column is **unknown** for every field: the CloudKit Web transport starts in 0.7 and its visibility has
+not been checked, so no field is listed as confirmed there. A "no" in the EventKit column is a
+confirmed limitation of EventKit, not of Reminders.
+
+| Reminders field | Visible to EventKit | Visible to CloudKit Web | LFCP counterpart | Decision |
+|---|---|---|---|---|
+| Title | yes | unknown | Task title | **Synced**, both ways. A line break becomes a space on the way to Reminders |
+| Completed | yes | unknown | Task status and completion date | **Synced**, both ways (see below) |
+| Due date (date only) | yes | unknown | Task due date | **Synced**, both ways; only the date |
+| Due time | yes | unknown | none | **Personal.** Kept when the date moves |
+| Priority | yes | unknown | Task priority | **Synced**, both ways, in three buckets (see below) |
+| Notes | yes | unknown | none | **Personal** |
+| Alarms (by time or by place) | yes | unknown | none | **Personal.** Never moved or deleted, even when one matches the due date |
+| Early reminder | yes | unknown | none | **Personal** |
+| Repeat rule | yes | unknown | none | **Personal**, and it locks the Task's status and due date (see below) |
+| Location | yes | unknown | none | **Personal** |
+| URL field of the reminder card | no: the card's field is not `EKReminder.url` | unknown | none | **Personal**; the bridge does not see it and never touches it |
+| Link of the bridge (`lfcp://task/…`) | yes, in `EKReminder.url` | unknown | the Task's identity | **Used by the bridge**; Reminders does not show it on the card, and it does not open Obsidian |
+| Tags | no (EventKit has none) | unknown; expected, not confirmed (PB-12, QB9) | none | **Not available.** Tags added in Reminders stay there |
+| Flag | not reliably | unknown | none | **Not available** |
+| Subtasks | not as a field | unknown | none | **Not available** |
+| Images, attachments | no | unknown | none | **Not available** |
+| Sections inside a list | no | unknown | none | **Not available** |
+| Start (scheduled) date | no | unknown | Task scheduled date | **Not synced** in 0.6 |
+| Assignee | no | unknown | Task assignee | **Not synced.** A new reminder comes in unassigned |
 
 ## How the synced fields behave
 
