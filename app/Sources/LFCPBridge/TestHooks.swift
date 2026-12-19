@@ -71,8 +71,8 @@
         case "resume": d.perform(.resume)
         case "uninstall":
           d.perform(.uninstall)
-          d.perform(.departureConfirm)
-        case "remove-anyway": d.perform(.departureRemoveAnyway)
+          d.press(.departureConfirm, from: d.departPanel)
+        case "remove-anyway": d.press(.departureRemoveAnyway, from: d.departPanel)
         default:
           d.terminateReason = .update
           NSApp.terminate(nil)
