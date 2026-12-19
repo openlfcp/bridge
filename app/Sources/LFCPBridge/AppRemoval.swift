@@ -42,6 +42,9 @@ final class AppRemovalSystem: RemovalSystem {
   }
 
   func run(_ executable: String, _ arguments: [String]) async throws {
+    #if LFCP_TEST_HOOKS
+      TestHooks.recordRun(executable, arguments)
+    #endif
     let p = Process()
     p.executableURL = URL(fileURLWithPath: executable)
     p.arguments = arguments
