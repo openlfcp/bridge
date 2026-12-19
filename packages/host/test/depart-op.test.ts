@@ -495,6 +495,20 @@ describe("E-035.1: the departure op (A§6.3)", () => {
     expect(second.told.at(-1)).toMatchObject({ state: "done", sections: outcome });
     expect(second.stops).toHaveLength(1);
     await second.d.stop();
+    // After done the summary is told again by a restarted host, until the data is deleted.
+    const third = dep(cc, { published: () => true });
+    third.d.resume();
+    expect(third.told).toHaveLength(1);
+    expect(third.told[0]).toMatchObject({ state: "done", sections: outcome });
+    await third.d.stop();
+    // A section removed before the departure is not part of its summary.
+    b.db
+      .prepare("UPDATE lifecycle_ops SET detail_json = '{\"members\":[]}' WHERE binding_id IS NULL")
+      .run();
+    const fourth = dep(cc, { published: () => true });
+    fourth.d.resume();
+    expect(fourth.told[0]).toMatchObject({ state: "done", sections: [] });
+    await fourth.d.stop();
   });
 
   it("a binding no C takes keeps the departure in removing", async () => {
