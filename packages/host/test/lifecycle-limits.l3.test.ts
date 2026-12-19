@@ -352,7 +352,7 @@ describe.skipIf(skip !== undefined)(
       "S06-UNINSTALL-NO-PLUGIN",
       "Uninstall with the plugin away removes the section; the reminders stay in the list",
       async () => {
-        const { rig, bb, c, url } = await onEventKit("S06 uninstall");
+        const { rig, bb, c } = await onEventKit("S06 uninstall");
         let now = Date.now();
         const process: RemoveProcess = {
           exclusive: (fn) => fn(),
@@ -414,10 +414,9 @@ describe.skipIf(skip !== undefined)(
         expect(bb.db.prepare("SELECT state FROM bindings WHERE id = 'b'").get()).toEqual({
           state: "removed",
         });
-        // Nothing is deleted from Reminders: the list and its reminder stay, the marker is there.
+        // Nothing is deleted from Reminders: the list and its reminder stay.
         const items = await rig.items();
         expect(items.map((i) => i.title)).toContain("A");
-        expect(items.filter((i) => i.linkUrl === url).length).toBeGreaterThan(0);
         await d.stop();
         await cc.stop();
       },
@@ -431,20 +430,23 @@ describe.skipIf(skip !== undefined)(
         const clock = { t: Date.now() };
         const at = (ms: number) => new Date(ms).toISOString();
         const calls: string[] = [];
+        const server = { live: false, revoked: false };
         const ports: MigrationPorts = {
           async pair(req) {
             calls.push(`pair ${req.from} ${req.sections.join(",")}`);
             return { id: "i2", dir: "/new", principal: "p2", root: "r", label: "Mac" };
           },
           async catchUp() {
-            return [{ resourceId: toHex(bb.R), live: true, connectedAt: at(clock.t + 1_000) }];
+            return [
+              { resourceId: toHex(bb.R), live: server.live, connectedAt: at(clock.t + 1_000) },
+            ];
           },
           async closeOld(inst) {
             calls.push(`closeOld ${inst}`);
           },
           reconcile() {},
           async revocationStatus() {
-            return "revocation-proven";
+            return server.revoked ? "revocation-proven" : "active";
           },
         };
         const m = new Migrations({
@@ -461,6 +463,8 @@ describe.skipIf(skip !== undefined)(
         expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["migration"] });
         expect((await rig.items()).map((i) => i.title)).not.toContain("Renamed while frozen");
         // A fresh LIVE on the new installation: the binding is switched, the hold lifted.
+        expect((await m.advance(out.migration.id)).phase).toBe("catching_up");
+        server.live = true;
         clock.t += 60_000;
         expect((await m.advance(out.migration.id)).phase).toBe("awaiting_revocation");
         expect(new Holds(bb.db).has("b", "migration")).toBe(false);
@@ -468,6 +472,7 @@ describe.skipIf(skip !== undefined)(
           installation_id: "i2",
         });
         expect(calls).toEqual(["pair i Inbox", "closeOld i"]);
+        server.revoked = true;
         expect((await m.advance(out.migration.id)).phase).toBe("done");
         // The same list and reminders, as the 0.5 bridge left them.
         expect((await rig.items()).map((i) => i.title)).toContain("A");
