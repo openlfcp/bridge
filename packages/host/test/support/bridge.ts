@@ -81,7 +81,8 @@ export async function bridge(o: BridgeOptions = {}) {
   const m = memory();
   const URL = "ws://127.0.0.1:9/v1/ws";
   const { R } = await ownedSection(me, m.storage, m.secrets, URL);
-  const host = new SectionHost({ url: URL, installation: me, ...m, webSocket: offline });
+  const newHost = () => new SectionHost({ url: URL, installation: me, ...m, webSocket: offline });
+  let host = newHost();
   await host.open(R);
   /** A section titled `title` in `res`: its id. */
   const createSection = async (res: ResourceId, title: string): Promise<string> => {
@@ -169,7 +170,7 @@ export async function bridge(o: BridgeOptions = {}) {
             },
           }),
     });
-  const e = executor();
+  let e = executor();
   /** lfcp_live (§5.3): the offline host never is; the test says when LFCP is caught up. */
   const lfcp = { live: true };
   const pass = new Pass({
@@ -311,6 +312,19 @@ export async function bridge(o: BridgeOptions = {}) {
     /** One pass: plan, the link transitions, then every planned intent. */
     sync() {
       return syncOf("b");
+    },
+    /**
+     * The host stops and starts on the same persisted state and account: a new host reopening the
+     * section, a new executor (the caller runs `recoverAll`). Pass, links and the transport stay.
+     */
+    async restartHost() {
+      await host.stop();
+      host = newHost();
+      await host.open(R);
+      if (R2 !== undefined) await host.open(R2);
+      e = executor();
+      api.host = host;
+      api.e = e;
     },
     async close() {
       await o.rig?.close();

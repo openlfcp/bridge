@@ -199,8 +199,9 @@ describe.skipIf(skip !== undefined)(
         expect((await bb.sync()).outcomes).toEqual([{ kind: "finalized" }]);
         const before = await rig.items();
         // The host stops and starts: a new helper, a new executor settling what was in flight.
+        await bb.restartHost();
         await rig.restart();
-        expect(await bb.executor().recoverAll()).toEqual([]);
+        expect(await bb.e.recoverAll()).toEqual([]);
         const after = await rig.items();
         expect(after.map((i) => [i.ref.id, i.title, i.due?.date]).sort()).toEqual(
           before.map((i) => [i.ref.id, i.title, i.due?.date]).sort(),
