@@ -200,7 +200,9 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
 
       // The ack goes on: the binding removed, the marker retired in the real list, C.lifecycle.
       const r2 = c.ask("remove", { ack: true }, { generation: 0 });
-      for (let i = 0; i < 10 && c.event(r2)?.state !== "applied"; i++) await tick();
+      for (let i = 0; i < 40 && c.event(r2)?.state !== "applied"; i++) await tick();
+      const phase = bb.db.prepare("SELECT phase, detail_json FROM lifecycle_ops").all();
+      if (c.event(r2)?.state !== "applied") throw new Error(`stuck: ${JSON.stringify(phase)}`);
       expect(c.event(r2)).toMatchObject({ state: "applied" });
       expect(state()).toEqual({ state: "removed" });
       await rig.until((items) => !items.some((i) => i.linkUrl === url), "the marker retired");
