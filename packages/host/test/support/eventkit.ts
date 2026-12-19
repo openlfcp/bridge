@@ -84,6 +84,15 @@ export interface EventKitRig extends BridgeRig {
      * stays), time ("HH:MM" on the due), alarm (seconds before), recur ("daily" | "none").
      */
     edit(id: string, set: Partial<Record<PersonEdit, string | number>>): Promise<void>;
+    /** What the card holds that the helper's read does not show: the note text, as stored. */
+    show(id: string): Promise<{
+      notes: string;
+      priority: number;
+      completed: boolean;
+      alarms: number[];
+      /** The local date of completion, or null. */
+      completionDate: string | null;
+    }>;
     /** A new reminder in the binding's list, with a due date if given: its id. */
     create(title: string, due?: string): Promise<string>;
   };
@@ -219,6 +228,16 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
       delete: async (id) => void (await person("delete", id)),
       edit: async (id, set) =>
         void (await person("edit", id, ...Object.entries(set).map(([k, v]) => `${k}=${v}`))),
+      show: async (id) => {
+        const r = await person("show", id);
+        return {
+          notes: String(r.notes),
+          priority: Number(r.priority),
+          completed: r.completed === true,
+          alarms: r.alarms as number[],
+          completionDate: r.completionDate === null ? null : String(r.completionDate),
+        };
+      },
       create: async (title, due) =>
         (await person("create", list.id, title, ...(due === undefined ? [] : [due]))).id as string,
     },

@@ -9,6 +9,8 @@
 //   complete <id>              completes the reminder (completion date: now)
 //   reopen <id>                reopens it
 //   delete <id>                deletes it
+//   show <id>                  {"notes": …, "priority": …, "alarms": [seconds before…], "completed": …,
+//                              "completionDate": "YYYY-MM-DD" (local) or null}
 //   create <calendar id> <title> [YYYY-MM-DD]
 //                              a new reminder in the list, with the due date if given: {"id": …}
 //   edit <id> key=value…       title=…, notes=…, priority=<0-9>, due=YYYY-MM-DD (the time of day stays),
@@ -128,6 +130,20 @@ do {
     if args.count > 3 { setDate(r, args[3]) }
     try store.save(r, commit: true)
     emit(["ok": true, "id": r.calendarItemIdentifier])
+  case "show":
+    let r = reminder(arg)
+    var completionDate: Any = NSNull()
+    if let d = r.completionDate {
+      let f = DateFormatter()
+      f.calendar = Calendar(identifier: .gregorian)
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.dateFormat = "yyyy-MM-dd"
+      completionDate = f.string(from: d)
+    }
+    emit([
+      "ok": true, "notes": r.notes ?? "", "priority": r.priority, "completed": r.isCompleted,
+      "alarms": (r.alarms ?? []).map { -$0.relativeOffset }, "completionDate": completionDate,
+    ])
   case "delete":
     try store.remove(reminder(arg), commit: true)
     emit(["ok": true])
