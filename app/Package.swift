@@ -11,13 +11,23 @@ import PackageDescription
 let package = Package(
   name: "lfcp-bridge-app",
   platforms: [.macOS(.v15)],
+  dependencies: [
+    // Updates (A§2.3, E-056): Sparkle 2, a prebuilt universal framework; pinned exactly.
+    .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")
+  ],
   targets: [
     // Foundation and Security (the code checks of the write gate): everything the tests reach,
     // with a fake host.
     .target(name: "BridgeShellCore", path: "Sources/BridgeShellCore"),
-    // AppKit, ServiceManagement: the status item, SMAppService, the app delegate.
+    // AppKit, ServiceManagement, Sparkle: the status item, SMAppService, updates, the app delegate.
+    // Sparkle.framework lives in Contents/Frameworks (scripts/app/embed-sparkle.sh).
     .executableTarget(
-      name: "LFCPBridge", dependencies: ["BridgeShellCore"], path: "Sources/LFCPBridge"),
+      name: "LFCPBridge",
+      dependencies: [
+        "BridgeShellCore", .product(name: "Sparkle", package: "Sparkle"),
+      ],
+      path: "Sources/LFCPBridge",
+      linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
     .testTarget(
       name: "BridgeShellCoreTests", dependencies: ["BridgeShellCore"],
       path: "Tests/BridgeShellCoreTests"),

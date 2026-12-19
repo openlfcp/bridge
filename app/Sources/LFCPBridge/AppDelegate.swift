@@ -1,7 +1,7 @@
 // The shell's main process (A§1, A§2.3): the status item and its menu (section rows, question
 // cards), the Check, Export diagnostics and first-run windows, the stop notice, the host under the
 // supervisor, SMAppService.agent, lfcp-bridge:// and the shutdown reasons (quit, logout; update
-// comes with Sparkle, E-056).
+// goes through Sparkle, Updater.swift).
 
 import AppKit
 import BridgeShellCore
@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   let reminders = EventKitAccess()
   var firstRun: FirstRun?
   var stopNotice: StopNotice?
+  var updates: UpdateController!
   /// cert.state from the last check report's manifest row: Check's or the hourly hidden one.
   var lastCertState: String?
   var certProbe: Timer?
@@ -142,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     setUpLoginItem()
     refresh()
     supervisor.start()
+    updates = UpdateController(self)
+    updates.start()
     checkPanel.onPress = { [weak self] in self?.press($0, from: self?.checkPanel) }
     exportPanel.onPress = { [weak self] in self?.press($0, from: self?.exportPanel) }
     firstRunPanel.onPress = { [weak self] in self?.press($0, from: self?.firstRunPanel) }
@@ -345,7 +348,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   func menuNeedsUpdate(_ menu: NSMenu) {
     state.loginItem = loginItemState()
     menu.removeAllItems()
-    for item in MenuModel.items(state) { menu.addItem(nsItem(item)) }
+    let items = MenuModel.items(
+      state, autoUpdate: updates?.automaticallyInstalls ?? false,
+      updatesAvailable: updates?.running ?? false)
+    for item in items { menu.addItem(nsItem(item)) }
   }
 
   private func nsItem(_ m: MenuItem) -> NSMenuItem {
@@ -392,6 +398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .pasteLink: pasteLink()
     case .toggleStartAtLogin: toggleStartAtLogin()
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
+    case .toggleAutoUpdate: updates.automaticallyInstalls.toggle()
+    case .checkForUpdates: updates.checkForUpdates()
     case .disconnect, .uninstall:
       MenuModel.route(action, to: departure)
       // An explicit choice brings the window forward, also one that was closed during a wait.
