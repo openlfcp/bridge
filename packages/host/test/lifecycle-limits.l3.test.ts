@@ -330,10 +330,10 @@ describe.skipIf(skip !== undefined)(
         // The paired section works: its binding on the section's installation syncs to EventKit.
         bb.db
           .prepare(
-            `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, filter_mode, state, created_at)
-             VALUES ('b', ?, ?, 'apple-reminders', ?, ?, 'all', 'active', 'x')`,
+            `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, filter_mode, state, verification, created_at)
+             VALUES ('b', ?, ?, 'apple-reminders', ?, ?, 'all', 'active', ?, 'x')`,
           )
-          .run(section, X, rig.id, rig.list.id);
+          .run(section, X, rig.id, rig.list.id, rig.verification === true ? 1 : 0);
         const first = await bb.sync();
         expect(first.outcomes, JSON.stringify(first.applied)).toEqual([{ kind: "finalized" }]);
         await rig.until((i) => i.some((x) => x.title === "A"), "the reminder");
