@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   let firstRunPanel = PanelWindow(title: "Welcome to LFCP Bridge", id: "first-run")
   let legacyPanel = PanelWindow(title: "LFCP Bridge", id: "legacy-05")
   let legacyNotice = LegacyNotice()
+  let departPanel = PanelWindow(title: "LFCP Bridge", id: "departure")
+  let departure = DepartureFlow()
+  var removal: RemovalRunner!
+  private var shownDeparture = DepartureFlow.Phase.idle
   let osVersion: String = {
     let v = ProcessInfo.processInfo.operatingSystemVersion
     return "\(v.majorVersion).\(v.minorVersion)"
@@ -96,6 +100,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     supervisor = HostSupervisor(launcher: launcher, scheduler: MainQueueScheduler(), log: log)
     // URLs can come before didFinishLaunching: they wait in the handoff until the host runs.
     handoff = URLHandoff(send: { [weak self] in self?.supervisor.send($0) }, log: log)
+    removal = RemovalRunner(
+      system: AppRemovalSystem(supervisor: supervisor, loginItem: loginItem),
+      marker: DefaultsRemovalMarker(), bundleId: Bundle.main.bundleIdentifier ?? "org.openlfcp.bridge",
+      dataDirectory: RemovalPaths.dataDirectory(
+        environment: ProcessInfo.processInfo.environment,
+        home: FileManager.default.homeDirectoryForCurrentUser,
+        bundleId: Bundle.main.bundleIdentifier ?? "org.openlfcp.bridge"),
+      appURL: Bundle.main.bundleURL, log: log)
     supervisor.onEvent = { [weak self] in self?.hostEvent($0) }
     supervisor.onPhase = { [weak self] in self?.hostPhase($0) }
   }
@@ -106,6 +118,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
       // Exit 0, so that the agent's KeepAlive {SuccessfulExit:false} does not start us again.
       log.info("shell: already running (pid \(other)); exiting")
       exit(0)
+    }
+    departPanel.onPress = { [weak self] in self?.press($0, from: self?.departPanel) }
+    if removal.isInterrupted {
+      // An uninstall was cut short (a crash, a power loss): finish it, start nothing else.
+      log.info("shell: an interrupted removal; continuing")
+      runRemoval(resume: true)
+      return
+    }
+    departure.onHostDone = { [weak self] op in
+      if op == .uninstall { self?.runRemoval(resume: false) }
     }
     log.info("shell: started \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?")")
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -239,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     default: break
     }
     state.apply(event)
+    departure.apply(event)
     handoff.hostEvent(event)
     check.apply(event)
     export.apply(event)
@@ -248,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
       legacyPanel.show(legacyNotice.text, legacyNotice.buttons)
     }
     renderWindows()
+    renderDeparture()
     refresh()
   }
 
@@ -368,6 +392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .pasteLink: pasteLink()
     case .toggleStartAtLogin: toggleStartAtLogin()
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
+    case .disconnect, .uninstall:
+      departure.ask(action == .uninstall ? .uninstall : .disconnect)
+      renderDeparture()
     case .quit:
       terminateReason = .quit
       NSApp.terminate(nil)
@@ -394,6 +421,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .acknowledgeLegacy05:
       if let command = legacyNotice.acknowledge() { _ = supervisor.send(command) }
       legacyPanel.close()
+    case .departureConfirm:
+      if let command = departure.confirm(), supervisor.send(command) == nil {
+        departure.sendFailed()
+      }
+      renderDeparture()
+    case .departureCancel:
+      departure.cancel()
+      renderDeparture()
+    case .departureRemoveAnyway:
+      if let command = departure.removeAnyway() { _ = supervisor.send(command) }
     case .showInFinder:
       if case .saved(let path) = export.state {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -446,6 +483,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .shown(let lines, let banner):
       let text = ([banner].compactMap { $0 } + lines.map { "\($0.mark.rawValue) \($0.text)" })
       checkPanel.show(text.joined(separator: "\n"), lines.compactMap(\.button) + check.buttons)
+    }
+  }
+
+  // MARK: Uninstall… and Disconnect from Obsidian… (E-035)
+
+  /// The departure window as its model is, when it changed (showing activates).
+  func renderDeparture() {
+    guard departure.phase != shownDeparture else { return }
+    shownDeparture = departure.phase
+    if let text = departure.text {
+      departPanel.show(text, departure.buttons)
+    } else {
+      departPanel.close()
+    }
+  }
+
+  /// The shell's steps of an uninstall (Removal.swift), then the app ends.
+  func runRemoval(resume: Bool) {
+    departure.appRemovalStarted()
+    renderDeparture()
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let outcome = await (resume ? self.removal.run() : self.removal.start())
+      switch outcome {
+      case .finished:
+        self.departure.appRemovalFinished()
+        self.renderDeparture()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
+      case .failed:
+        self.departure.appRemovalFailed()
+        self.renderDeparture()
+      }
     }
   }
 

@@ -15,6 +15,16 @@ public enum ShutdownReason: String, Sendable, CaseIterable {
   case update, quit, logout
 }
 
+/// The two departures of `depart` (A§6.3): Uninstall… and Disconnect from Obsidian….
+public enum DepartOp: String, Sendable {
+  case uninstall, disconnect
+}
+
+/// The phases of a departure the host reports (`departure` event).
+public enum DepartState: String, Sendable {
+  case removing, unresolved, lifecycle, done
+}
+
 /// What the shell asks of the host.
 public enum ShellCommand: Equatable, Sendable {
   case pause
@@ -27,6 +37,9 @@ public enum ShellCommand: Equatable, Sendable {
   case check(autostart: LoginItemState?)
   case export(path: String)
   case remove(bindingId: String, ack: Bool)
+  /// Uninstall… / Disconnect from Obsidian…: `ack` confirms the unresolved work, `anyway` ends the
+  /// wait for the plugin ("Remove anyway").
+  case depart(op: DepartOp, ack: Bool, anyway: Bool)
   case shutdown(ShutdownReason)
   /// The person closed the notice of 0.5's unbound bindings (U М1.5): not shown again.
   case legacyNoticeSeen
@@ -45,6 +58,7 @@ public enum ShellCommand: Equatable, Sendable {
     case .check: return "check"
     case .export: return "export"
     case .remove: return "remove"
+    case .depart: return "depart"
     case .shutdown: return "shutdown"
     case .openURL: return "openURL"
     case .codeIdentity: return "codeIdentity"
@@ -65,6 +79,10 @@ public enum ShellCommand: Equatable, Sendable {
     case .remove(let b, let ack):
       o["bindingId"] = b
       o["ack"] = ack
+    case .depart(let op, let ack, let anyway):
+      o["op"] = op.rawValue
+      if ack { o["ack"] = true }
+      if anyway { o["anyway"] = true }
     case .shutdown(let r): o["reason"] = r.rawValue
     case .openURL(let url): o["url"] = url
     case .codeIdentity(let requestId, let report):
@@ -190,6 +208,10 @@ public enum HostEvent: Equatable, Sendable {
   case needsAttention(bindingId: String, code: String?)
   /// id nil: the host could not read the line far enough to know its id.
   case reply(id: String?, ok: Bool, errorCode: String?)
+  /// A departure's phase (E-035). The host sends it again after a restart that resumes the departure.
+  case departure(op: DepartOp, state: DepartState)
+  /// The refusal `failed{detail: "unresolved_work", data: counts}` (of `depart` or `remove`).
+  case unresolvedWork(id: String?, counts: [String: Int])
   /// The ok reply to `check`.
   case check(id: String, report: CheckReport)
   /// The write gate asks for the code checks of A§9.1 (3)–(5); paths are bundle-relative Mach-O.
@@ -251,6 +273,11 @@ public enum HostEvent: Equatable, Sendable {
     case "callback":
       guard let url = str("url") else { return nil }
       return .callback(url: url)
+    case "departure":
+      guard let op = str("op").flatMap(DepartOp.init(rawValue:)),
+        let state = str("state").flatMap(DepartState.init(rawValue:))
+      else { return .unknown(type: type) }
+      return .departure(op: op, state: state)
     case "reply":
       guard let ok = o["ok"] as? Bool else { return nil }
       if ok, let id = str("id"), let result = o["result"] as? [String: Any],
@@ -259,6 +286,12 @@ public enum HostEvent: Equatable, Sendable {
         return .check(id: id, report: report)
       }
       let error = o["error"] as? [String: Any]
+      if !ok, error?["detail"] as? String == "unresolved_work" {
+        let counts = (error?["data"] as? [String: Any] ?? [:]).compactMapValues {
+          ($0 as? NSNumber)?.intValue
+        }
+        return .unresolvedWork(id: str("id"), counts: counts)
+      }
       return .reply(id: str("id"), ok: ok, errorCode: error?["code"] as? String)
     default:
       return .unknown(type: type)

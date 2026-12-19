@@ -11,6 +11,8 @@ public struct ShellButton: Equatable {
     case send(ShellCommand)
     case decideLater, exportDiagnostics, contactSupport, openSystemSettings, openLoginItems
     case retryCheck, close, showInFinder, proceed, acknowledgeLegacy05
+    /// The departure window (U М4): [Uninstall] / [Disconnect] / [… anyway], [Cancel], [Remove anyway].
+    case departureConfirm, departureCancel, departureRemoveAnyway
   }
   public let title: String
   public let action: Action

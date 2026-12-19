@@ -1,6 +1,6 @@
 // The menu (U М2, mockups/menubar.md §2): what the status item shows, from what the shell knows —
 // section rows, question cards, Pause/Resume, Check…, Export diagnostics…. Disconnect… and
-// Uninstall… (E-008d) and updates (E-056) are present and disabled until their tasks.
+// Uninstall… (E-035) work; updates (E-056) are present and disabled until their task.
 
 import Foundation
 
@@ -46,7 +46,8 @@ public struct ShellState: Equatable {
       openQuestions[q.questionId] = q.resolved ? nil : q
     case .check(_, let report):
       certTestMode = report.rows["manifest"]?.certTestMode ?? false
-    case .hello, .reply, .codeCheck, .pairing, .callback, .legacy05, .unknown:
+    case .hello, .reply, .codeCheck, .pairing, .callback, .legacy05, .departure, .unresolvedWork,
+      .unknown:
       break
     }
   }
@@ -110,7 +111,7 @@ public enum MenuModel {
   /// Actions that work in this build; the rest are shown disabled until their task.
   public static let working: Set<MenuAction> = [
     .pause, .resume, .pasteLink, .check, .exportDiagnostics, .toggleStartAtLogin, .openLoginItems,
-    .quit,
+    .disconnect, .uninstall, .quit,
   ]
 
   public static func headline(_ s: ShellState) -> String {
