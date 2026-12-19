@@ -53,11 +53,13 @@ public final class DepartureFlow {
   /// Uninstall… / Disconnect from Obsidian… in the menu.
   public func ask(_ op: DepartOp) {
     guard !isBusy else { return }
-    if let p = pending, p.op == op {
-      phase = .unresolved(op, changes: p.changes)
+    // The host still waits for the admitted operation's acknowledgement: either menu choice
+    // brings back that operation's confirmation (another depart would be refused).
+    if let p = pending {
+      sections = []
+      phase = .unresolved(p.op, changes: p.changes)
       return
     }
-    pending = nil
     sections = []
     phase = .confirming(op)
   }

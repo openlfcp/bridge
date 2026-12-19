@@ -153,6 +153,23 @@ final class DepartureTests: XCTestCase {
     }
   }
 
+  func testOpeningTheOtherActionRestoresTheAdmittedConfirmation() {
+    for (op, other) in [(DepartOp.uninstall, DepartOp.disconnect), (.disconnect, .uninstall)] {
+      let f = DepartureFlow()
+      f.ask(op)
+      _ = f.confirm()
+      f.apply(.departure(op: op, state: .removing))
+      f.apply(.departure(op: op, state: .unresolved, counts: ["effecting": 2]))
+      f.cancel()
+      f.ask(other)
+      XCTAssertEqual(f.phase, .unresolved(op, changes: 2))
+      f.cancel()
+      f.ask(op)
+      XCTAssertEqual(f.phase, .unresolved(op, changes: 2))
+      XCTAssertEqual(f.confirm(), .depart(op: op, ack: true, anyway: false))
+    }
+  }
+
   func testCancelledAdmissionRefusalIsNotPending() {
     let f = DepartureFlow()
     f.ask(.uninstall)
