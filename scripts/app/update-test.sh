@@ -8,7 +8,8 @@
 #   3. the host of N ended with shutdown{update} (exit 0, no STOP); /Applications holds N+1; the
 #      designated requirement and the TCC row are unchanged;
 #   4. the write gate (E-051) was asked again by N+1: the shell answered codeCheck and the host
-#      kept a decision;
+#      kept a decision, taken against the artifact manifest the appcast item carried (kept by the
+#      shell across the relaunch), not against any other;
 #   5. S-1 (3): the helper, app → node → helper, says fullAccess after the update — in the copy
 #      Sparkle relaunched and in the copy launchd starts (launchctl kickstart of the agent).
 #
@@ -79,9 +80,15 @@ mkdir -p "$FEED"
 
 echo "== signing identity, appcast key"
 sha1="$("$ROOT/scripts/release/signing-keychain.sh" dev "$WORK/dev.keychain-db")"
-trap 'security delete-keychain "$WORK/dev.keychain-db" 2>/dev/null || true; [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null || true' EXIT
 export SIGN_IDENTITY="$sha1" SIGN_KEYCHAIN="$WORK/dev.keychain-db"
 PUB="$(node "$ROOT/scripts/app/appcast.mjs" keygen "$WORK/ed25519.pem")"
+# The builds trust this run's manifest key (this checkout's keys.ts, restored on exit; CI only).
+AM="$ROOT/scripts/release/artifact-manifest.mjs"
+KEYS="$ROOT/packages/host/src/artifact/keys.ts"
+cp "$KEYS" "$WORK/keys.ts"
+trap 'cp "$WORK/keys.ts" "$KEYS"; security delete-keychain "$WORK/dev.keychain-db" 2>/dev/null || true; [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null || true' EXIT
+MPUB="$("$AM" keygen "$WORK/manifest-key.pem")"
+node "$ROOT/scripts/release/l5-identity.mjs" trust-key "$MPUB"
 
 echo "== build N (build 1) and N+1 (build 2): hooks, automatic updates, the local feed"
 export TEST_HOOKS=1 SU_AUTO_UPDATE=1 SU_FEED_URL="http://127.0.0.1:$PORT/appcast.xml" SU_PUBLIC_ED_KEY="$PUB"
@@ -92,9 +99,12 @@ dr_n="$(codesign -d -r- "$WORK/n/LFCP Bridge.app" 2>&1 | sed -n 's/^designated =
 dr_n1="$(codesign -d -r- "$WORK/n1/LFCP Bridge.app" 2>&1 | sed -n 's/^designated => //p')"
 [ -n "$dr_n" ] && [ "$dr_n" = "$dr_n1" ] || fail "the requirements differ: '$dr_n' / '$dr_n1'"
 ok "N and N+1 share the designated requirement: $dr_n"
+SHA="$("$AM" build "$WORK/n1/LFCP Bridge.app" --key "$WORK/manifest-key.pem" --out "$WORK/artifact-manifest.json")"
 ditto -c -k --keepParent "$WORK/n1/LFCP Bridge.app" "$FEED/LFCP-Bridge-0.0.2.zip"
 node "$ROOT/scripts/app/appcast.mjs" item "$FEED/LFCP-Bridge-0.0.2.zip" \
-  "http://127.0.0.1:$PORT/LFCP-Bridge-0.0.2.zip" 2 0.0.2 "$WORK/ed25519.pem" > "$FEED/appcast.xml"
+  "http://127.0.0.1:$PORT/LFCP-Bridge-0.0.2.zip" 2 0.0.2 "$WORK/ed25519.pem" \
+  "$WORK/artifact-manifest.json" > "$FEED/appcast.xml"
+ok "the appcast item carries N+1's artifact manifest (manifestSha256 $SHA)"
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$FEED" >"$WORK/feed.log" 2>&1 &
 SERVER=$!
 
@@ -144,6 +154,8 @@ echo "UPDATE info: cert_gate $GATE"
 wait_until 30 "N+1's shell answered a code check" report_has '.codeChecks >= 1'
 [ "$(echo "$GATE" | jq -r .reason)" != no-identity ] || fail "the shell's code check did not reach the gate"
 [ "$(echo "$GATE" | jq -r .state)" != certified ] || fail "an uncertified development build is certified"
+[ -s "$DATA/update-manifest.json" ] || fail "the shell kept no artifact manifest of the feed item"
+[ "$(echo "$GATE" | jq -r .manifestSha256)" = "$SHA" ] || fail "the gate did not decide by the feed's manifest ($SHA): $GATE"
 ok "N+1 checked its own code for the gate ($(echo "$GATE" | jq -r '.state + " " + .reason'))"
 
 echo "== 5. S-1 (3): the helper after the update"

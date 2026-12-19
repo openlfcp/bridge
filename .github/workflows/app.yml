@@ -181,6 +181,7 @@ jobs:
           cache: pnpm
       - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: L5 update N → N+1 (Sparkle, local appcast)
         run: scripts/app/update-test.sh "$RUNNER_TEMP/update"
       - name: Collect the logs

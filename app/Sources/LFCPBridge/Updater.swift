@@ -7,10 +7,14 @@
 // first. This delegate only makes that reason `update`. With automatic updates (the menu's
 // "Install updates automatically", Info.plist SUAutomaticallyUpdate) a downloaded update is
 // installed at once (immediateInstallationBlock) instead of at the next Quit, and Sparkle asks
-// nothing. The write gate (E-051) is not Sparkle's business: the relaunched app's host runs it
-// before it turns writes on (write-gate.ts), which scripts/app/update-test.sh checks.
+// nothing. The write gate (E-051) is not Sparkle's business, but the feed item carries the signed
+// artifact manifest of the build it offers (lfcp:artifactManifest, A§9.1): it is kept in the data
+// directory (update-manifest.json), so that it outlives the relaunch, and the relaunched app's
+// host compares the installed code with it before it turns writes on (write-gate.ts), which
+// scripts/app/update-test.sh checks.
 
 import AppKit
+import BridgeShellCore
 import Sparkle
 
 final class UpdateController: NSObject, SPUUpdaterDelegate {
@@ -58,6 +62,32 @@ final class UpdateController: NSObject, SPUUpdaterDelegate {
 
   func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
     app.log.info("updates: found \(item.displayVersionString) (\(item.versionString))")
+    keepFeedManifest(of: item)
+  }
+
+  /// The item's artifact manifest, as the host reads it (FEED_MANIFEST_FILE in write-gate.ts).
+  /// Sparkle may key a foreign-namespace element with or without its prefix.
+  private func keepFeedManifest(of item: SUAppcastItem) {
+    let properties = item.propertiesDictionary
+    let text = (properties["lfcp:artifactManifest"] ?? properties["artifactManifest"]) as? String
+    let file = RemovalPaths.dataDirectory(
+      environment: ProcessInfo.processInfo.environment,
+      home: FileManager.default.homeDirectoryForCurrentUser,
+      bundleId: Bundle.main.bundleIdentifier ?? "org.openlfcp.bridge"
+    ).appendingPathComponent("update-manifest.json")
+    do {
+      guard let text, !text.isEmpty else {
+        try? FileManager.default.removeItem(at: file)
+        app.log.info("updates: the item carries no artifact manifest")
+        return
+      }
+      try FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try text.write(to: file, atomically: true, encoding: .utf8)
+      app.log.info("updates: kept the item's artifact manifest")
+    } catch {
+      app.log.info("updates: could not keep the item's artifact manifest: \(error)")
+    }
   }
 
   func updater(
