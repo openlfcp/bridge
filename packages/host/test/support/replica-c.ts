@@ -88,6 +88,18 @@ export function replicaC(t0: number, x: string) {
     ]);
     return rid;
   };
+  /** P writes `answers/<aid>` to question `qid` (A§3.4): the answer a plugin client gives. */
+  const answer = (qid: string, snapshotHash: string, choice: string) => {
+    const aid = generateObjectId();
+    write(P, "personal", [
+      {
+        intent: "answer.create",
+        aid,
+        answer: { qid, snapshotHash, choice, at: iso(t0) },
+      },
+    ]);
+    return aid;
+  };
   /** `bindings/<X>` as C shows it. */
   const entry = () => port.state()?.bindings[x] as Record<string, unknown> | undefined;
   const event = (rid: string) => port.state()?.events[rid];
@@ -101,5 +113,5 @@ export function replicaC(t0: number, x: string) {
       ...(b?.preview?.id === undefined ? {} : { preview: b.preview.id }),
     };
   };
-  return { port, ask, entry, event, shown, rejected };
+  return { port, ask, answer, entry, event, shown, rejected };
 }

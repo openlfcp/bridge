@@ -125,6 +125,9 @@ export interface EventKitRig extends BridgeRig {
     edit(id: string, set: Partial<Record<PersonEdit, string | number>>): Promise<void>;
     /** What the card holds that the helper's read does not show: the note text, as stored. */
     show(id: string): Promise<{
+      /** The list it is in, and its title. */
+      list: string;
+      title: string;
       notes: string;
       priority: number;
       completed: boolean;
@@ -132,6 +135,10 @@ export interface EventKitRig extends BridgeRig {
       /** The local date of completion, or null. */
       completionDate: string | null;
     }>;
+    /** Drags the reminder to another list (a `newList`): its id there. */
+    move(id: string, list: string): Promise<string>;
+    /** A new "LFCP Verify · " list besides the binding's, deleted with the rig: its id. */
+    newList(title: string): Promise<string>;
     /** A new reminder in the binding's list, with a due date if given: its id. */
     create(title: string, due?: string): Promise<string>;
   };
@@ -150,6 +157,8 @@ export interface EventKitRig extends BridgeRig {
   }): void;
   /** The list's reminders, as the helper reads them now. */
   items(): Promise<readonly AppleItem[]>;
+  /** The reminders of another list (e.g. one the person moved reminders to), as the helper reads them now. */
+  itemsOf(list: string): Promise<readonly AppleItem[]>;
   /** Waits until the helper reads what `ok` expects (another process's save reaches it a little later). */
   until(ok: (items: readonly AppleItem[]) => boolean, what: string): Promise<readonly AppleItem[]>;
 }
@@ -304,6 +313,7 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
   ctx.scope = { listTitlePrefixes: [PREFIX], listIds: [list.id] };
   transport.setWriteScope(ctx.scope);
   const items = async () => (await transport.snapshot(list.id)).items;
+  const extra: string[] = [];
   return {
     id: transport.id,
     transport,
@@ -319,6 +329,8 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
       show: async (id) => {
         const r = await person("show", id);
         return {
+          list: String(r.list),
+          title: String(r.title),
           notes: String(r.notes),
           priority: Number(r.priority),
           completed: r.completed === true,
@@ -326,10 +338,17 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
           completionDate: r.completionDate === null ? null : String(r.completionDate),
         };
       },
+      move: async (id, to) => String((await person("move", id, to)).id),
+      newList: async (title) => {
+        const id = String((await person("create-list", `${PREFIX}${title} ${stampNow()}`)).id);
+        extra.push(id);
+        return id;
+      },
       create: async (title, due) =>
         (await person("create", list.id, title, ...(due === undefined ? [] : [due]))).id as string,
     },
     items,
+    itemsOf: async (id) => (await transport.snapshot(id as ListRef)).items,
     until: (ok, what) => until(items, ok, what),
     async restart() {
       await transport.close();
@@ -344,6 +363,7 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
     async close() {
       try {
         await deleteListIfThere(list.id);
+        for (const id of extra) await deleteListIfThere(id);
       } finally {
         await transport.close();
       }
