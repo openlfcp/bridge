@@ -120,19 +120,19 @@
       "id": "S06-RESTORE-SECOND-HOLD",
       "title": "Restore at a second hold",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-TURN-OFF-ON",
       "title": "Turn off and on with the hold user_off",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-REMOVE-UNRESOLVED",
       "title": "Remove with an unresolved question",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-REMOVE-NO-TCC",
