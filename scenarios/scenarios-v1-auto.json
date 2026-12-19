@@ -66,13 +66,13 @@
       "id": "STEP-17-18",
       "title": "Pause and resume (Turn off and Turn on)",
       "source": "T§5 steps 17-18",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "STEP-20",
       "title": "Restart of the host",
       "source": "T§5 step 20",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "STEP-21",
@@ -84,7 +84,7 @@
       "id": "STEP-22",
       "title": "A lost write answer is unknown_outcome, then needs-attention and the support CLI",
       "source": "T§5 step 22",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "STEP-23",

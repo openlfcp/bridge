@@ -5,14 +5,48 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { receiptOf } from "@openlfcp/client";
 import { expect } from "vitest";
 import { supportClient } from "../../src/app/client.js";
 import { SUPPORT_SOCKET } from "../../src/app/support.js";
 import type { BootstrapTransport } from "../../src/bootstrap.js";
-import { EXIT, main } from "../../src/index.js";
+import { bridgePaths, loadConfig } from "../../src/config.js";
+import { EXIT, Holds, Journal, main } from "../../src/index.js";
 import type { RunningProcess, Runtime } from "../../src/runtime.js";
+import type { Bridge } from "./bridge.js";
 
 const UID = process.getuid?.() ?? 501;
+
+/** A runtime over `b`'s database and transport, with `home` as its data directory. */
+export function supportRuntime(b: Bridge, home: string): Runtime {
+  const paths = bridgePaths({ LFCP_BRIDGE_HOME: home, LFCP_BRIDGE_LOGS: join(home, "logs") }, home);
+  const rt: Runtime = {
+    paths,
+    db: b.db,
+    config: loadConfig(paths.config),
+    journal: new Journal(b.db),
+    holds: new Holds(b.db),
+    openTransport: async () => b.t as never,
+    resolveSection: async () => undefined,
+    launchctl: { load: () => {}, unload: () => {} } as never,
+    node: "node",
+    cli: "lfcp-bridge",
+    openInstallations: async () => ({
+      ports: [
+        {
+          id: "i",
+          host: b.host,
+          receipt: (r, op) => receiptOf(b.storage, r, op),
+          access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+          createdBy: b.root,
+        },
+      ],
+      close: () => {},
+    }),
+    close: async () => {},
+  };
+  return rt;
+}
 
 export interface Answer {
   readonly code: number;

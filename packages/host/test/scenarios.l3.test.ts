@@ -4,17 +4,31 @@
 // field) is not equivalent in EventKit and is manual (H-5). Skipped without the L3 setup
 // (support/eventkit.ts); the L3 job (.github/workflows/l3.yml) requires it.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTitle } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect } from "vitest";
+import { verificationWrite } from "../src/fault.js";
+import { EXIT, Holds, Journal } from "../src/index.js";
+import { needsAttention } from "../src/needs-attention.js";
+import { quarantined } from "../src/quarantine.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 import { type EventKitRig, eventKitRig, l3Skip } from "./support/eventkit.js";
 import { scenarioIt } from "./support/scenario.js";
+import { type SupportHost, supportHost, supportRuntime } from "./support/socket.js";
 
 const skip = l3Skip();
 let b: Bridge | undefined;
+let host: SupportHost | undefined;
+let home: string | undefined;
 afterEach(async () => {
+  await host?.close();
+  host = undefined;
   await b?.close();
   b = undefined;
+  if (home !== undefined) rmSync(home, { recursive: true, force: true });
+  home = undefined;
 });
 
 /** A bridge on a new EventKit list with Task "A" (due 2026-11-12) projected and linked. */
@@ -157,6 +171,108 @@ describe.skipIf(skip !== undefined)(
       });
       expect(bb.now(task.id).title).toBe("A");
     });
+
+    scenarioIt(
+      "STEP-17-18",
+      "Turn off waits on both sides, Turn on carries what changed",
+      async () => {
+        const { rig, bb, task } = await linked("steps 17-18");
+        // 17: off. A rename in LFCP and a new reminder wait; the pass writes and imports nothing.
+        new Holds(bb.db).set("b", "user_off");
+        await bb.edit(setTitle(bb.now(task.id), "Renamed while off"));
+        await rig.person.create("Made while off", "2026-11-12");
+        await rig.until((i) => i.length === 2, "the reminder made while off");
+        expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["user_off"] });
+        const items = await rig.items();
+        expect(items.find((i) => i.title === "A")?.due?.date).toBe("2026-11-12");
+        expect(items.map((i) => i.title).sort()).toEqual(["A", "Made while off"]);
+        expect(bb.order()).toEqual([task.id]);
+        // 18: on. The same list and link; both changes arrive.
+        new Holds(bb.db).lift("b", "user_off");
+        const r = await bb.sync();
+        expect(r.outcomes.every((o) => o.kind === "finalized")).toBe(true);
+        await rig.until((i) => i.some((x) => x.title === "Renamed while off"), "the rename");
+        expect(bb.link(task.id)?.state).toBe("linked");
+        const added = bb.order().filter((t) => t !== task.id);
+        expect(added).toHaveLength(1);
+        expect(bb.now(added[0] as string).title).toBe("Made while off");
+        expect(await rig.items()).toHaveLength(2);
+      },
+    );
+
+    scenarioIt(
+      "STEP-20",
+      "a restart of the host: the same reminders, sync works again",
+      async () => {
+        const { rig, bb, task } = await linked("step 20");
+        await rig.person.create("Call mom", "2026-11-12");
+        await rig.until((i) => i.length === 2, "the new reminder");
+        expect((await bb.sync()).outcomes).toEqual([{ kind: "finalized" }]);
+        const before = await rig.items();
+        // The host stops and starts: a new helper, a new executor settling what was in flight.
+        await bb.restartHost();
+        await rig.restart();
+        expect(await bb.e.recoverAll()).toEqual([]);
+        const after = await rig.items();
+        expect(after.map((i) => [i.ref.id, i.title, i.due?.date]).sort()).toEqual(
+          before.map((i) => [i.ref.id, i.title, i.due?.date]).sort(),
+        );
+        // Step 2 again: a rename each way.
+        await bb.edit(setTitle(bb.now(task.id), "After restart"));
+        await bb.sync();
+        const [renamed] = await rig.until(
+          (i) => i.some((x) => x.title === "After restart"),
+          "the rename after the restart",
+        );
+        expect(renamed).toBeDefined();
+        const id = (await rig.items()).find((i) => i.title === "After restart")?.ref.id as string;
+        await rig.person.edit(id, { title: "Back in LFCP" });
+        await rig.until((i) => i.some((x) => x.title === "Back in LFCP"), "the title in Reminders");
+        expect((await bb.sync()).outcomes).toEqual([{ kind: "finalized" }]);
+        expect(bb.now(task.id).title).toBe("Back in LFCP");
+        expect(await rig.items()).toHaveLength(2);
+      },
+    );
+
+    scenarioIt(
+      "STEP-22",
+      "a lost write answer: unknown_outcome, quarantine, resolved with accept",
+      async () => {
+        const { rig, bb, task } = await linked("step 22");
+        const journal = new Journal(bb.db);
+        rig.armLoseNextWriteAnswer({ applies: verificationWrite(bb.db), journal });
+        await bb.edit(setTitle(bb.now(task.id), "Test 22 b"));
+        expect((await bb.sync()).outcomes).toEqual([{ kind: "lost" }]);
+        // The helper saved the write and was killed: one reminder, renamed, no duplicate.
+        await rig.restart();
+        await rig.until(
+          (i) => i.length === 1 && i[0]?.title === "Test 22 b",
+          "the renamed reminder",
+        );
+        // The next run settles the intent: unknown, never resent, quarantined.
+        await bb.executor().recoverAll();
+        const [entry] = quarantined(bb.db, "b");
+        expect(quarantined(bb.db, "b")).toHaveLength(1);
+        expect(entry).toMatchObject({ kind: "unknown_outcome", taskId: task.id });
+        const keys = journal.list().map((e) => e.key);
+        for (const k of ["fault.injected", "effect.lost", "intent.unknown_outcome"])
+          expect(keys).toContain(k);
+        expect(await rig.items()).toHaveLength(1);
+        // The binding shows it, and `quarantine accept` (the support CLI): the write happened.
+        expect(needsAttention(bb.db, "b")?.code).toBe("unknown_outcome");
+        home = mkdtempSync(join(tmpdir(), "lfcp-l3-quarantine-"));
+        host = await supportHost(supportRuntime(bb, home), bb.transport);
+        const done = await host.call("quarantine", "accept", entry?.id as string);
+        expect(done.code).toBe(EXIT.OK);
+        expect(done.out).toContain("accepted: title recorded as written");
+        expect(needsAttention(bb.db, "b")).toBeUndefined();
+        expect(quarantined(bb.db, "b")).toEqual([]);
+        await bb.sync();
+        await bb.edit(setTitle(bb.now(task.id), "Test 22 c"));
+        await bb.sync();
+        await rig.until((i) => i.length === 1 && i[0]?.title === "Test 22 c", "the title syncing");
+      },
+    );
 
     scenarioIt("STEP-21", "an edit on both sides: LFCP wins, field.apple_overruled", async () => {
       const { rig, bb, task, id } = await linked("step 21");

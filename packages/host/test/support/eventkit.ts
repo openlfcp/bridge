@@ -17,7 +17,13 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AppleItem, ListRef } from "@openlfcp/bridge-reminders";
 import { MemoryKV } from "@openlfcp/bridge-reminders/transport";
-import { EventKitTransport, type WriteMode } from "@openlfcp/bridge-transport-eventkit";
+import {
+  EventKitTransport,
+  HelperProcess,
+  type WriteMode,
+} from "@openlfcp/bridge-transport-eventkit";
+import { type FaultShot, loseNextWriteAnswer } from "../../src/fault.js";
+import type { Journal } from "../../src/index.js";
 import type { BridgeRig } from "./bridge.js";
 
 const run = promisify(execFile);
@@ -38,29 +44,53 @@ export function l3Skip(): string | undefined {
   return why;
 }
 
-/** One command of the person app, through LaunchServices; its JSON answer. */
+/**
+ * One command of the person app, through LaunchServices; its JSON answer. The person app is a
+ * separate process, so an item the helper just wrote can be unknown to its store for a moment:
+ * "no reminder" / "no LFCP … list" answers are asked again for a few seconds.
+ */
 async function person(...args: string[]): Promise<Record<string, unknown>> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await personOnce(...args);
+    } catch (e) {
+      if (attempt >= 5 || !/"error":"no (reminder|LFCP)/.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
+async function personOnce(...args: string[]): Promise<Record<string, unknown>> {
   const dir = mkdtempSync(join(tmpdir(), "lfcp-l3-person-"));
   try {
     const out = join(dir, "out.json");
     const err = join(dir, "err.txt");
-    await run(
-      "open",
-      [
-        "-n",
-        "-W",
-        "-g",
-        "-a",
-        PERSON as string,
-        "--stdout",
-        out,
-        "--stderr",
-        err,
-        "--args",
-        ...args,
-      ],
-      { timeout: 60_000 },
-    );
+    // LaunchServices sometimes loses the app before `open -W` can wait on it (kevent: No such
+    // process); the command never ran then, so launching again is safe.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await run(
+          "open",
+          [
+            "-n",
+            "-W",
+            "-g",
+            "-a",
+            PERSON as string,
+            "--stdout",
+            out,
+            "--stderr",
+            err,
+            "--args",
+            ...args,
+          ],
+          { timeout: 60_000 },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= 3 || !String(e).includes("Unable to block on applications")) throw e;
+      }
+    }
     const line = readFileSync(out, "utf8").trim().split("\n").pop() ?? "";
     const r = (line === "" ? {} : JSON.parse(line)) as Record<string, unknown>;
     if (r.ok !== true)
@@ -68,6 +98,15 @@ async function person(...args: string[]): Promise<Record<string, unknown>> {
     return r;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Cleanup: a list that is already gone (or not yet visible to the person app) is not an error. */
+async function deleteListIfThere(id: string): Promise<void> {
+  try {
+    await person("delete-list", id);
+  } catch (e) {
+    if (!String(e).includes('"error":"no LFCP')) throw e;
   }
 }
 
@@ -96,6 +135,19 @@ export interface EventKitRig extends BridgeRig {
     /** A new reminder in the binding's list, with a due date if given: its id. */
     create(title: string, due?: string): Promise<string>;
   };
+  /**
+   * The host's restart (verification step 20) or the supervisor's replacement of a killed helper:
+   * the helper is closed and launched again, the transport reopened on the same state and scope.
+   */
+  restart(): Promise<void>;
+  /**
+   * Verification step 22: the next write `applies` accepts is saved by the real helper, its answer
+   * dropped and the helper killed (src/fault.ts). Follow with `restart()`.
+   */
+  armLoseNextWriteAnswer(o: {
+    applies: (op: string, body: Record<string, unknown>) => boolean;
+    journal: Journal;
+  }): void;
   /** The list's reminders, as the helper reads them now. */
   items(): Promise<readonly AppleItem[]>;
   /** Waits until the helper reads what `ok` expects (another process's save reaches it a little later). */
@@ -198,8 +250,7 @@ export async function eventKitAccount(title: string): Promise<EventKitAccount> {
     async close() {
       try {
         const { lists } = await transport.lists();
-        for (const l of lists)
-          if (l.title.startsWith(list.title)) await person("delete-list", l.id);
+        for (const l of lists) if (l.title.startsWith(list.title)) await deleteListIfThere(l.id);
       } finally {
         await transport.close();
       }
@@ -209,12 +260,49 @@ export async function eventKitAccount(title: string): Promise<EventKitAccount> {
 
 /** A new "LFCP Verify · <title> <time>" list and the transport to it, open. */
 export async function eventKitRig(title: string): Promise<EventKitRig> {
-  const transport = await openHelper("verification", PREFIX);
+  const fault: {
+    shot: FaultShot;
+    applies: (op: string, body: Record<string, unknown>) => boolean;
+    journal?: Journal;
+  } = { shot: { armed: false }, applies: () => false };
+  const transport = new EventKitTransport({
+    appPath: HELPER as string,
+    launch: "open",
+    backend: "eventkit",
+    writes: "verification",
+    // The fault wraps every link; it fires only once armed (armLoseNextWriteAnswer).
+    link: async () =>
+      loseNextWriteAnswer(
+        await HelperProcess.start({
+          appPath: HELPER as string,
+          launch: "open",
+          backend: "eventkit",
+        }),
+        {
+          shot: fault.shot,
+          applies: (op, body) => fault.applies(op, body),
+          journal: {
+            append: (...a: Parameters<Journal["append"]>) => fault.journal?.append(...a),
+          } as unknown as Journal,
+        },
+      ),
+  });
+  const ctx = {
+    installationKey: "l3",
+    state: new MemoryKV(),
+    scope: { listTitlePrefixes: [PREFIX], listIds: [] as ListRef[] },
+  };
+  const status = await transport.open(ctx);
+  if (status.state !== "ok") {
+    await transport.close();
+    throw new Error(`EventKit transport: ${JSON.stringify(status)}`);
+  }
   const list = await transport.createList({
     opKey: randomUUID(),
     title: `${PREFIX}${title} ${stampNow()}`,
   });
-  transport.setWriteScope({ listTitlePrefixes: [PREFIX], listIds: [list.id] });
+  ctx.scope = { listTitlePrefixes: [PREFIX], listIds: [list.id] };
+  transport.setWriteScope(ctx.scope);
   const items = async () => (await transport.snapshot(list.id)).items;
   return {
     id: transport.id,
@@ -243,9 +331,19 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
     },
     items,
     until: (ok, what) => until(items, ok, what),
+    async restart() {
+      await transport.close();
+      const reopened = await transport.open(ctx);
+      if (reopened.state !== "ok") throw new Error(`reopen: ${JSON.stringify(reopened)}`);
+    },
+    armLoseNextWriteAnswer(o) {
+      fault.applies = o.applies;
+      fault.journal = o.journal;
+      fault.shot.armed = true;
+    },
     async close() {
       try {
-        await person("delete-list", list.id);
+        await deleteListIfThere(list.id);
       } finally {
         await transport.close();
       }
