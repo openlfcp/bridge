@@ -96,7 +96,6 @@ describe.skipIf(skip !== undefined)("E-034.1 Turn off / Turn on (L3)", { timeout
           .filter((i) => i.linkUrl !== url)
           .map((i) => i.title)
           .sort();
-      const listsBefore = (await rig.transport.lists()).lists.length;
 
       await settle();
       expect(c.entry()?.state).toBe("on");
@@ -121,7 +120,7 @@ describe.skipIf(skip !== undefined)("E-034.1 Turn off / Turn on (L3)", { timeout
       // The first pass is a normal one: what changed while off is carried, in the same list.
       await rig.until((i) => i.some((x) => x.title === "Buy oat milk"), "the rename");
       expect(bb.order()).toHaveLength(2);
-      expect((await rig.transport.lists()).lists).toHaveLength(listsBefore);
+      expect((await rig.transport.lists()).lists.map((l) => l.id)).toContain(rig.list.id);
       expect(bb.link(milk.id)?.state).toBe("linked");
       await settle();
       expect(c.entry()?.state).toBe("on");

@@ -180,15 +180,18 @@ describe.skipIf(skip !== undefined)("E-034.3 Remove without TCC (L3)", { timeout
         await new Promise((r) => setTimeout(r, 100));
         now += 1_000;
       };
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await tick();
+      };
       const state = () => bb.db.prepare("SELECT state FROM bindings WHERE id = 'b'").get();
 
       const r1 = c.ask("remove", {}, { generation: 0 });
-      await tick();
+      await settle();
       // The hold at once; the started effect is waited for, not decided before the deadline.
       expect(new Holds(bb.db).has("b", "user_off")).toBe(true);
       expect(c.event(r1)).toMatchObject({ state: "executing" });
       now += REMOVE_WAIT_MS;
-      await tick();
+      await settle();
       const ev = c.event(r1) as { state: string; code?: string; detail?: string };
       expect(ev).toMatchObject({ state: "rejected", code: "unresolved_work" });
       expect(JSON.parse(ev.detail ?? "{}")).toMatchObject({ effecting: 1, prepared: 0 });
