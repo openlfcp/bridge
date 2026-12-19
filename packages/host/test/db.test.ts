@@ -474,9 +474,11 @@ describe("migration 6: acceptances (A§7.1, E18; E-040)", () => {
     put.run("hold_accepted:b:x:guard_mass_import", now);
     put.run("hold_accepted_at:b1:guard_mass_unlink", now);
     migrateTo(d, 6);
+    // The seeded 0.5 bindings are recorded for the unbind of the first 0.6 start (E-036).
     expect(d.prepare("SELECT key FROM meta ORDER BY key").all()).toEqual([
       { key: "bridge_instance" },
       { key: "hold_accepted_at:b1:guard_mass_unlink" },
+      { key: "legacy05.unbind" },
     ]);
     const dropped = new Journal(d)
       .list()

@@ -36,6 +36,8 @@ export interface RunningProcess {
   stop(reason?: string): Promise<void>;
   /** Its transport: support commands use it, never a second one (A§7.3). */
   readonly transport?: BootstrapTransport;
+  /** The helper's write mode follows the gate again (after a command's own narrow mode). */
+  writesChanged?(): Promise<void>;
   /** Runs a support command serialized with its passes (BridgeProcess.exclusive). */
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */

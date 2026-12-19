@@ -920,6 +920,7 @@ export async function machineProcess(o: {
     gate,
     transport: running.transport,
     exclusive: (fn) => running.exclusive(fn),
+    writesChanged: () => running.writesChanged(),
     connected: () => running.connected(),
     refused429: () => running.refused429(),
     ...routing,

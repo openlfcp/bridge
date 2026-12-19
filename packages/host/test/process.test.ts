@@ -154,6 +154,23 @@ describe("start and the write gate (B16, §7.6)", () => {
     verified.now = false;
   });
 
+  it("a binding of 0.5 waiting for its unbind is not applied at the start nor by a later pass (E-036)", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    b.db
+      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy05.unbind', ?)")
+      .run(JSON.stringify({ state: "pending", bindings: ["b"] }));
+    const proc = processOf();
+    await proc.start();
+    expect(reminders()).toEqual([]);
+    expect(runsOf("apply")).toBe(0);
+    expect(await proc.pass("b")).toMatchObject({ kind: "dry", why: "gate" });
+    b.db
+      .prepare("UPDATE meta SET value = ? WHERE key = 'legacy05.unbind'")
+      .run(JSON.stringify({ state: "notice", bindings: ["b"] }));
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+  });
+
   describe("certification_test on a certified host (A§9.4, E23)", () => {
     /** One harness binding 'b', a verification one at the start; `ordinary` makes it ordinary beside a verification binding 'v' (another list, never passed). */
     async function started(flag: boolean) {

@@ -13,6 +13,7 @@ final class IPCTests: XCTestCase {
       (.resume, ["cmd": "resume"]),
       (.answer(questionId: "q1", choice: "later"), ["cmd": "answer", "questionId": "q1", "choice": "later"]),
       (.retry(bindingId: "b1"), ["cmd": "retry", "bindingId": "b1"]),
+      (.legacyNoticeSeen, ["cmd": "legacyNoticeSeen"]),
       (.check(autostart: nil), ["cmd": "check"]),
       (.check(autostart: .requiresApproval), ["cmd": "check", "autostart": "requiresApproval"]),
       (.export(path: "/Users/x/Desktop/d.zip"), ["cmd": "export", "path": "/Users/x/Desktop/d.zip"]),
@@ -90,6 +91,9 @@ final class IPCTests: XCTestCase {
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"callback","url":"obsidian://openlfcp-bridge?event=app-ready"}"#),
       .callback(url: "obsidian://openlfcp-bridge?event=app-ready"))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"legacy05","lists":2}"#), .legacy05(lists: 2))
+    XCTAssertNil(HostEvent.parse(#"{"v":1,"type":"legacy05"}"#))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"reply","id":"3","ok":true,"result":{"handled":false}}"#),
       .reply(id: "3", ok: true, errorCode: nil))

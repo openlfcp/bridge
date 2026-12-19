@@ -82,6 +82,14 @@ export interface Connector {
   quiesce?(): void;
 }
 
+/** The unbind of 0.5's bindings (src/app/legacy-unbind.ts, LegacyUnbind). */
+export interface LegacyHook {
+  tick(process: RunProcess | undefined): Promise<void>;
+  /** At the start: a notice not yet confirmed is shown again. */
+  resume(): void;
+  seen(): void;
+}
+
 export const CONNECT_TICK_MS = 5000;
 
 /** Runs one support command (commands.ts) with the run process of the moment, if any. */
@@ -121,6 +129,8 @@ export interface AppHostOptions {
    */
   readonly connect?: (emit: (e: Event) => void, restart: () => Promise<void>) => Connector;
   readonly connectTickMs?: number;
+  /** 0.5's bindings, given the events' writer (E-036); without it nothing is unbound. */
+  readonly legacy?: (emit: (e: Event) => void) => LegacyHook;
   /** The Check window's rows (src/app/check.ts); without it check is not_implemented. */
   readonly check?: (process: RunProcess | undefined, autostart?: string) => Promise<CheckReport>;
 }
@@ -162,6 +172,7 @@ export class AppHost {
   #codeSeq = 0;
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
   readonly #connect: Connector | undefined;
+  readonly #legacy: LegacyHook | undefined;
   #connectTimer: ReturnType<typeof setInterval> | undefined;
   /** The connector's work in flight (open, tick): the shutdown waits for it (A§6.3). */
   readonly #connecting = new Set<Promise<unknown>>();
@@ -175,6 +186,7 @@ export class AppHost {
       (e) => this.#emit(e),
       () => this.#restartProcess(),
     );
+    this.#legacy = o.legacy?.((e) => this.#emit(e));
     this.ended = new Promise((r) => {
       this.#ended = r;
     });
@@ -209,8 +221,9 @@ export class AppHost {
   async begin(): Promise<void> {
     this.#emit({ type: "hello", version: this.#o.version, pid: this.#o.pid });
     this.#status();
-    if (this.#connect !== undefined) {
-      this.#connect.resume();
+    this.#legacy?.resume();
+    this.#connect?.resume();
+    if (this.#connect !== undefined || this.#legacy !== undefined) {
       this.#connectTimer = setInterval(
         () => void this.#connectTick(),
         this.#o.connectTickMs ?? CONNECT_TICK_MS,
@@ -221,8 +234,16 @@ export class AppHost {
   }
 
   #connectTick(): Promise<void> {
-    if (this.#connect === undefined || this.#ending !== undefined) return Promise.resolve();
+    if (this.#ending !== undefined) return Promise.resolve();
     const granted = this.#process?.transport?.status().state === "ok";
+    const legacy = this.#legacy;
+    if (legacy !== undefined)
+      void this.#track(
+        legacy.tick(this.#process).catch((e: unknown) => {
+          this.#o.log(`app: unbind of 0.5 bindings failed: ${failure(e)}`);
+        }),
+      );
+    if (this.#connect === undefined) return Promise.resolve();
     return this.#track(
       this.#connect.tick(granted).catch((e: unknown) => {
         this.#o.log(`app: connect failed: ${failure(e)}`);
@@ -503,6 +524,10 @@ export class AppHost {
         this.#o.log("app: diagnostics exported");
         this.#ok(id, { path: c.path });
         return;
+      case "legacyNoticeSeen":
+        this.#legacy?.seen();
+        this.#ok(id);
+        return;
       case "codeIdentity":
         // Taken before the queue (the constructor); a late one is only acknowledged.
         this.#ok(id);
@@ -624,6 +649,7 @@ export async function serveApp(o: {
   readonly exit?: (code: number) => void;
   readonly exportDiagnostics?: AppHostOptions["exportDiagnostics"];
   readonly connect?: AppHostOptions["connect"];
+  readonly legacy?: AppHostOptions["legacy"];
   readonly check?: AppHostOptions["check"];
   /** support.sock (src/app/support.ts) and its commands. */
   readonly support?: {
@@ -651,6 +677,7 @@ export async function serveApp(o: {
     ...(o.support === undefined ? {} : { support: o.support.run }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
+    ...(o.legacy === undefined ? {} : { legacy: o.legacy }),
     ...(o.check === undefined ? {} : { check: o.check }),
   });
   // Not fatal: the menu works without it; support sees the log line.
