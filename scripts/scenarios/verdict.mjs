@@ -103,6 +103,10 @@ function main(argv) {
   } catch {
     // No results dir: every required ID is missing.
   }
+  if (required(auto, level).length === 0) {
+    console.error(`no scenario is required at level ${level}`);
+    return 2;
+  }
   const v = verdict(auto, level, results);
   if (report !== undefined) writeFileSync(report, `${JSON.stringify(v, null, 2)}\n`);
   for (const r of v.results)

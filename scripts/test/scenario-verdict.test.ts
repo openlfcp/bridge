@@ -96,6 +96,16 @@ describe("the verdict", () => {
 });
 
 describe("verdict.mjs as the job step", () => {
+  it("rejects a level that requires nothing", () => {
+    const r = spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "../scenarios/verdict.mjs"), "--level", "L33", tmpdir()],
+      { encoding: "utf8" },
+    );
+    expect(r.status).toBe(2);
+    expect(r.stdout).not.toContain("pass");
+  });
+
   const run = (dir: string, report: string) =>
     spawnSync(
       process.execPath,
