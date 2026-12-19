@@ -4,20 +4,31 @@
 // field) is not equivalent in EventKit and is manual (H-5). Skipped without the L3 setup
 // (support/eventkit.ts); the L3 job (.github/workflows/l3.yml) requires it.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTitle } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect } from "vitest";
 import { verificationWrite } from "../src/fault.js";
-import { bridgeHandler, Holds, Journal } from "../src/index.js";
-import { acceptOutcome, quarantined } from "../src/quarantine.js";
+import { EXIT, Holds, Journal } from "../src/index.js";
+import { needsAttention } from "../src/needs-attention.js";
+import { quarantined } from "../src/quarantine.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 import { type EventKitRig, eventKitRig, l3Skip } from "./support/eventkit.js";
 import { scenarioIt } from "./support/scenario.js";
+import { type SupportHost, supportHost, supportRuntime } from "./support/socket.js";
 
 const skip = l3Skip();
 let b: Bridge | undefined;
+let host: SupportHost | undefined;
+let home: string | undefined;
 afterEach(async () => {
+  await host?.close();
+  host = undefined;
   await b?.close();
   b = undefined;
+  if (home !== undefined) rmSync(home, { recursive: true, force: true });
+  home = undefined;
 });
 
 /** A bridge on a new EventKit list with Task "A" (due 2026-11-12) projected and linked. */
@@ -247,12 +258,14 @@ describe.skipIf(skip !== undefined)(
         for (const k of ["fault.injected", "effect.lost", "intent.unknown_outcome"])
           expect(keys).toContain(k);
         expect(await rig.items()).toHaveLength(1);
-        // `quarantine accept`: the write happened; then the title syncs again.
-        const done = await acceptOutcome(bb.db, entry?.id as string, {
-          journal,
-          handler: bridgeHandler({ timeZone: "UTC" }),
-        });
-        expect(done.kind).toBe("resolved");
+        // The binding shows it, and `quarantine accept` (the support CLI): the write happened.
+        expect(needsAttention(bb.db, "b")?.code).toBe("unknown_outcome");
+        home = mkdtempSync(join(tmpdir(), "lfcp-l3-quarantine-"));
+        host = await supportHost(supportRuntime(bb, home), bb.transport);
+        const done = await host.call("quarantine", "accept", entry?.id as string);
+        expect(done.code).toBe(EXIT.OK);
+        expect(done.out).toContain("accepted: title recorded as written");
+        expect(needsAttention(bb.db, "b")).toBeUndefined();
         expect(quarantined(bb.db, "b")).toEqual([]);
         await bb.sync();
         await bb.edit(setTitle(bb.now(task.id), "Test 22 c"));

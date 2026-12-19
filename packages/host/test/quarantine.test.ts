@@ -8,14 +8,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppleItem } from "@openlfcp/bridge-reminders";
-import { receiptOf } from "@openlfcp/client";
 import { setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
-import { bridgePaths, loadConfig } from "../src/config.js";
 import { EXIT, Holds, Journal } from "../src/index.js";
 import type { Runtime } from "../src/runtime.js";
 import { type Bridge, bridge } from "./support/bridge.js";
-import { type SupportHost, supportHost } from "./support/socket.js";
+import { type SupportHost, supportHost, supportRuntime } from "./support/socket.js";
 
 let b: Bridge;
 let home: string | undefined;
@@ -31,33 +29,7 @@ afterEach(async () => {
 
 function runtime(): Runtime {
   home = mkdtempSync(join(tmpdir(), "lfcp-quarantine-"));
-  const paths = bridgePaths({ LFCP_BRIDGE_HOME: home, LFCP_BRIDGE_LOGS: join(home, "logs") }, home);
-  const rt: Runtime = {
-    paths,
-    db: b.db,
-    config: loadConfig(paths.config),
-    journal: new Journal(b.db),
-    holds: new Holds(b.db),
-    openTransport: async () => b.t as never,
-    resolveSection: async () => undefined,
-    launchctl: { load: () => {}, unload: () => {} } as never,
-    node: "node",
-    cli: "lfcp-bridge",
-    openInstallations: async () => ({
-      ports: [
-        {
-          id: "i",
-          host: b.host,
-          receipt: (r, op) => receiptOf(b.storage, r, op),
-          access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-          createdBy: b.root,
-        },
-      ],
-      close: () => {},
-    }),
-    close: async () => {},
-  };
-  return rt;
+  return supportRuntime(b, home);
 }
 
 /** `lfcp-bridge <argv>` through support.sock; the host starts at the first call of a test. */
