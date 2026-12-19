@@ -39,6 +39,13 @@ describe("the versioned lists", () => {
     ]);
   });
 
+  it("carry level L3 for every ID that carries L2 (T§2: every L2 scenario also runs at L3)", () => {
+    const missing = auto.scenarios
+      .filter((s) => s.levels.includes("L2") && !s.levels.includes("L3"))
+      .map((s) => s.id);
+    expect(missing).toEqual([]);
+  });
+
   it("reject a manual ID in the automatic list, an overlap and a list without a level", () => {
     const bad: ScenarioList = {
       version: "x",

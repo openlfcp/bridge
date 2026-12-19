@@ -96,13 +96,13 @@
       "id": "S06-BASE",
       "title": "The base connection of C",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-SECTIONS",
       "title": "Sections: pair, open, section limit",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-PREVIEW",
@@ -114,7 +114,7 @@
       "id": "S06-ANSWERS",
       "title": "Answers to questions and stale answers",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-RESTORE-SECOND-HOLD",
@@ -144,31 +144,31 @@
       "id": "S06-UNINSTALL-NO-PLUGIN",
       "title": "Uninstall without the plugin",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-UPDATE-VS-PAUSE",
       "title": "An update against a pause",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-CAPACITY",
       "title": "Capacity limits (A§8)",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-429",
       "title": "A 429 from the server backs off with jitter",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "S06-MIGRATION-05",
       "title": "Migration of a 0.5 bridge",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L6"]
+      "levels": ["L2", "L3", "L6"]
     },
     {
       "id": "GATE-PREVIEW",

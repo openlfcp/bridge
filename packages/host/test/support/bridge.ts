@@ -65,6 +65,8 @@ export interface BridgeOptions {
   readonly unbound?: boolean;
   /** The OS write gate's decision (A§9.1), as the run process gives it; default: the transport's. */
   readonly writes?: () => boolean;
+  /** The STOP gate (STOP set, or the process shutting down); default: never. */
+  readonly stopped?: () => boolean;
 }
 
 export async function bridge(o: BridgeOptions = {}) {
@@ -151,7 +153,7 @@ export async function bridge(o: BridgeOptions = {}) {
       transport,
       lfcp: port,
       gates: {
-        stopped: () => false,
+        stopped: o.stopped ?? (() => false),
         safeMode: over.safeMode ?? (() => false),
         ownershipChecked: () => true,
         accessCheckedNow: () => true,
