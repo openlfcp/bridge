@@ -604,6 +604,23 @@ export class ControlClient {
     return row.code === null ? { state: row.state } : { state: row.state, code: row.code };
   }
 
+  /** The server accepted the uninstall record `at` into this `C` (kept across restarts). */
+  lifecycleAcked(at: unknown): boolean {
+    return at !== undefined && this.#meta(this.#lifecycleKey("acked")) === String(at);
+  }
+
+  #lifecycleKey(kind: "acked" | "queued"): string {
+    return `control_lifecycle_${kind}:${this.#o.installation}`;
+  }
+
+  /** A queued write of the record was acknowledged, or one was accepted at once. */
+  #lifecycleAccepted(): void {
+    const queued = this.#meta(this.#lifecycleKey("queued"));
+    if (queued === undefined) return;
+    this.#setMeta(this.#lifecycleKey("acked"), queued);
+    this.#setMeta(this.#lifecycleKey("queued"), undefined);
+  }
+
   /** `lifecycle` of `C` as last read: a departure waits until it shows its record (A§6.3). */
   lifecycleShown(): Readonly<Record<string, unknown>> | undefined {
     return this.#o.port.state()?.lifecycle as Readonly<Record<string, unknown>> | undefined;
@@ -992,7 +1009,14 @@ export class ControlClient {
     const service = changedFields(fresh, s.service);
     if (service !== undefined) out.push({ intent: "service.put", fields: service });
     const lifecycle = this.#o.lifecycle?.();
-    const lifecycleFields = lifecycle && changedFields(lifecycle, s.lifecycle);
+    // An uninstall record shown in `C` is not yet one the server accepted (A§6.3): until the write
+    // is acknowledged, it is put again (also after a restart that lost the unit in flight).
+    const unconfirmed =
+      lifecycle?.op === "uninstall" &&
+      !this.lifecycleAcked(lifecycle.at) &&
+      this.#unacked === undefined;
+    const lifecycleFields =
+      lifecycle && (unconfirmed ? { ...lifecycle } : changedFields(lifecycle, s.lifecycle));
     if (lifecycleFields !== undefined)
       out.push({ intent: "lifecycle.put", fields: lifecycleFields });
     const lazy: ServiceControlIntent[] = [];
@@ -1113,6 +1137,12 @@ export class ControlClient {
     // Queued only here: healthy once `C` acknowledges it (#settle).
     this.#unacked = r.kind === "queued" ? op : undefined;
     this.#setMeta(this.#unackedKey(), this.#unacked);
+    const put = unit.find((x) => x.intent === "lifecycle.put");
+    const record =
+      put && "fields" in put ? (put.fields as { op?: unknown; at?: unknown }) : undefined;
+    if (record?.op === "uninstall" && record.at !== undefined)
+      this.#setMeta(this.#lifecycleKey("queued"), String(record.at));
+    if (r.kind !== "queued") this.#lifecycleAccepted();
     this.#wroteAt = this.#now();
     this.#setMeta(this.#wroteKey(), String(this.#wroteAt));
   }
@@ -1130,6 +1160,7 @@ export class ControlClient {
     if (this.#unacked !== op || r.kind === "queued") return;
     this.#unacked = undefined;
     if (r.kind === "rejected") this.#writeError = "rejected";
+    else this.#lifecycleAccepted();
     this.#setMeta(this.#unackedKey(), r.kind === "rejected" ? REJECTED : undefined);
   }
 

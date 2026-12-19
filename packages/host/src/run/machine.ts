@@ -908,9 +908,9 @@ export async function machineProcess(o: {
     published: (at) =>
       controls.every((c) => {
         const l = c.lifecycleShown();
-        // Shown in the replica is not enough: the write must be accepted by the server (A§6.3);
-        // the unacknowledged mark is kept across restarts.
-        return l?.op === "uninstall" && l.at === at && c.writeState().pending === undefined;
+        // Shown in the replica is not enough: the server must have acknowledged the write
+        // (A§6.3); that acknowledgement is kept across restarts.
+        return l?.op === "uninstall" && l.at === at && c.lifecycleAcked(at);
       }),
     stop: () => stop(paths.home, "Uninstall"),
   });

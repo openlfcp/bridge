@@ -53,6 +53,8 @@ async function setup(
   stub?: (proc: BridgeProcess) => RemoveProcess,
   // A restarted host: the same persisted database reopened and the same world, new instances.
   again?: { db: BridgeDatabase; c: ReturnType<typeof replicaC> },
+  // The server's side of `C`: a write applied locally that the server answers late.
+  server?: { late: boolean },
 ) {
   if (again === undefined) {
     b = await bridge();
@@ -97,7 +99,22 @@ async function setup(
   const c = again?.c ?? replicaC(T0, ref);
   // `C` unreadable (the plugin away, the server down): its state is not read, nothing is shown.
   const down = { on: false };
-  const port = { ...c.port, state: () => (down.on ? undefined : c.port.state()) };
+  const port = {
+    ...c.port,
+    state: () => (down.on ? undefined : c.port.state()),
+    ...(server === undefined
+      ? {}
+      : {
+          commit: async (...args: Parameters<typeof c.port.commit>) => {
+            await c.port.commit(...args);
+            await new Promise((r) => setTimeout(r, 100));
+            return { kind: "queued" as const };
+          },
+          settled: async () => ({
+            kind: server.late ? ("queued" as const) : ("acknowledged" as const),
+          }),
+        }),
+  };
   // The section as preview and Turn on read it (a reconnect after Remove, A§6.3).
   const source: PreviewSource = {
     section: async () => {
@@ -213,7 +230,7 @@ const dep = (
       o.published ??
       ((at) => {
         const l = cc.lifecycleShown();
-        return l?.op === "uninstall" && l.at === at && cc.writeState().pending === undefined;
+        return l?.op === "uninstall" && l.at === at && cc.lifecycleAcked(at);
       }),
     stop: () => {
       o.stop?.();
@@ -260,6 +277,23 @@ describe("E-035.1: the departure op (A§6.3)", () => {
     // It stays: another write of C (a later tick) does not take it away.
     await settle();
     expect(c.port.state()?.lifecycle).toMatchObject({ op: "uninstall" });
+    await d.stop();
+  });
+
+  it("no STOP while the server has not accepted the record, though C already shows it", async () => {
+    const server = { late: true };
+    const { proc, cc, settle } = await setup(undefined, undefined, server);
+    await proc.idle();
+    const { d, told, stops } = dep(cc);
+    d.depart("uninstall", {});
+    await until(settle, () => told.at(-1)?.state === "lifecycle");
+    for (let i = 0; i < 5; i++) await settle();
+    expect(cc.lifecycleShown()).toMatchObject({ op: "uninstall" });
+    expect(stops).toEqual([]);
+    expect(row()).toMatchObject({ phase: "lifecycle", ended: null });
+    server.late = false;
+    await until(settle, () => told.at(-1)?.state === "done");
+    expect(stops).toHaveLength(1);
     await d.stop();
   });
 
