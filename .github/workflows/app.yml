@@ -4,11 +4,13 @@ name: app
 # smoke of a development build (scripts/app/smoke.sh), and the release packaging: one universal,
 # ad-hoc signed app in a DMG (scripts/app/package-app.sh), checked on both slices
 # (scripts/app/check-app.sh). Notarization and Developer ID are the release chain (E-052).
+# Updates (E-056): the L5 update N → N+1 with Sparkle (scripts/app/update-test.sh), and automatic
+# updates in the package only after the mixed-versions workflow (T§3) was green.
 on:
   push:
-    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml"]
+    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
   pull_request:
-    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml"]
+    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
 
 permissions:
   contents: read
@@ -152,11 +154,62 @@ jobs:
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
 
+  # T§2 L5 update (PLAN §E-056, A§2.3, research S-1 launch 3): N installed in /Applications, Sparkle
+  # (local appcast, EdDSA) installs N+1 with no question, the host of N ends with shutdown{update},
+  # the write gate (E-051) runs again, the helper keeps fullAccess without a new TCC row.
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      # The TypeScript SDK, as in smoke (docs/devel/sdk-pin.md): the bundle needs the host built.
+      - id: sdk-ts-lock
+        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - name: L5 update N → N+1 (Sparkle, local appcast)
+        run: scripts/app/update-test.sh "$RUNNER_TEMP/update"
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp -R "$HOME/Library/Logs/org.openlfcp.bridge/." "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/update/feed.log "$RUNNER_TEMP/logs/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: update-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  # T§3 (A§3.5a): automatic updates are on in the package only when this is green.
+  mixed-versions:
+    uses: ./.github/workflows/mixed-versions.yml
+
   # T§2 L5 on the release build: universal (E2), pinned Node, signed inside out under the hardened
   # runtime (ad-hoc here), LSMinimumSystemVersion 15.0 (E15), no test hooks. The job's artifact is
   # the DMG.
   package:
+    needs: mixed-versions
+    # Whatever the mixed-versions result: it only decides SUAutomaticallyUpdate (PLAN §E-056).
+    if: ${{ !cancelled() }}
     runs-on: macos-15
+    outputs:
+      auto_update: ${{ needs.mixed-versions.result == 'success' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v5
       # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
@@ -196,6 +249,7 @@ jobs:
         env:
           NODE_CACHE: ${{ runner.temp }}/node-cache
           BUILD_NUMBER: ${{ github.run_number }}
+          SU_AUTO_UPDATE: ${{ needs.mixed-versions.result == 'success' && '1' || '0' }}
         run: scripts/app/package-app.sh "$RUNNER_TEMP/out"
       - name: No test hooks in the release build
         run: scripts/app/check-no-test-hooks.sh "$RUNNER_TEMP/out/LFCP Bridge.app"
@@ -233,6 +287,8 @@ jobs:
           hdiutil detach "$mnt"
       - name: L5 checks and the self-test
         shell: bash
+        env:
+          EXPECT_AUTO_UPDATE: ${{ needs.package.outputs.auto_update }}
         run: scripts/app/check-app.sh "$RUNNER_TEMP/a b/LFCP Bridge.app" | tee "$RUNNER_TEMP/check.txt"
       - uses: actions/upload-artifact@v5
         if: always()

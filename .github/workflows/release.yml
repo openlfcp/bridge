@@ -31,6 +31,8 @@ on:
       - "scripts/release/**"
       - "scripts/app/make-dmg.sh"
       - "scripts/app/package-app.sh"
+      - "scripts/app/embed-sparkle.sh"
+      - ".github/workflows/mixed-versions.yml"
       - "packages/host/src/artifact/**"
       - "app/Sources/BridgeShellCore/CodeCheck.swift"
 
@@ -45,7 +47,13 @@ env:
   MODE: ${{ inputs.mode || 'dry-run' }}
 
 jobs:
+  # T§3 (A§3.5a): SUAutomaticallyUpdate is true in the release only when this was green (PLAN §E-056).
+  mixed-versions:
+    uses: ./.github/workflows/mixed-versions.yml
+
   build:
+    needs: mixed-versions
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     # Developer ID secrets live only in the environment `release`, which asks the owner first.
     environment: ${{ inputs.mode == 'developer-id' && 'release' || '' }}
@@ -106,6 +114,7 @@ jobs:
           SIGN_TIMESTAMP: ${{ env.MODE == 'developer-id' && '1' || '' }}
           NODE_CACHE: ${{ runner.temp }}/node-cache
           BUILD_NUMBER: ${{ github.run_number }}
+          SU_AUTO_UPDATE: ${{ needs.mixed-versions.result == 'success' && '1' || '0' }}
         run: scripts/app/package-app.sh "$RUNNER_TEMP/out"
       - name: No test hooks in the release build
         run: scripts/app/check-no-test-hooks.sh "$RUNNER_TEMP/out/LFCP Bridge.app"

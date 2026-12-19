@@ -1,0 +1,38 @@
+name: mixed-versions
+
+# T§3 mixed versions (A§3.5a, PLAN §E-056): the suites named *mixed-versions* — the "v1+" writer,
+# a newer plugin with this bridge, this bridge with a newer plugin, a profile newer than known —
+# against the bridge. Automatic updates are switched on in a release (SUAutomaticallyUpdate = true,
+# scripts/app/package-app.sh SU_AUTO_UPDATE=1) only when this job is green: the packaging jobs of
+# app.yml and release.yml read its result. It fails when there is no such suite (vitest finds no
+# test file), so until the suites exist automatic updates stay off.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  mixed-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # The TypeScript SDK, as in ci.yml (docs/devel/sdk-pin.md).
+      - id: sdk-ts-lock
+        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: T§3 suites (no suite is a failure)
+        run: pnpm exec vitest run mixed-versions
