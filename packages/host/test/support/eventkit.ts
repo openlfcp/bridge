@@ -86,6 +86,15 @@ async function person(...args: string[]): Promise<Record<string, unknown>> {
   }
 }
 
+/** Cleanup: a list that is already gone (or not yet visible to the person app) is not an error. */
+async function deleteListIfThere(id: string): Promise<void> {
+  try {
+    await person("delete-list", id);
+  } catch (e) {
+    if (!String(e).includes('"error":"no LFCP')) throw e;
+  }
+}
+
 export type PersonEdit = "title" | "notes" | "priority" | "due" | "time" | "alarm" | "recur";
 
 export interface EventKitRig extends BridgeRig {
@@ -226,8 +235,7 @@ export async function eventKitAccount(title: string): Promise<EventKitAccount> {
     async close() {
       try {
         const { lists } = await transport.lists();
-        for (const l of lists)
-          if (l.title.startsWith(list.title)) await person("delete-list", l.id);
+        for (const l of lists) if (l.title.startsWith(list.title)) await deleteListIfThere(l.id);
       } finally {
         await transport.close();
       }
@@ -320,7 +328,7 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
     },
     async close() {
       try {
-        await person("delete-list", list.id);
+        await deleteListIfThere(list.id);
       } finally {
         await transport.close();
       }
