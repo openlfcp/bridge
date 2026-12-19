@@ -50,23 +50,32 @@ async function person(...args: string[]): Promise<Record<string, unknown>> {
   try {
     const out = join(dir, "out.json");
     const err = join(dir, "err.txt");
-    await run(
-      "open",
-      [
-        "-n",
-        "-W",
-        "-g",
-        "-a",
-        PERSON as string,
-        "--stdout",
-        out,
-        "--stderr",
-        err,
-        "--args",
-        ...args,
-      ],
-      { timeout: 60_000 },
-    );
+    // LaunchServices sometimes loses the app before `open -W` can wait on it (kevent: No such
+    // process); the command never ran then, so launching again is safe.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await run(
+          "open",
+          [
+            "-n",
+            "-W",
+            "-g",
+            "-a",
+            PERSON as string,
+            "--stdout",
+            out,
+            "--stderr",
+            err,
+            "--args",
+            ...args,
+          ],
+          { timeout: 60_000 },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= 3 || !String(e).includes("Unable to block on applications")) throw e;
+      }
+    }
     const line = readFileSync(out, "utf8").trim().split("\n").pop() ?? "";
     const r = (line === "" ? {} : JSON.parse(line)) as Record<string, unknown>;
     if (r.ok !== true)
