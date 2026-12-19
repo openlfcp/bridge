@@ -1,5 +1,5 @@
 // The person of L3 (T§2): what someone does in Reminders that the bridge itself never does —
-// complete, reopen or delete a reminder — on the real EventKit store, as its own app with its own
+// complete, reopen, edit, create or delete a reminder — on the real EventKit store, as its own app with its own
 // Reminders access (a TCC row for its bundle, launched through `open`: it is its own responsible
 // process, as in spike S-3). One command per launch, one JSON line on stdout, exit 0 when ok.
 // It never asks for access (no dialog on a runner) and touches only "LFCP Verify · " lists, and
@@ -9,6 +9,13 @@
 //   complete <id>              completes the reminder (completion date: now)
 //   reopen <id>                reopens it
 //   delete <id>                deletes it
+//   show <id>                  {"notes": …, "priority": …, "alarms": [seconds before…], "completed": …,
+//                              "completionDate": "YYYY-MM-DD" (local) or null}
+//   create <calendar id> <title> [YYYY-MM-DD]
+//                              a new reminder in the list, with the due date if given: {"id": …}
+//   edit <id> key=value…       title=…, notes=…, priority=<0-9>, due=YYYY-MM-DD (the time of day stays),
+//                              time=HH:MM (a time on the due), alarm=<seconds before> (a relative
+//                              alarm), recur=daily|none
 //   delete-list <calendar id>  deletes the list ("LFCP Verify · …" or "LFCP · L3 …")
 //   cleanup                    deletes every list titled "LFCP Verify · …" or "LFCP · L3 …"
 
@@ -49,6 +56,54 @@ func reminder(_ id: String) -> EKReminder {
   return r
 }
 
+/** A reminder's list must be one of the verification lists too. */
+func verificationList(_ id: String) -> EKCalendar {
+  guard let c = store.calendar(withIdentifier: id), c.title.hasPrefix(prefix) else {
+    fail("no \(prefix)list \(id)")
+  }
+  return c
+}
+
+/** Numbers of `value` split at `sep`: "2026-11-14" → [2026, 11, 14]. */
+func numbers(_ value: String, _ sep: Character, _ count: Int) -> [Int] {
+  let n = value.split(separator: sep).compactMap { Int($0) }
+  guard n.count == count else { fail("bad value \(value)") }
+  return n
+}
+
+func setDate(_ r: EKReminder, _ value: String) {
+  let n = numbers(value, "-", 3)
+  var c = r.dueDateComponents ?? DateComponents()
+  (c.year, c.month, c.day) = (n[0], n[1], n[2])
+  r.dueDateComponents = c
+}
+
+func edit(_ r: EKReminder, _ pairs: ArraySlice<String>) {
+  for kv in pairs {
+    guard let eq = kv.firstIndex(of: "=") else { fail("bad edit \(kv)") }
+    let key = String(kv[..<eq])
+    let value = String(kv[kv.index(after: eq)...])
+    switch key {
+    case "title": r.title = value
+    case "notes": r.notes = value
+    case "priority": r.priority = Int(value) ?? 0
+    case "due": setDate(r, value)
+    case "time":
+      let n = numbers(value, ":", 2)
+      var c = r.dueDateComponents ?? DateComponents()
+      (c.hour, c.minute) = (n[0], n[1])
+      r.dueDateComponents = c
+    case "alarm": r.addAlarm(EKAlarm(relativeOffset: -(Double(value) ?? 3600)))
+    case "recur":
+      for rule in r.recurrenceRules ?? [] { r.removeRecurrenceRule(rule) }
+      if value == "daily" {
+        r.addRecurrenceRule(EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil))
+      }
+    default: fail("unknown edit key \(key)")
+    }
+  }
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let cmd = args.first else { fail("no command") }
 if cmd == "status" { emit(["ok": true, "authorization": authorization()]) }
@@ -62,6 +117,33 @@ do {
     r.isCompleted = cmd == "complete"
     try store.save(r, commit: true)
     emit(["ok": true, "completed": r.isCompleted])
+  case "edit":
+    let r = reminder(arg)
+    edit(r, args.dropFirst(2))
+    try store.save(r, commit: true)
+    emit(["ok": true])
+  case "create":
+    guard args.count > 2 else { fail("create <calendar id> <title> [YYYY-MM-DD]") }
+    let r = EKReminder(eventStore: store)
+    r.calendar = verificationList(arg)
+    r.title = args[2]
+    if args.count > 3 { setDate(r, args[3]) }
+    try store.save(r, commit: true)
+    emit(["ok": true, "id": r.calendarItemIdentifier])
+  case "show":
+    let r = reminder(arg)
+    var completionDate: Any = NSNull()
+    if let d = r.completionDate {
+      let f = DateFormatter()
+      f.calendar = Calendar(identifier: .gregorian)
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.dateFormat = "yyyy-MM-dd"
+      completionDate = f.string(from: d)
+    }
+    emit([
+      "ok": true, "notes": r.notes ?? "", "priority": r.priority, "completed": r.isCompleted,
+      "alarms": (r.alarms ?? []).map { -$0.relativeOffset }, "completionDate": completionDate,
+    ])
   case "delete":
     try store.remove(reminder(arg), commit: true)
     emit(["ok": true])

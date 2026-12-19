@@ -1,0 +1,46 @@
+{
+  "version": "attest-v1-human/1",
+  "note": "Manual checks for L7, one run per release. Never part of the automatic set and never reported as skipped there.",
+  "checks": [
+    {
+      "id": "H-1",
+      "title": "Gatekeeper opens the DMG without warnings; count the user's actions",
+      "source": "T§6 item 1"
+    },
+    {
+      "id": "H-2",
+      "title": "The system Reminders dialog: Allow; the app returns to Obsidian by itself; the code matches",
+      "source": "T§6 item 2"
+    },
+    {
+      "id": "H-3",
+      "title": "The reminder appears on the iPhone through iCloud, without a time (step 1)",
+      "source": "T§6 item 3"
+    },
+    {
+      "id": "H-4",
+      "title": "Time and alarm added on the iPhone, then a rename in Obsidian keeps them (steps 4 and 6)",
+      "source": "T§6 item 4"
+    },
+    {
+      "id": "H-5",
+      "title": "A URL typed in the reminder card does not change the link (step 11)",
+      "source": "T§6 item 4"
+    },
+    {
+      "id": "H-6",
+      "title": "A recurring reminder completed on the iPhone (step 23)",
+      "source": "T§6 item 5"
+    },
+    {
+      "id": "H-7",
+      "title": "Two reminders deleted on the iPhone: the question, then Create new reminders",
+      "source": "T§6 item 6"
+    },
+    {
+      "id": "H-8",
+      "title": "Update from the previous build through Check for Updates keeps access",
+      "source": "T§6 item 7"
+    }
+  ]
+}
