@@ -100,14 +100,15 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/devel/release-chain.md` | the release chain (E-052): `release.yml` order, dry-run vs Developer ID, secrets of the environment `release`, the artifact manifest |
 | `docs/devel/test-host.md` | the test host (E-025a.3): the host on the fake Reminders account for other repositories' L2 tests — arguments, the ready line, connect over IPC, SIGTERM, packing and pinning it by commit |
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
-| `docs/devel/testing/helper-live-checklist.md` | the owner's live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
-| `docs/devel/testing/verification-run.md` | the owner's first live run of the bridge (R-023): pair, verify, dry-run, approve, run, the checklist on iPhone and in Obsidian |
+| `docs/devel/testing/helper-live-checklist.md` | the live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
+| `docs/devel/testing/verification-run.md` | the 23-step verification scenario (R-023): what CI runs (T§5), what stays with a person (T§6), the expected result of every step, and how to reproduce a step by hand |
 | `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
 
 ## Reference
 
 | Document | What |
 |---|---|
+| `docs/fields.md` | what syncs between a shared section and Reminders, what stays personal, what is not available (PB-12) |
 | `docs/reference/app-ipc-v1.md` | the shell ↔ host channel v1: transport, commands, events, restart and shutdown |
 | `docs/reference/diag-schema-v1.md` | Export diagnostics: what the zip holds (`diag-schema v1`), what is sealed by HMAC, what is never read |
 
