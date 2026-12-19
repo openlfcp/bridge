@@ -394,7 +394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
     case .disconnect, .uninstall:
       departure.ask(action == .uninstall ? .uninstall : .disconnect)
-      renderDeparture()
+      // An explicit choice brings the window forward, also one that was closed during a wait.
+      renderDeparture(force: true)
     case .quit:
       terminateReason = .quit
       NSApp.terminate(nil)
@@ -427,8 +428,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
       }
       renderDeparture()
     case .departureCancel:
+      let endsTheApp = departure.endsTheApp
       departure.cancel()
       renderDeparture()
+      // After the result of an uninstall, or a removal that stopped halfway (its marker stays and
+      // the next launch continues): nothing is left to run.
+      if endsTheApp { NSApp.terminate(nil) }
     case .departureRemoveAnyway:
       if let command = departure.removeAnyway() { _ = supervisor.send(command) }
     case .showInFinder:
@@ -489,8 +494,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
   // MARK: Uninstall… and Disconnect from Obsidian… (E-035)
 
   /// The departure window as its model is, when it changed (showing activates).
-  func renderDeparture() {
-    guard departure.phase != shownDeparture else { return }
+  func renderDeparture(force: Bool = false) {
+    guard force || departure.phase != shownDeparture else { return }
     shownDeparture = departure.phase
     if let text = departure.text {
       departPanel.show(text, departure.buttons)
@@ -510,7 +515,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
       case .finished:
         self.departure.appRemovalFinished()
         self.renderDeparture()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
+        // A partial result stays until the person has read it ([OK] ends the app).
+        if !self.departure.hasPartialOutcome {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
+        }
       case .failed:
         self.departure.appRemovalFailed()
         self.renderDeparture()

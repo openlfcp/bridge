@@ -24,6 +24,8 @@ public final class DepartureFlow {
   }
 
   public private(set) var phase: Phase = .idle
+  /// The outcome of each section's Remove, as the host last told it (A§6.3).
+  public private(set) var sections: [DepartureSection] = []
   /// Called when the host reports an uninstall or a disconnect `done`.
   public var onHostDone: ((DepartOp) -> Void)?
 
@@ -48,6 +50,7 @@ public final class DepartureFlow {
   /// Uninstall… / Disconnect from Obsidian… in the menu.
   public func ask(_ op: DepartOp) {
     guard !isBusy else { return }
+    sections = []
     phase = .confirming(op)
   }
 
@@ -79,10 +82,25 @@ public final class DepartureFlow {
   }
 
   /// [Remove anyway]: do not wait for the plugin any longer.
+  /// The host may wait for the plugin or an unreadable control unit in `removing` (after the
+  /// unbinding) as well as in `lifecycle`, for both operations.
   public func removeAnyway() -> ShellCommand? {
-    guard case .running(let op, .lifecycle) = phase else { return nil }
+    guard case .running(let op, let state) = phase, state == .removing || state == .lifecycle
+    else { return nil }
     return .depart(op: op, ack: false, anyway: true)
   }
+
+  /// The window's end closes the app: a finished uninstall, or a removal that stopped halfway (its
+  /// marker stays, so the next launch continues).
+  public var endsTheApp: Bool {
+    switch phase {
+    case .finished(.uninstall): return true
+    default: return isAppRemovalFailure
+    }
+  }
+
+  /// Sections whose hidden service reminder stayed: the person reads them before the window goes.
+  public var hasPartialOutcome: Bool { sections.contains { !$0.markerRetired } }
 
   /// The command did not reach a host (none runs now).
   public func sendFailed() {
@@ -108,15 +126,17 @@ public final class DepartureFlow {
     case .reply(_, let ok, _):
       // A refusal other than unresolved work (another departure is open, …).
       if !ok, case .sending(let op) = phase { phase = .failed(op, Self.couldNotStart) }
-    case .departure(let op, let state):
+    case .departure(let op, let state, let counts, let outcomes):
       switch phase {
       case .removingApp, .finished: return
-      case .unresolved where state == .unresolved: return
       default: break
       }
+      if let outcomes { sections = outcomes }
       if state == .unresolved {
-        // The counts come with the refusal of the next depart; the number is not known here.
-        phase = .unresolved(op, changes: 0)
+        let n = counts.values.reduce(0, +)
+        // Without counts the refusal of the next depart brings the number; keep a known one.
+        if n == 0, case .unresolved = phase { return }
+        phase = .unresolved(op, changes: n)
         return
       }
       phase = .running(op, state)
@@ -140,19 +160,33 @@ public final class DepartureFlow {
       return "\(Self.heading(op))\n\(what) Export diagnostics first if you want support to check them."
     case .running(let op, let state):
       switch state {
-      case .removing, .unresolved: return Self.steps(op, active: 1)
+      case .removing, .unresolved:
+        return Self.steps(op, active: 1) + "\n" + Self.removeAnywayNote
       case .lifecycle:
-        return Self.steps(op, active: 2) + "\nWaiting for the sync server…\n"
-          + "Remove anyway: disconnect this Mac in Obsidian later (Settings → Apple Reminders)."
-      case .done: return Self.steps(op, active: 3)
+        return Self.steps(op, active: 2) + "\nWaiting for the sync server…\n" + Self.removeAnywayNote
+          + partialText
+      case .done: return Self.steps(op, active: 3) + partialText
       }
-    case .removingApp: return Self.steps(.uninstall, active: 3) + "\nRemoving LFCP Bridge…"
+    case .removingApp:
+      return Self.steps(.uninstall, active: 3) + "\nRemoving LFCP Bridge…" + partialText
     case .failed(_, let message): return message
     case .finished(let op):
-      return op == .uninstall
+      return (op == .uninstall
         ? "Done. LFCP Bridge was moved to the Trash."
-        : "Done. This Mac was disconnected from Obsidian. Your lists stay in Reminders."
+        : "Done. This Mac was disconnected from Obsidian. Your lists stay in Reminders.")
+        + partialText
     }
+  }
+
+  static let removeAnywayNote =
+    "Remove anyway: disconnect this Mac in Obsidian later (Settings → Apple Reminders)."
+
+  /// U М4: a partial result by section, "hidden service reminder stays in “LFCP · Home”".
+  var partialText: String {
+    sections.filter { !$0.markerRetired }.map {
+      "\nThe bridge's hidden service reminder stays in “\($0.listTitle ?? $0.binding)”; "
+        + "you can delete it."
+    }.joined()
   }
 
   public var buttons: [ShellButton] {
@@ -168,12 +202,15 @@ public final class DepartureFlow {
         ShellButton("Cancel", .departureCancel),
         ShellButton(op == .uninstall ? "Uninstall anyway" : "Disconnect anyway", .departureConfirm),
       ]
-    case .running(_, .lifecycle): return [ShellButton("Remove anyway", .departureRemoveAnyway)]
+    case .running(_, .removing), .running(_, .lifecycle):
+      return [ShellButton("Remove anyway", .departureRemoveAnyway)]
     case .failed:
       return isAppRemovalFailure
         ? [ShellButton("OK", .departureCancel)]
         : [ShellButton("Cancel", .departureCancel), ShellButton("Try again", .departureConfirm)]
     case .finished(.disconnect): return [ShellButton("OK", .departureCancel)]
+    case .finished(.uninstall), .removingApp:
+      return hasPartialOutcome && phase != .removingApp ? [ShellButton("OK", .departureCancel)] : []
     default: return []
     }
   }

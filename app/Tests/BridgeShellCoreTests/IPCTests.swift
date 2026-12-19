@@ -42,6 +42,22 @@ final class IPCTests: XCTestCase {
       HostEvent.parse(#"{"v":1,"type":"departure","op":"disconnect","state":"done"}"#),
       .departure(op: .disconnect, state: .done))
     XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"unresolved","counts":{"effecting":1}}"#),
+      .departure(op: .uninstall, state: .unresolved, counts: ["effecting": 1]))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"done","sections":["#
+          + #"{"binding":"b1","listTitle":"LFCP · Home","markerRetired":false,"reason":"no_marker"},"#
+          + #"{"binding":"b2","listTitle":null,"markerRetired":true}]}"#),
+      .departure(
+        op: .uninstall, state: .done,
+        sections: [
+          DepartureSection(
+            binding: "b1", listTitle: "LFCP · Home", markerRetired: false, reason: "no_marker"),
+          DepartureSection(binding: "b2", listTitle: nil, markerRetired: true),
+        ]))
+    XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"departure","op":"later","state":"done"}"#),
       .unknown(type: "departure"))
     XCTAssertEqual(

@@ -25,6 +25,23 @@ public enum DepartState: String, Sendable {
   case removing, unresolved, lifecycle, done
 }
 
+/// One section's outcome of the Remove inside a departure (`departure.sections`, A§6.3): whether
+/// the bridge's hidden service reminder was taken out of its list.
+public struct DepartureSection: Equatable, Sendable {
+  public let binding: String
+  /// «LFCP · Home»; nil when the host does not know it.
+  public let listTitle: String?
+  public let markerRetired: Bool
+  public let reason: String?
+
+  public init(binding: String, listTitle: String?, markerRetired: Bool, reason: String? = nil) {
+    self.binding = binding
+    self.listTitle = listTitle
+    self.markerRetired = markerRetired
+    self.reason = reason
+  }
+}
+
 /// What the shell asks of the host.
 public enum ShellCommand: Equatable, Sendable {
   case pause
@@ -209,7 +226,10 @@ public enum HostEvent: Equatable, Sendable {
   /// id nil: the host could not read the line far enough to know its id.
   case reply(id: String?, ok: Bool, errorCode: String?)
   /// A departure's phase (E-035). The host sends it again after a restart that resumes the departure.
-  case departure(op: DepartOp, state: DepartState)
+  /// `counts`: the work behind `unresolved`; `sections`: from `lifecycle` on, nil when absent.
+  case departure(
+    op: DepartOp, state: DepartState, counts: [String: Int] = [:],
+    sections: [DepartureSection]? = nil)
   /// The refusal `failed{detail: "unresolved_work", data: counts}` (of `depart` or `remove`).
   case unresolvedWork(id: String?, counts: [String: Int])
   /// The ok reply to `check`.
@@ -277,7 +297,17 @@ public enum HostEvent: Equatable, Sendable {
       guard let op = str("op").flatMap(DepartOp.init(rawValue:)),
         let state = str("state").flatMap(DepartState.init(rawValue:))
       else { return .unknown(type: type) }
-      return .departure(op: op, state: state)
+      let counts = (o["counts"] as? [String: Any] ?? [:]).compactMapValues {
+        ($0 as? NSNumber)?.intValue
+      }
+      let sections = (o["sections"] as? [[String: Any]])?.compactMap { e -> DepartureSection? in
+        guard let binding = e["binding"] as? String, let retired = e["markerRetired"] as? Bool
+        else { return nil }
+        return DepartureSection(
+          binding: binding, listTitle: e["listTitle"] as? String, markerRetired: retired,
+          reason: e["reason"] as? String)
+      }
+      return .departure(op: op, state: state, counts: counts, sections: sections)
     case "reply":
       guard let ok = o["ok"] as? Bool else { return nil }
       if ok, let id = str("id"), let result = o["result"] as? [String: Any],

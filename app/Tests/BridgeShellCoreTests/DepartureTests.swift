@@ -76,7 +76,6 @@ final class DepartureTests: XCTestCase {
     _ = f.confirm()
     XCTAssertNil(f.removeAnyway())
     f.apply(.departure(op: .uninstall, state: .removing))
-    XCTAssertEqual(f.buttons, [])
     f.apply(.departure(op: .uninstall, state: .lifecycle))
     XCTAssertTrue(f.text?.contains("Waiting for the sync server…") == true)
     XCTAssertEqual(f.buttons.map(\.title), ["Remove anyway"])
@@ -104,5 +103,96 @@ final class DepartureTests: XCTestCase {
     f.sendFailed()
     XCTAssertEqual(f.buttons.map(\.title), ["Cancel", "Try again"])
     XCTAssertEqual(f.confirm(), .depart(op: .disconnect, ack: false, anyway: false))
+  }
+
+  /// The host waits in `removing` after the unbinding for a control unit it cannot read; for either
+  /// operation the person can end the wait there (depart-op.test.ts: «Remove anyway does not wait
+  /// for an unreadable C»).
+  func testRemoveAnywayWhileRemovingAfterUnbinding() {
+    for op in [DepartOp.uninstall, .disconnect] {
+      let f = DepartureFlow()
+      f.ask(op)
+      _ = f.confirm()
+      XCTAssertNil(f.removeAnyway())
+      f.apply(.departure(op: op, state: .removing))
+      XCTAssertEqual(f.buttons.map(\.title), ["Remove anyway"])
+      XCTAssertEqual(f.removeAnyway(), .depart(op: op, ack: false, anyway: true))
+      f.apply(.departure(op: op, state: .done))
+      XCTAssertNil(f.removeAnyway())
+    }
+  }
+
+  func testLateUnresolvedWorkShowsTheCountOfTheEvent() {
+    let f = DepartureFlow()
+    f.ask(.disconnect)
+    _ = f.confirm()
+    f.apply(.departure(op: .disconnect, state: .removing))
+    f.apply(.departure(op: .disconnect, state: .unresolved, counts: ["effecting": 1]))
+    XCTAssertEqual(f.phase, .unresolved(.disconnect, changes: 1))
+    XCTAssertTrue(f.text?.contains("1 change wasn't confirmed.") == true)
+    // The same event without counts (a resend) keeps the number.
+    f.apply(.departure(op: .disconnect, state: .unresolved))
+    XCTAssertEqual(f.phase, .unresolved(.disconnect, changes: 1))
+    XCTAssertEqual(f.confirm(), .depart(op: .disconnect, ack: true, anyway: false))
+  }
+
+  func testPartialOutcomesAreNamedBySection() {
+    let f = DepartureFlow()
+    f.ask(.uninstall)
+    _ = f.confirm()
+    let sections = [
+      DepartureSection(binding: "b1", listTitle: "LFCP · Home", markerRetired: false, reason: "no_marker"),
+      DepartureSection(binding: "b2", listTitle: "LFCP · Work", markerRetired: true),
+      DepartureSection(binding: "b3", listTitle: nil, markerRetired: false),
+    ]
+    f.apply(.departure(op: .uninstall, state: .lifecycle, sections: sections))
+    let note = "The bridge's hidden service reminder stays in “LFCP · Home”; you can delete it."
+    XCTAssertTrue(f.text?.contains(note) == true)
+    XCTAssertTrue(f.text?.contains("stays in “b3”") == true)
+    XCTAssertFalse(f.text?.contains("LFCP · Work") == true)
+    f.apply(.departure(op: .uninstall, state: .done, sections: sections))
+    XCTAssertTrue(f.text?.contains(note) == true)
+    f.appRemovalStarted()
+    f.appRemovalFinished()
+    XCTAssertTrue(f.text?.hasPrefix("Done. LFCP Bridge was moved to the Trash.") == true)
+    XCTAssertTrue(f.text?.contains(note) == true)
+    XCTAssertTrue(f.hasPartialOutcome)
+    XCTAssertEqual(f.buttons.map(\.title), ["OK"])
+    XCTAssertTrue(f.endsTheApp)
+  }
+
+  func testFullSuccessHasNoPartialText() {
+    let f = DepartureFlow()
+    f.ask(.disconnect)
+    _ = f.confirm()
+    let ok = [DepartureSection(binding: "b1", listTitle: "LFCP · Home", markerRetired: true)]
+    f.apply(.departure(op: .disconnect, state: .done, sections: ok))
+    XCTAssertEqual(
+      f.text, "Done. This Mac was disconnected from Obsidian. Your lists stay in Reminders.")
+    XCTAssertFalse(f.hasPartialOutcome)
+  }
+
+  func testAMenuChoiceDuringAWaitKeepsTheOperationAndItsButton() {
+    let f = DepartureFlow()
+    f.ask(.uninstall)
+    _ = f.confirm()
+    f.apply(.departure(op: .uninstall, state: .lifecycle))
+    let before = f.phase
+    f.ask(.disconnect)
+    XCTAssertEqual(f.phase, before)
+    XCTAssertEqual(f.buttons.map(\.title), ["Remove anyway"])
+  }
+
+  func testAFailedRemovalEndsTheAppOnOK() {
+    let f = DepartureFlow()
+    f.appRemovalStarted()
+    f.appRemovalFailed()
+    XCTAssertEqual(f.buttons.map(\.title), ["OK"])
+    XCTAssertTrue(f.endsTheApp)
+    let g = DepartureFlow()
+    g.ask(.uninstall)
+    _ = g.confirm()
+    g.sendFailed()
+    XCTAssertFalse(g.endsTheApp)
   }
 }
