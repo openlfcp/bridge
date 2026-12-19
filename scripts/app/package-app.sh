@@ -13,6 +13,8 @@
 #   VERSION           CFBundleShortVersionString; default packages/host/package.json's version
 #   BUILD_NUMBER      CFBundleVersion; default 1
 #   SU_FEED_URL, SU_PUBLIC_ED_KEY   Sparkle's feed and EdDSA public key in Info.plist (A§2.3)
+#   SU_AUTO_UPDATE=1  SUAutomaticallyUpdate true: only after the mixed-versions test (T§3) was green
+#                     (the workflows pass it from that job's result); otherwise false
 #   NODE_CACHE        a directory keeping the Node tarballs between runs
 #   PACKAGE_DMG=0     stop after the signature: the release chain (E-052, .github/workflows/release.yml)
 #                     notarizes, staples and builds the artifact manifest before scripts/app/make-dmg.sh
@@ -22,6 +24,7 @@
 #
 #   Contents/MacOS/LFCP Bridge                   app/ (swift build -c release, per arch → lipo)
 #   Contents/MacOS/lfcp-reminders-helper         helper/scripts/build-app.sh (universal)
+#   Contents/Frameworks/Sparkle.framework        scripts/app/embed-sparkle.sh (no XPC services)
 #   Contents/Resources/node/bin/node             official Node .node-version, arm64 + x64 → lipo
 #   Contents/Resources/node/LICENSE              Node's licence, shipped with its binary
 #   Contents/Resources/host/bridge.mjs           scripts/bundle-host.mjs (+ bridge.mjs.LEGAL.txt)
@@ -42,6 +45,8 @@ VERSION="${VERSION:-$(node -p 'require(process.argv[1]).version' "$ROOT/packages
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 IDENTITY="${SIGN_IDENTITY:--}"
 DMG="$OUT/LFCP-Bridge-$VERSION.dmg"
+# shellcheck source=embed-sparkle.sh
+. "$ROOT/scripts/app/embed-sparkle.sh"
 
 # A release build never has the smoke's hooks (scripts/app/build-dev-app.sh TEST_HOOKS=1 does).
 if [ -n "${TEST_HOOKS:-}" ]; then
@@ -66,8 +71,10 @@ for arch in "${ARCHS[@]}"; do
   (cd "$ROOT/app" && swift build -c release --arch "$arch" --scratch-path "$scratch")
   bin="$(cd "$ROOT/app" && swift build -c release --arch "$arch" --scratch-path "$scratch" --show-bin-path)"
   slices+=("$bin/LFCPBridge")
+  sparkle_bin="$bin" # Sparkle.framework is universal: either build's copy will do
 done
 xcrun lipo -create "${slices[@]}" -output "$C/MacOS/LFCP Bridge"
+embed_sparkle "$sparkle_bin" "$C"
 
 echo "== Info.plist $VERSION ($BUILD_NUMBER), agent plist"
 P="$C/Info.plist"
@@ -77,6 +84,7 @@ pb "Set :CFBundleShortVersionString $VERSION"
 pb "Set :CFBundleVersion $BUILD_NUMBER"
 if [ -n "${SU_FEED_URL:-}" ]; then pb "Add :SUFeedURL string $SU_FEED_URL"; fi
 if [ -n "${SU_PUBLIC_ED_KEY:-}" ]; then pb "Add :SUPublicEDKey string $SU_PUBLIC_ED_KEY"; fi
+if [ "${SU_AUTO_UPDATE:-0}" = 1 ]; then pb "Add :SUAutomaticallyUpdate bool true"; else pb "Add :SUAutomaticallyUpdate bool false"; fi
 plutil -lint "$P" >/dev/null
 min="$(pb "Print :LSMinimumSystemVersion")"
 if [ "$min" != "$MIN_MACOS" ]; then
@@ -151,7 +159,9 @@ sign --identifier org.openlfcp.bridge.node --entitlements "$ROOT/app/Support/nod
   "$C/Resources/node/bin/node"
 sign --identifier org.openlfcp.bridge.reminders-helper \
   --entitlements "$ROOT/helper/Support/release.entitlements" "$C/MacOS/lfcp-reminders-helper"
-# 3. The bundle last: signs the shell and seals Resources/ (bridge.mjs, the plists, the subtree).
+# 3. Sparkle.framework, inside out (its updater tools, then the framework).
+sign_sparkle "$C"
+# 4. The bundle last: signs the shell and seals Resources/ and Frameworks/.
 sign --entitlements "$ROOT/app/Support/shell.entitlements" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
 
