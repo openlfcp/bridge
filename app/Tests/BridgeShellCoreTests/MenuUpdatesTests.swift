@@ -9,8 +9,15 @@ final class MenuUpdatesTests: XCTestCase {
     s.apply(.status(state: .running, reason: nil, sections: []))
     let items = MenuModel.items(s, autoUpdate: autoUpdate, updatesAvailable: updatesAvailable)
     // "Install updates automatically" is in the Settings submenu.
-    return items.flatMap { [$0] + $0.children }.filter {
-      $0.action == .toggleAutoUpdate || $0.action == .checkForUpdates
+    var all: [MenuItem] = []
+    for item in items {
+      all.append(item)
+      all.append(contentsOf: item.children)
+    }
+    let wanted: Set<MenuAction> = [.toggleAutoUpdate, .checkForUpdates]
+    return all.filter { item in
+      guard let action = item.action else { return false }
+      return wanted.contains(action)
     }
   }
 
