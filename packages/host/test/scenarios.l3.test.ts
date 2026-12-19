@@ -83,30 +83,40 @@ describe.skipIf(skip !== undefined)(
         const { rig, bb, task, id } = await linked("step 6");
         await rig.person.edit(id, { time: "18:30", alarm: 3600, notes: "bring the keys" });
         await rig.until((i) => i[0]?.due?.time === "18:30" && i[0].hasNotes, "the personal fields");
+        const before = await only(rig);
+        const noteBefore = (await rig.person.show(id)).notes;
+        expect(noteBefore).toBe("bring the keys");
         await bb.edit(setTitle(bb.now(task.id), "Renamed"));
         await bb.sync();
         const [item] = await rig.until((i) => i[0]?.title === "Renamed", "the new title");
         expect(item?.due?.time).toBe("18:30");
+        expect(item?.alarms).toEqual(before?.alarms);
         expect(item?.alarms).toHaveLength(1);
-        expect(item?.hasNotes).toBe(true);
+        expect((await rig.person.show(id)).notes).toBe(noteBefore);
       },
     );
 
     scenarioIt("STEP-07-09", "priority, completion with its date, reopen", async () => {
       const { rig, bb, task, id } = await linked("steps 7-9");
-      await bb.edit({ intent: { intent: "task.set_priority", id: task.id, priority: "highest" } });
-      await bb.sync();
+      // 7: high priority set in Reminders reaches LFCP.
+      await rig.person.edit(id, { priority: 1 });
       await rig.until((i) => i[0]?.priority === 1, "priority 1");
+      expect((await bb.sync()).outcomes).toEqual([{ kind: "finalized" }]);
+      expect(bb.now(task.id).priority).toBe("high");
+      // 8: completed in Reminders: done, with the day it was completed on.
       await rig.person.complete(id);
       await rig.until((i) => i[0]?.completed === true, "completed");
+      const completedOn = (await rig.person.show(id)).completionDate;
+      const t = new Date();
+      const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+      expect(completedOn).not.toBeNull();
       await bb.sync();
-      expect(bb.now(task.id)).toMatchObject({
-        status: "done",
-        completion_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-      });
-      await rig.person.reopen(id);
-      await rig.until((i) => i[0]?.completed === false, "reopened");
+      expect(bb.now(task.id)).toMatchObject({ status: "done", completion_date: completedOn });
+      expect(completedOn).toBe(today);
+      // 9: reopened in LFCP: the reminder is open again.
+      await bb.edit({ intent: { intent: "task.set_status", id: task.id, status: "todo" } });
       await bb.sync();
+      await rig.until((i) => i[0]?.completed === false, "the reminder reopened");
       expect(bb.now(task.id).status).toBe("todo");
     });
 
