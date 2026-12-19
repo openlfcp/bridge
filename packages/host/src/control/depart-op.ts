@@ -28,11 +28,23 @@ import { closeOrphanRemoves, departureAt, unresolvedWork } from "./remove-op.js"
 
 export { DEPART_OPS, type DepartOp, type DepartState };
 
+/** One section's outcome of its Remove: what became of its marker in the Reminders list. */
+export interface DepartureSection {
+  readonly binding: string;
+  /** The Reminders list the section was bound to (`null`: not known). */
+  readonly listTitle: string | null;
+  readonly markerRetired: boolean;
+  /** Why the marker stayed (`markerRetired: false`), e.g. `transport_not_ok`, `unknown`. */
+  readonly reason?: string;
+}
+
 export interface DepartureEvent {
   readonly op: DepartOp;
   readonly state: DepartState;
   /** `unresolved`: the counts of the work that needs the confirmation. */
   readonly counts?: Readonly<Record<string, number>>;
+  /** From `lifecycle` on: the outcome of every removed section's Remove (read from its row). */
+  readonly sections?: readonly DepartureSection[];
 }
 
 /** The reply of `depart`: the state, or a rejection with `detail` (the counts of unresolved work). */
@@ -91,22 +103,94 @@ export class Departure {
     return () => this.#listeners.delete(l);
   }
 
-  #tell(op: DepartOp, state: DepartState, counts?: Readonly<Record<string, number>>): void {
-    this.#last = counts === undefined ? { op, state } : { op, state, counts };
+  #tell(
+    id: string,
+    op: DepartOp,
+    state: DepartState,
+    counts?: Readonly<Record<string, number>>,
+  ): void {
+    this.#last = {
+      op,
+      state,
+      ...(counts === undefined ? {} : { counts }),
+      ...(state === "lifecycle" || state === "done" ? { sections: this.#sections(id) } : {}),
+    };
     for (const l of this.#listeners) l(this.#last);
+  }
+
+  /**
+   * The outcome of each section's Remove, from its own `lifecycle_ops` row (the latest ended one
+   * of the binding, also one still waiting for publication) for the bindings that took part in
+   * this departure (`detail.members`): the same after a restart and until the shell deletes the data.
+   */
+  #sections(id: string): DepartureSection[] {
+    const dep = this.#o.db
+      .prepare("SELECT detail_json AS detail FROM lifecycle_ops WHERE id = ?")
+      .get(id) as { detail: string | null } | undefined;
+    const members = new Set(
+      (JSON.parse(dep?.detail ?? "{}") as { members?: string[] }).members ?? [],
+    );
+    const rows = this.#o.db
+      .prepare(
+        `SELECT b.id AS binding, b.target_title AS title,
+                (SELECT o.detail_json FROM lifecycle_ops o
+                  WHERE o.binding_id = b.id AND o.op = 'remove' AND o.phase IN ('lifecycle','done')
+                  ORDER BY o.started_at DESC LIMIT 1) AS detail,
+                EXISTS (SELECT 1 FROM lifecycle_ops o
+                         WHERE o.binding_id = b.id AND o.op = 'remove'
+                           AND o.phase IN ('lifecycle','done')) AS settled
+           FROM bindings b ORDER BY b.created_at, b.id`,
+      )
+      .all() as {
+      binding: string;
+      title: string | null;
+      detail: string | null;
+      settled: number;
+    }[];
+    return rows
+      .filter((r) => members.has(r.binding))
+      .map((r) => {
+        // A Remove that has not persisted its outcome (a restart in between): unknown, not omitted.
+        if (r.settled === 0)
+          return {
+            binding: r.binding,
+            listTitle: r.title,
+            markerRetired: false,
+            reason: "unknown",
+          };
+        const d = JSON.parse(r.detail ?? "{}") as { markerRetired?: boolean; reason?: string };
+        // No detail: the marker was retired (the row stores a detail only for what stayed).
+        const retired = r.detail === null || d.markerRetired === true;
+        return {
+          binding: r.binding,
+          listTitle: r.title,
+          markerRetired: retired,
+          ...(retired ? {} : { reason: d.reason ?? "unknown" }),
+        };
+      });
   }
 
   /** After a restart: an open departure goes on from its phase and says where it is. */
   resume(): void {
     const row = this.#open();
-    if (row === undefined) return;
+    if (row === undefined) {
+      // A finished uninstall is told again until the shell deletes the data (its summary).
+      const last = this.#o.db
+        .prepare(
+          `SELECT id FROM lifecycle_ops WHERE binding_id IS NULL AND op = 'uninstall'
+             AND phase = 'done' ORDER BY ended_at DESC, started_at DESC LIMIT 1`,
+        )
+        .get() as { id: string } | undefined;
+      if (last !== undefined) this.#tell(last.id, "uninstall", "done");
+      return;
+    }
     const { unresolved } = JSON.parse(row.detail ?? "{}") as {
       unresolved?: Record<string, number>;
     };
-    if (row.phase === "lifecycle") this.#tell(row.op, "lifecycle");
+    if (row.phase === "lifecycle") this.#tell(row.id, row.op, "lifecycle");
     else if (unresolved !== undefined && row.ack === 0)
-      this.#tell(row.op, "unresolved", unresolved);
-    else this.#tell(row.op, "removing");
+      this.#tell(row.id, row.op, "unresolved", unresolved);
+    else this.#tell(row.id, row.op, "removing");
     this.#drive(row.id);
   }
 
@@ -130,7 +214,7 @@ export class Departure {
           this.#iso(),
           open.id,
         );
-        if (acked && open.phase === "removing") this.#tell(op, "removing");
+        if (acked && open.phase === "removing") this.#tell(open.id, op, "removing");
       }
       this.#wake?.();
       this.#drive(open.id);
@@ -148,12 +232,15 @@ export class Departure {
     }
     const id = `depart:${randomUUID()}`;
     const at = this.#iso();
+    const members = (
+      db.prepare("SELECT id FROM bindings WHERE state <> 'removed'").all() as { id: string }[]
+    ).map((b) => b.id);
     db.prepare(
-      `INSERT INTO lifecycle_ops (id, op, binding_id, phase, ack, started_at, updated_at)
-       VALUES (?, ?, NULL, 'removing', ?, ?, ?)`,
-    ).run(id, op, a.ack === true ? 1 : 0, at, at);
+      `INSERT INTO lifecycle_ops (id, op, binding_id, phase, ack, detail_json, started_at, updated_at)
+       VALUES (?, ?, NULL, 'removing', ?, ?, ?, ?)`,
+    ).run(id, op, a.ack === true ? 1 : 0, JSON.stringify({ members }), at, at);
     this.#o.journal.append("info", "departure.started", { params: { op } });
-    this.#tell(op, "removing");
+    this.#tell(id, op, "removing");
     this.#drive(id);
     return { state: "removing", op };
   }
@@ -216,11 +303,11 @@ export class Departure {
         if (this.#stopped) return;
         if (out !== undefined) {
           this.#set(id, "removing", { unresolved: out });
-          this.#tell(row.op, "unresolved", out);
+          this.#tell(id, row.op, "unresolved", out);
           continue;
         }
         this.#set(id, "lifecycle", { blocked: undefined, unresolved: undefined });
-        this.#tell(row.op, "lifecycle");
+        this.#tell(id, row.op, "lifecycle");
         continue;
       }
       const anyway = detail.anyway === true;
@@ -250,7 +337,7 @@ export class Departure {
         this.#set(id, "done", undefined, true);
       })();
       this.#o.journal.append("info", "departure.done", { params: { op: row.op, anyway } });
-      this.#tell(row.op, "done");
+      this.#tell(id, row.op, "done");
       return;
     }
   }
@@ -269,6 +356,14 @@ export class Departure {
         .prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY created_at, id")
         .all() as { id: string }[];
       if (todo.length === 0) return undefined;
+      // Bindings that came after the admission take part in the departure too.
+      const members = new Set(
+        (JSON.parse(row.detail ?? "{}") as { members?: string[] }).members ?? [],
+      );
+      if (todo.some((b) => !members.has(b.id)))
+        this.#set(id, "removing", {
+          members: [...new Set([...members, ...todo.map((b) => b.id)])],
+        });
       const blocked: string[] = [];
       const sum: Record<string, number> = {};
       for (const b of todo) {

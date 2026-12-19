@@ -126,7 +126,19 @@ export type Event =
       /** The question is gone (answered, or resolved by itself). */
       readonly resolved?: boolean;
     } & Omit<QuestionEvent, "resolved">)
-  | { readonly type: "departure"; readonly op: DepartOp; readonly state: DepartState }
+  | {
+      readonly type: "departure";
+      readonly op: DepartOp;
+      readonly state: DepartState;
+      readonly counts?: Readonly<Record<string, number>>;
+      /** From `lifecycle` on: the outcome of every section's Remove. */
+      readonly sections?: readonly {
+        readonly binding: string;
+        readonly listTitle: string | null;
+        readonly markerRetired: boolean;
+        readonly reason?: string;
+      }[];
+    }
   | {
       readonly type: "needsAttention";
       readonly bindingId: string;

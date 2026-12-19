@@ -43,7 +43,8 @@ function fixture(
   return dir;
 }
 
-describe("historyBytes", () => {
+// Each test writes a SQLite file under tmpdir; the first also loads better-sqlite3. Both can exceed 5 s on a loaded machine.
+describe("historyBytes", { timeout: 30_000 }, () => {
   it("counts all units and only the latest Snapshot of each publisher", () => {
     const dir = fixture(
       [
