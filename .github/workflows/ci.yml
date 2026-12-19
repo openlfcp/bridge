@@ -187,3 +187,6 @@ jobs:
           set +e; node "$RUNNER_TEMP/test-host/bridge-test-host.mjs"; code=$?; set -e
           test "$code" = 2
       - run: pnpm vitest run packages/host/test/test-host.live.test.ts
+      # svc-28: a guard question raised by the test host (`test-host.raise-hold`), answered by two
+      # plugin devices through control_exec, and asked anew after a stale answer.
+      - run: pnpm vitest run packages/host/test/test-host-questions.live.test.ts

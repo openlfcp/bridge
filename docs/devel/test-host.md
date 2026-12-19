@@ -7,7 +7,8 @@ the reference server, without the macOS app, the helper or EventKit.
 - Source: `packages/host/test-host/` (`main.ts`, the entry; `process.ts`, its run process).
 - It is outside `packages/host/src`: `tsc` does not build it into `dist/`, `scripts/bundle-host.mjs`
   does not put it in the app's `host.mjs`, and the product CLI (`lfcp-bridge`) cannot reach it.
-- Its only test is `packages/host/test/test-host.live.test.ts`. CI runs it on every runner
+- Its tests are `packages/host/test/test-host.live.test.ts` (connect, shutdown) and
+  `packages/host/test/test-host-questions.live.test.ts` (questions). CI runs both on every runner
   (`ci.yml`, job `test-host`).
 
 ## What it runs
@@ -59,6 +60,45 @@ node bridge-test-host.mjs --server <ws url> --state <dir> [--gate certified|unce
 - To stop it, send SIGTERM, SIGINT or the IPC `shutdown` command (`{"v":1,"id":"2","cmd":"shutdown","reason":"quit"}`), or close stdin. The host stops
   and exits 0, leaving no `run.lock` or `support.sock` behind.
 - Exit 2 means bad arguments, or the server did not answer `/health`.
+
+## Raising a question: `test-host.raise-hold`
+
+Commands on stdin whose `cmd` starts with `test-host.` are the test host's own (`test-host/commands.ts`);
+every other line goes to the shell's channel. They are answered with the channel's reply shape.
+
+```json
+{"v":1,"id":"3","cmd":"test-host.raise-hold","section":"<64 hex chars>","titles":["Buy milk","Call Ann"]}
+{"v":1,"type":"reply","id":"3","ok":true,"result":{"binding":"…","anomalyId":"…","snapshotHash":"…"}}
+```
+
+- It sets a real `guard_mass_unlink` hold with its anomaly snapshot (one `deleted_in_apple` item per
+  title) on the binding of `section`. The C client then publishes a real A§7.2 question
+  in `C.questions` within one tick (5 s): `kind` `unlink-deleted`, `counts` `{"deleted_in_apple": n}`,
+  `options` `["accept","recreate"]`, up to 5 titles as examples. Answers written to `C.answers`
+  (`choice` `accept`) go through control_exec like the shell's.
+- `section` is any 64-hex resource id. If it has no binding, the command binds a fake one (state
+  `pending_dry_run`: no pass runs over it). Errors: `bad_section`, `bad_titles`, `not_connected` (the
+  base connection is not made yet), `unknown_command`.
+- Raising it again with other titles changes the held set: the old question is superseded and a new
+  one is asked, so an answer to the old one is `rejected{snapshot_changed}`. The same titles give the
+  same set and ask no new question while the hold stands. A second answer to an answered question is
+  `rejected{already_answered}`.
+- No pass runs over these bindings, so the harness consumes the acceptance an `accept` records
+  (A§7.1) within 200 ms, which ends the answer as `applied`. `recreate` needs a real pass and is not
+  served.
+- `test-host-questions.live.test.ts` shows the whole sequence with two plugin devices.
+
+### Opening C as a plugin device
+
+`openControl` on a device (the plugin's `LfcpRuntime.openControl`, `SectionHost.openControl`) never
+fetches anything: it needs C's Control Chain and its DEK already stored on that device, and answers
+false ("no chain") for ever without them. The device has them only when the root has registered it in
+C (a `DEVICE_GRANT` in the chain, a key package for the device, both sent) and the device has then
+run `syncChain` and `fetchDeks` with its own keys. A test device that skips this, or runs it before
+the root's records are sent, never opens C; waiting longer does not help (the E-026 run waited
+120 s). `secondDevice` in `packages/host/test/support/test-host.ts` shows the setup, and retries
+the sync for up to 60 s. On the ubuntu runner a device set up this way sees the question within
+seconds.
 
 ## Packing it for another repository
 
