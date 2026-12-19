@@ -58,6 +58,32 @@ describe("appcast", () => {
     expect(xml).toContain('sparkle:edSignature="c2ln"');
   });
 
+  it("escapes the URL and the manifest: parsing the feed recovers both", () => {
+    const url = "http://h/a.zip?a=1&b=2&c=<x>";
+    const manifest = '{"manifest":{"app":"a&b","note":"<\\"q\\">"}}';
+    const xml = appcast({
+      url,
+      length: 1,
+      signature: "c2ln",
+      version: "2",
+      short: "0.0.2",
+      manifest,
+      date: new Date(0),
+    });
+    const fromXml = (t: string) =>
+      t
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&quot;", '"')
+        .replaceAll("&amp;", "&");
+    // Every & in the document starts one of the five entities: the feed is well formed.
+    expect(xml.match(/&(?!(amp|lt|gt|quot);)/g)).toBeNull();
+    expect(fromXml(/<enclosure url="([^"]*)"/.exec(xml)?.[1] ?? "")).toBe(url);
+    expect(
+      fromXml(/<lfcp:artifactManifest>([\s\S]*?)<\/lfcp:artifactManifest>/.exec(xml)?.[1] ?? ""),
+    ).toBe(manifest);
+  });
+
   it("keygen and item agree on the key (CLI)", () => {
     const d = tmp();
     const pub = execFileSync("node", [cli, "keygen", join(d, "k.pem")], {

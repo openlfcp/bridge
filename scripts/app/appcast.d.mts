@@ -8,6 +8,8 @@ export function appcast(item: {
   signature: string;
   version: string;
   short: string;
+  manifest?: string;
   minimumSystem?: string;
   date?: Date;
 }): string;
+export function xmlEscape(text: string): string;
