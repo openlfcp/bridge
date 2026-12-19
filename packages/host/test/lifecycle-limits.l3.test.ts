@@ -334,7 +334,8 @@ describe.skipIf(skip !== undefined)(
              VALUES ('b', ?, ?, 'apple-reminders', ?, ?, 'all', 'active', 'x')`,
           )
           .run(section, X, rig.id, rig.list.id);
-        expect((await bb.sync()).outcomes.every((o) => o.kind === "finalized")).toBe(true);
+        const first = await bb.sync();
+        expect(first.outcomes, JSON.stringify(first.applied)).toEqual([{ kind: "finalized" }]);
         await rig.until((i) => i.some((x) => x.title === "A"), "the reminder");
         await bb.edit(setTitle(bb.now(task.id), "Still syncing"));
         await bb.sync();
