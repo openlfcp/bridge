@@ -1,14 +1,17 @@
-// T§3 R3-1b at L3 (E-041c): the Restore answers on the real EventKit store, through the helper
-// app, the scenarios restore.test.ts runs on the fake account. "Reopen the reminders": 8 of 12
-// completed in Reminders → hold → the answer → one pass writes the 8 reminders back open, the
-// authorization consumed, no new question. "Create new reminders": 4 deleted in Reminders → hold →
-// the answer → the Tasks are projected anew, linked again. Skipped without the L3 setup
+// T§3 R3-1b at L3 (E-041c) and the guards of T§5 steps 14-16 and 19 (E-053.5) on the real EventKit
+// store, through the helper app. STEP-14-16-19: 8 of 12 completed (or 4 deleted) in Reminders →
+// hold → the answer given in C (support/guard-answer.ts, as the verification run does; not
+// Holds.restore) → one pass → the holds clear and the reminders stay as they were (same ids,
+// completion and fields, none recreated). S06-RESTORE-SECOND-HOLD: a Restore waits behind a second
+// hold. Skipped without the L3 setup
 // (support/eventkit.ts); the L3 job (.github/workflows/l3.yml) requires it.
 
+import type { AppleItem } from "@openlfcp/bridge-reminders";
 import { afterEach, describe, expect } from "vitest";
 import { Holds, type Intent } from "../src/index.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 import { type EventKitRig, eventKitRig, l3Skip } from "./support/eventkit.js";
+import { guardAnswers } from "./support/guard-answer.js";
 import { scenarioIt } from "./support/scenario.js";
 
 const skip = l3Skip();
@@ -18,6 +21,9 @@ afterEach(async () => {
   b = undefined;
 });
 
+/** The reminders as the person sees them, ordered by id; `rev` (opaque, moves with any save) apart. */
+const stable = (items: readonly AppleItem[]) =>
+  items.map(({ rev: _rev, ...x }) => x).sort((a, b) => a.ref.id.localeCompare(b.ref.id));
 const rows = (bb: Bridge, sql: string) => bb.db.prepare(sql).all();
 const restore = (
   bb: Bridge,
@@ -45,81 +51,73 @@ async function linked(rig: EventKitRig, n: number) {
 describe.skipIf(skip !== undefined)("T§3 R3-1b on EventKit (L3)", { timeout: 300_000 }, () => {
   scenarioIt(
     "STEP-14-16-19",
-    "[Reopen the reminders]: 8 of 12 completed in Reminders go back open in one pass",
+    "mass status guard: 8 of 12 completed in Reminders, answered in C [Accept], reminders untouched",
     async () => {
-      const rig = await eventKitRig("R3-1b reopen");
+      const rig = await eventKitRig("guard status via C");
       const { bb, tasks, byTitle } = await linked(rig, 12);
       for (let k = 0; k < 8; k++) await rig.person.complete(byTitle.get(`T${k}`)?.ref.id as string);
       await rig.until((i) => i.filter((x) => x.completed).length === 8, "8 completed");
+      const before = stable(await rig.items());
 
       expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_status"] });
       for (const t of tasks) expect(bb.now(t.id).status).toBe("todo");
-      restore(bb, "guard_mass_status", "prefer_lfcp_status");
+      const c = guardAnswers(bb);
+      expect(await c.question("guard_mass_status")).toMatchObject({
+        kind: "status-apple-completed",
+      });
+      const { aid, qid } = await c.answer("guard_mass_status", "accept");
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
 
-      // One pass: the 8 writes, the authorization consumed with them, no new question.
+      // The answered pass: Apple's completions come to LFCP; nothing is written to Reminders.
       const r = await bb.sync();
       expect(r.applied).toMatchObject({ kind: "applied" });
-      expect(r.prepared.map((i: Intent) => [i.direction, i.kind, i.fields])).toEqual(
-        Array.from({ length: 8 }, () => ["to_apple", "update", ["status"]]),
-      );
-      expect(r.outcomes).toEqual(Array.from({ length: 8 }, () => ({ kind: "finalized" })));
-      expect(rows(bb, "SELECT state, outcome FROM authorizations")).toEqual([
+      expect(r.prepared.every((i: Intent) => i.direction === "to_lfcp")).toBe(true);
+      expect(rows(bb, "SELECT state, outcome FROM authorizations")).toEqual([]);
+      expect(rows(bb, "SELECT state, outcome FROM acceptances")).toEqual([
         { state: "consumed", outcome: "consumed" },
       ]);
       expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
-      await rig.until((i) => i.every((x) => !x.completed), "all 12 open");
-      for (const t of tasks) expect(bb.now(t.id).status).toBe("todo");
-
-      // The next pass sees them confirmed: nothing written, the decision done.
+      for (let k = 0; k < 12; k++)
+        expect(bb.now(tasks[k]?.id as string).status).toBe(k < 8 ? "done" : "todo");
+      await c.settled(aid, qid);
+      expect(stable(await rig.items())).toEqual(before);
+      // No new question, no hold on the next pass.
       expect((await bb.sync()).prepared).toEqual([]);
-      expect(rows(bb, "SELECT kind, state FROM decisions")).toEqual([
-        { kind: "prefer_lfcp_status", state: "done" },
-      ]);
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
     },
   );
 
   scenarioIt(
     "STEP-14-16-19",
-    "[Create new reminders from these tasks]: 4 deleted in Reminders are projected anew",
+    "mass unlink guard: 4 deleted in Reminders, answered in C [Accept], the 4 Tasks unlinked and not recreated",
     async () => {
-      const rig = await eventKitRig("R3-1b recreate");
+      const rig = await eventKitRig("guard unlink via C");
       // 12 links: 4 deleted is a mass unlink (> 3), not a count drop.
       const { bb, tasks, byTitle } = await linked(rig, 12);
-      const gone = new Set<string>();
-      for (let k = 0; k < 4; k++) {
-        const item = byTitle.get(`T${k}`);
-        await rig.person.delete(item?.ref.id as string);
-        gone.add(item?.ref.id as string);
-      }
+      for (let k = 0; k < 4; k++) await rig.person.delete(byTitle.get(`T${k}`)?.ref.id as string);
       await rig.until((i) => i.length === 8, "8 reminders left");
+      const before = stable(await rig.items());
 
       expect((await bb.sync()).applied).toEqual({ kind: "held", holds: ["guard_mass_unlink"] });
       for (const t of tasks) expect(bb.link(t.id)?.state).toBe("linked");
-      restore(bb, "guard_mass_unlink", "recreate");
+      const c = guardAnswers(bb);
+      expect(await c.question("guard_mass_unlink")).toMatchObject({ kind: "unlink-deleted" });
+      const { aid, qid } = await c.answer("guard_mass_unlink", "accept");
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
 
-      // The answered pass: the 4 links projected anew (not unlinked), the authorization consumed.
+      // The answered pass unlinks the 4 (accepted), the acceptance consumed.
       expect((await bb.sync()).applied).toMatchObject({ kind: "applied" });
-      expect(rows(bb, "SELECT key FROM journal WHERE key LIKE 'link.%'")).toEqual(
-        Array.from({ length: 4 }, () => ({ key: "link.recreated" })),
-      );
-      expect(rows(bb, "SELECT state, outcome FROM authorizations")).toEqual([
+      for (let k = 0; k < 12; k++)
+        expect(bb.link(tasks[k]?.id as string)?.state).toBe(k < 4 ? "unlinked" : "linked");
+      expect(rows(bb, "SELECT state, outcome FROM acceptances")).toEqual([
         { state: "consumed", outcome: "consumed" },
       ]);
-      // The next: 4 new reminders, linked.
-      const next = await bb.sync();
-      expect(next.prepared.map((i: Intent) => [i.direction, i.kind])).toEqual(
-        Array.from({ length: 4 }, () => ["to_apple", "create"]),
-      );
-      expect(next.outcomes).toEqual(Array.from({ length: 4 }, () => ({ kind: "finalized" })));
-      for (const t of tasks) expect(bb.link(t.id)?.state).toBe("linked");
-      const items = await rig.until((i) => i.length === 12, "12 reminders");
-      expect(items.filter((i) => gone.has(i.ref.id))).toEqual([]);
-      expect(new Set(items.map((i) => i.title))).toEqual(new Set(tasks.map((t) => t.title)));
-      // Created and linked: the decision done.
-      await bb.sync();
-      expect(rows(bb, "SELECT kind, state FROM decisions")).toEqual([
-        { kind: "recreate", state: "done" },
-      ]);
+      expect(rows(bb, "SELECT reason FROM binding_holds")).toEqual([]);
+      await c.settled(aid, qid);
+      // Not recreated: the next pass writes nothing, the 8 reminders stand as they were.
+      expect((await bb.sync()).prepared).toEqual([]);
+      expect(stable(await rig.items())).toEqual(before);
+      expect(rows(bb, "SELECT key FROM journal WHERE key = 'link.recreated'")).toEqual([]);
     },
   );
 
