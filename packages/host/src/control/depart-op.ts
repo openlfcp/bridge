@@ -28,11 +28,23 @@ import { closeOrphanRemoves, departureAt, unresolvedWork } from "./remove-op.js"
 
 export { DEPART_OPS, type DepartOp, type DepartState };
 
+/** One section's outcome of its Remove: what became of its marker in the Reminders list. */
+export interface DepartureSection {
+  readonly binding: string;
+  /** The Reminders list the section was bound to (`null`: not known). */
+  readonly listTitle: string | null;
+  readonly markerRetired: boolean;
+  /** Why the marker stayed (`markerRetired: false`), e.g. `transport_not_ok`, `unknown`. */
+  readonly reason?: string;
+}
+
 export interface DepartureEvent {
   readonly op: DepartOp;
   readonly state: DepartState;
   /** `unresolved`: the counts of the work that needs the confirmation. */
   readonly counts?: Readonly<Record<string, number>>;
+  /** From `lifecycle` on: the outcome of every removed section's Remove (read from its row). */
+  readonly sections?: readonly DepartureSection[];
 }
 
 /** The reply of `depart`: the state, or a rejection with `detail` (the counts of unresolved work). */
@@ -92,8 +104,42 @@ export class Departure {
   }
 
   #tell(op: DepartOp, state: DepartState, counts?: Readonly<Record<string, number>>): void {
-    this.#last = counts === undefined ? { op, state } : { op, state, counts };
+    this.#last = {
+      op,
+      state,
+      ...(counts === undefined ? {} : { counts }),
+      ...(state === "lifecycle" || state === "done" ? { sections: this.#sections() } : {}),
+    };
     for (const l of this.#listeners) l(this.#last);
+  }
+
+  /**
+   * The outcome of each section's Remove, from its own `lifecycle_ops` row (the latest ended one
+   * of the binding): the same after a restart and until the shell deletes the data.
+   */
+  #sections(): DepartureSection[] {
+    const rows = this.#o.db
+      .prepare(
+        `SELECT b.id AS binding, b.target_title AS title, o.detail_json AS detail
+           FROM bindings b JOIN lifecycle_ops o ON o.binding_id = b.id AND o.op = 'remove'
+          WHERE b.state = 'removed' AND o.ended_at IS NOT NULL AND o.phase = 'done'
+            AND o.started_at = (SELECT max(x.started_at) FROM lifecycle_ops x
+                                 WHERE x.binding_id = b.id AND x.op = 'remove'
+                                   AND x.ended_at IS NOT NULL AND x.phase = 'done')
+          ORDER BY b.created_at, b.id`,
+      )
+      .all() as { binding: string; title: string | null; detail: string | null }[];
+    return rows.map((r) => {
+      const d = JSON.parse(r.detail ?? "{}") as { markerRetired?: boolean; reason?: string };
+      // No detail: the marker was retired (the row stores a detail only for what stayed).
+      const retired = r.detail === null || d.markerRetired === true;
+      return {
+        binding: r.binding,
+        listTitle: r.title,
+        markerRetired: retired,
+        ...(retired ? {} : { reason: d.reason ?? "unknown" }),
+      };
+    });
   }
 
   /** After a restart: an open departure goes on from its phase and says where it is. */

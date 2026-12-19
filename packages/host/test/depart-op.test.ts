@@ -463,6 +463,40 @@ describe("E-035.1: the departure op (A§6.3)", () => {
     await d.stop();
   });
 
+  it("tells each section's outcome: a marker that could not be retired, also after a restart", async () => {
+    const { proc, cc, settle } = await setup((pr) => ({
+      exclusive: (fn) => pr.exclusive(fn),
+      writesChanged: () => pr.writesChanged(),
+      // No TCC: the helper's status is not ok, so the marker stays in its list.
+      transport: new Proxy(pr.transport, {
+        get(target, key) {
+          if (key === "status") return () => ({ state: "needs_human", reason: "tcc_denied" });
+          const v = Reflect.get(target, key, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    }));
+    await proc.idle();
+    b.db.prepare("UPDATE bindings SET target_title = 'LFCP · Home' WHERE id = 'b'").run();
+    // `C` never shows the record: the departure waits in `lifecycle`.
+    const first = dep(cc, { published: () => false });
+    first.d.depart("uninstall", {});
+    await until(settle, () => first.told.at(-1)?.state === "lifecycle");
+    const outcome = [
+      { binding: "b", listTitle: "LFCP · Home", markerRetired: false, reason: "transport_not_ok" },
+    ];
+    expect(first.told.at(-1)).toMatchObject({ state: "lifecycle", sections: outcome });
+    await first.d.stop();
+    // A restarted host (new instance, same database) tells it again before anything is deleted.
+    const second = dep(cc, { published: () => true });
+    second.d.resume();
+    expect(second.told[0]).toMatchObject({ state: "lifecycle", sections: outcome });
+    await until(settle, () => second.told.at(-1)?.state === "done");
+    expect(second.told.at(-1)).toMatchObject({ state: "done", sections: outcome });
+    expect(second.stops).toHaveLength(1);
+    await second.d.stop();
+  });
+
   it("a binding no C takes keeps the departure in removing", async () => {
     const { proc, cc, settle } = await setup();
     await proc.idle();
