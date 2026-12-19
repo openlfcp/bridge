@@ -71,12 +71,21 @@ async function person(...args: string[]): Promise<Record<string, unknown>> {
   }
 }
 
+export type PersonEdit = "title" | "notes" | "priority" | "due" | "time" | "alarm" | "recur";
+
 export interface EventKitRig extends BridgeRig {
   /** Someone in Reminders, on a reminder of the list (by its id). */
   readonly person: {
     complete(id: string): Promise<void>;
     reopen(id: string): Promise<void>;
     delete(id: string): Promise<void>;
+    /**
+     * Edits as in the Reminders card: title, notes, priority (0-9), due (a date; the time of day
+     * stays), time ("HH:MM" on the due), alarm (seconds before), recur ("daily" | "none").
+     */
+    edit(id: string, set: Partial<Record<PersonEdit, string | number>>): Promise<void>;
+    /** A new reminder in the binding's list, with a due date if given: its id. */
+    create(title: string, due?: string): Promise<string>;
   };
   /** The list's reminders, as the helper reads them now. */
   items(): Promise<readonly AppleItem[]>;
@@ -208,6 +217,10 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
       complete: async (id) => void (await person("complete", id)),
       reopen: async (id) => void (await person("reopen", id)),
       delete: async (id) => void (await person("delete", id)),
+      edit: async (id, set) =>
+        void (await person("edit", id, ...Object.entries(set).map(([k, v]) => `${k}=${v}`))),
+      create: async (title, due) =>
+        (await person("create", list.id, title, ...(due === undefined ? [] : [due]))).id as string,
     },
     items,
     until: (ok, what) => until(items, ok, what),
