@@ -16,31 +16,32 @@ For people, the same list is the "Learn more" text in Obsidian (U П7):
 ## The inventory
 
 The EventKit column is confirmed: it is what the bridge reads and writes in 0.6. The CloudKit Web
-column is **unknown** for every field: the CloudKit Web transport starts in 0.7 and its visibility has
-not been checked, so no field is listed as confirmed there. A "no" in the EventKit column is a
-confirmed limitation of EventKit, not of Reminders.
+column comes from protocol research (R-002 §5), not from a live run of the bridge: the CloudKit Web
+transport starts in 0.7, so nothing there has been verified against a real account. "Native" means
+the protocol has the field; "not found" means the research did not find it; "unknown" means it was
+not checked. Whether Reminders shows a field the bridge can store is checked separately.
 
 | Reminders field | Visible to EventKit | Visible to CloudKit Web | LFCP counterpart | Decision |
 |---|---|---|---|---|
-| Title | yes | unknown | Task title | **Synced**, both ways. A line break becomes a space on the way to Reminders |
-| Completed | yes | unknown | Task status and completion date | **Synced**, both ways (see below) |
-| Due date (date only) | yes | unknown | Task due date | **Synced**, both ways; only the date |
-| Due time | yes | unknown | none | **Personal.** Kept when the date moves |
-| Priority | yes | unknown | Task priority | **Synced**, both ways, in three buckets (see below) |
-| Notes | yes | unknown | none | **Personal** |
-| Alarms (by time or by place) | yes | unknown | none | **Personal.** Never moved or deleted, even when one matches the due date |
-| Early reminder | yes | unknown | none | **Personal** |
-| Repeat rule | yes | unknown | none | **Personal**, and it locks the Task's status and due date (see below) |
-| Location | yes | unknown | none | **Personal** |
-| URL field of the reminder card | no: the card's field is not `EKReminder.url` | unknown | none | **Personal**; the bridge does not see it and never touches it |
-| Link of the bridge (`lfcp://task/…`) | yes, in `EKReminder.url` | unknown | the Task's identity | **Used by the bridge**; Reminders does not show it on the card, and it does not open Obsidian |
-| Tags | no (EventKit has none) | unknown; expected, not confirmed (PB-12, QB9) | none | **Not available.** Tags added in Reminders stay there |
-| Flag | not reliably | unknown | none | **Not available** |
-| Subtasks | not as a field | unknown | none | **Not available** |
-| Images, attachments | no | unknown | none | **Not available** |
-| Sections inside a list | no | unknown | none | **Not available** |
-| Start (scheduled) date | no | unknown | Task scheduled date | **Not synced** in 0.6 |
-| Assignee | no | unknown | Task assignee | **Not synced.** A new reminder comes in unassigned |
+| Title | yes | native (`TitleDocument`; written by editing the document, riskier than EventKit) | Task title | **Synced**, both ways. A line break becomes a space on the way to Reminders |
+| Completed | yes | native (`Completed`, `CompletionDate`) | Task status and completion date | **Synced**, both ways (see below) |
+| Due date (date only) | yes | native (`DueDate`, `AllDay`, `TimeZone`) | Task due date | **Synced**, both ways; only the date |
+| Due time | yes | native (same `DueDate` field) | none | **Personal.** Kept when the date moves |
+| Priority | yes | native (`Priority`, same 0/1/5/9 scale) | Task priority | **Synced**, both ways, in three buckets (see below) |
+| Notes | yes | native (`NotesDocument`) | none | **Personal** |
+| Alarms (by time or by place) | yes | native (alarm records, location triggers) | none | **Personal.** Never moved or deleted, even when one matches the due date |
+| Early reminder | yes | native (`DueDateDeltaAlertsData`) | none | **Personal** |
+| Repeat rule | yes | native (`RecurrenceRule`; completion runs on the server) | none | **Personal**, and it locks the Task's status and due date (see below) |
+| Location | yes | native (`AlarmTrigger` with a location) | none | **Personal** |
+| URL field of the reminder card | no: the card's field is not `EKReminder.url` | native (`Attachment` of type URL, a separate record) | none | **Personal**; the bridge does not see it and never touches it |
+| Link of the bridge (`lfcp://task/…`) | yes, in `EKReminder.url` | no `url` field on the record; stored as a separate `Attachment` record | the Task's identity | **Used by the bridge**; Reminders does not show it on the card, and it does not open Obsidian |
+| Tags | no (EventKit has none) | native (`Hashtag`, `HashtagIDs`) | none | **Not available.** Tags added in Reminders stay there |
+| Flag | not reliably | native (`Flagged`) | none | **Not available** |
+| Subtasks | not as a field | native (`ParentReminder`) | none | **Not available** |
+| Images, attachments | no | unknown (only URL attachments are documented) | none | **Not available** |
+| Sections inside a list | no | native (`ListSection`) | none | **Not available** |
+| Start (scheduled) date | `EKReminder.startDateComponents` exists; its round trip and visibility in Reminders are not yet verified live | not found | Task scheduled date | **Not synced** in 0.6: a decision of the bridge, not a limit of the API |
+| Assignee | no | unknown (the protocol has an "assigned" list, but no field was found; needs a traffic capture) | Task assignee | **Not synced.** A new reminder comes in unassigned |
 
 ## How the synced fields behave
 
@@ -62,6 +63,8 @@ confirmed limitation of EventKit, not of Reminders.
 
 ## Sources
 
+- R-002 §5 (`apple-notes-bridge/research/r-002-cloudkit-reminders-protocol.md`): the CloudKit Web
+  column; protocol research, not verified live. R-001 question 14: the start date in EventKit.
 - B2, B12, B15 (`apple-notes-bridge/DECISIONS.md`): personal time, alarms and notes; the due-cleared
   conflict; alarms are never moved.
 - D-010 §4.3 (capabilities) and §4.4 (field projections): which fields are declared and how each maps.
