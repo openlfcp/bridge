@@ -64,6 +64,7 @@ helper_authorization() { # app → node → helper status, through the running a
 tcc_row() { sqlite3 "$UDB" "SELECT client, auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = 'org.openlfcp.bridge'"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
 installed_build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
+build_is_2() { [ "$(installed_build)" = 2 ]; }
 cert_kept() { [ -n "$(cert_gate)" ]; }
 cert_gate() { sqlite3 "$DATA/bridge.sqlite" "SELECT value FROM meta WHERE key = 'cert_gate'" 2>/dev/null; }
 
@@ -118,7 +119,7 @@ sqlite3 "$DATA/bridge.sqlite" "DELETE FROM meta WHERE key = 'cert_gate'"
 
 echo "== 2. the update, silent"
 touch "$HOOKS/check-updates"
-wait_until 300 "/Applications holds build 2" test "$(installed_build)" = 2
+wait_until 300 "/Applications holds build 2" build_is_2
 wait_until 120 "N+1 runs and answers" report_has '.version == "2" and .host.hello != ""'
 PID_N1="$(jq -r .pid "$R")"
 [ "$PID_N1" != "$PID_N" ] || fail "the same process answers as N"
