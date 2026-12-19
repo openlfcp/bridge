@@ -393,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, CertSt
     case .toggleStartAtLogin: toggleStartAtLogin()
     case .openLoginItems: SMAppService.openSystemSettingsLoginItems()
     case .disconnect, .uninstall:
-      departure.ask(action == .uninstall ? .uninstall : .disconnect)
+      MenuModel.route(action, to: departure)
       // An explicit choice brings the window forward, also one that was closed during a wait.
       renderDeparture(force: true)
     case .quit:
