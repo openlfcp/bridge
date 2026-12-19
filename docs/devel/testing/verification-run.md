@@ -187,14 +187,13 @@ The automatic scenario IDs live in `scenarios/scenarios-v1-auto.json`; manual H-
 `scripts/scenarios/verdict.mjs --level <L>` fails the job when a required ID is missing or skipped, when
 the level is unknown, or when the required set is empty (tests: `scripts/test/scenario-verdict.test.ts`).
 
-L3 (the real EventKit store, `.github/workflows/l3.yml`) currently requires 14 IDs: STEP-01, STEP-02-03,
-STEP-04, STEP-05, STEP-06, STEP-07-09, STEP-10, STEP-12, STEP-13, STEP-14-16-19, STEP-21, STEP-23,
-S06-PREVIEW and S06-REMOVE-NO-TCC.
+L3 (the real EventKit store, `.github/workflows/l3.yml`) currently requires 17 IDs: STEP-01, STEP-02-03,
+STEP-04, STEP-05, STEP-06, STEP-07-09, STEP-10, STEP-12, STEP-13, STEP-14-16-19, STEP-17-18, STEP-20,
+STEP-21, STEP-22, STEP-23, S06-PREVIEW and S06-REMOVE-NO-TCC.
 
 **Temporary gap.** These L2 IDs are not yet required at L3 because they are not ported to EventKit.
 Separate follow-up tasks of the E-053 split port them and add `L3` to their `levels`:
 
-- STEP-17-18, STEP-20, STEP-22 (steps 17-18, 20 and 22).
 - The S06 scenarios not yet ported: S06-BASE, S06-SECTIONS, S06-ANSWERS, S06-RESTORE-SECOND-HOLD,
   S06-TURN-OFF-ON, S06-REMOVE-UNRESOLVED, S06-UNINSTALL-NO-PLUGIN, S06-UPDATE-VS-PAUSE, S06-CAPACITY,
   S06-429 and S06-MIGRATION-05.
