@@ -1,7 +1,8 @@
 # The SDK pin
 
 Until `@openlfcp/*` 0.7.0 is on npm, the bridge builds against a commit of openlfcp/sdk-ts's `main`
-(the service-control client, E-030). openlfcp/obsidian uses the same scheme and the same script.
+(the service-control client, E-030). openlfcp/obsidian uses the same scheme and the same script, and
+pins this repository the same way for its test host (`docs/devel/test-host.md`).
 
 - `sdk-ts.lock` names the commit, as `server.lock` does for the server.
 - `node scripts/sdk-ts-pack.mjs [--checkout DIR]` exports that commit from a clone of sdk-ts (default

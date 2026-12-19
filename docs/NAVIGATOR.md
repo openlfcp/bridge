@@ -98,6 +98,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | Document | What |
 |---|---|
 | `docs/devel/release-chain.md` | the release chain (E-052): `release.yml` order, dry-run vs Developer ID, secrets of the environment `release`, the artifact manifest |
+| `docs/devel/test-host.md` | the test host (E-025a.3): the host on the fake Reminders account for other repositories' L2 tests — arguments, the ready line, connect over IPC, SIGTERM, packing and pinning it by commit |
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
 | `docs/devel/testing/helper-live-checklist.md` | the owner's live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
 | `docs/devel/testing/verification-run.md` | the owner's first live run of the bridge (R-023): pair, verify, dry-run, approve, run, the checklist on iPhone and in Obsidian |
@@ -135,6 +136,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `scripts/release/artifact-manifest.mjs` | the artifact manifest (A§9.1): `keygen`, `build` after the staple, `cdhashes` before/after, `check` of a bundle against it |
 | `scripts/release/l5-identity.sh`, `scripts/release/l5-identity.mjs` | the L5 job `l5-identity` (CI only): trust this run's key in the job's build, certify it, seed the gate's cache, the T§3 artifact identity checks |
 | `scripts/release/signing-keychain.sh`, `scripts/release/notarize.sh` | `release.yml`'s throwaway keychain (Developer ID from secrets, or a self-signed Dev identity) and notarytool + stapler |
+| `scripts/test-host-pack.mjs` | packs the test host (`packages/host/test-host`) into a directory that runs with `node` alone: the bundle, better-sqlite3, `test-host.json` (`docs/devel/test-host.md`) |
 | `scripts/sdk-ts-pack.mjs` | the SDK pin: packs the eight `@openlfcp/*` packages of the sdk-ts commit in `sdk-ts.lock` into `vendor/sdk-ts/`, byte-identical on every system (`docs/devel/sdk-pin.md`); `--self-test` |
 | `scripts/check-release-deps.mjs` | refuses a release whose SDK is not exact npm versions (`sdk-ts.lock`, `file:`/`link:`, overrides); run by `sign-release.sh` and by `app.yml` on tags, for E-052 |
 | `scripts/bridge-db.mjs` | `status` / `backup` / `migrate --to <N>` of `bridge.sqlite` (up and down; needs STOP and no `run`; backs up to a new file first, never over one); `--self-test` |
