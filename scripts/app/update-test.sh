@@ -9,7 +9,9 @@
 #      designated requirement and the TCC row are unchanged;
 #   4. the write gate (E-051) was asked again by N+1: the shell answered codeCheck and the host
 #      kept a decision, taken against the artifact manifest the appcast item carried (kept by the
-#      shell across the relaunch), not against any other;
+#      shell across the relaunch), not against any other. The item's manifest is signed with a key
+#      the builds trust but names another build of the host's version (the fixture's cdhashes; a dev app is one
+#      slice, no manifest of it exists), so the gate must refuse: shell-cdhash, no writes;
 #   5. S-1 (3): the helper, app → node → helper, says fullAccess after the update — in the copy
 #      Sparkle relaunched and in the copy launchd starts (launchctl kickstart of the agent).
 #
@@ -99,12 +101,25 @@ dr_n="$(codesign -d -r- "$WORK/n/LFCP Bridge.app" 2>&1 | sed -n 's/^designated =
 dr_n1="$(codesign -d -r- "$WORK/n1/LFCP Bridge.app" 2>&1 | sed -n 's/^designated => //p')"
 [ -n "$dr_n" ] && [ "$dr_n" = "$dr_n1" ] || fail "the requirements differ: '$dr_n' / '$dr_n1'"
 ok "N and N+1 share the designated requirement: $dr_n"
-SHA="$("$AM" build "$WORK/n1/LFCP Bridge.app" --key "$WORK/manifest-key.pem" --out "$WORK/artifact-manifest.json")"
+node --input-type=module - "$ROOT" "$WORK/manifest-key.pem" "$WORK/artifact-manifest.json" <<'JS'
+import { createPrivateKey } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+const [root, keyFile, out] = process.argv.slice(2);
+const m = await import(`${root}/packages/host/dist/artifact/manifest.js`);
+const fixture = JSON.parse(
+  readFileSync(`${root}/packages/host/test/fixtures/artifact-manifest/artifact-manifest.json`, "utf8"),
+);
+const hostVersion = /export const VERSION = "([^"]+)"/.exec(
+  readFileSync(`${root}/packages/host/src/commands.ts`, "utf8"),
+)[1];
+const manifest = { ...fixture.manifest, version: hostVersion, build: "2" };
+writeFileSync(out, m.signManifest(manifest, createPrivateKey(readFileSync(keyFile))));
+JS
 ditto -c -k --keepParent "$WORK/n1/LFCP Bridge.app" "$FEED/LFCP-Bridge-0.0.2.zip"
 node "$ROOT/scripts/app/appcast.mjs" item "$FEED/LFCP-Bridge-0.0.2.zip" \
   "http://127.0.0.1:$PORT/LFCP-Bridge-0.0.2.zip" 2 0.0.2 "$WORK/ed25519.pem" \
   "$WORK/artifact-manifest.json" > "$FEED/appcast.xml"
-ok "the appcast item carries N+1's artifact manifest (manifestSha256 $SHA)"
+ok "the appcast item carries a signed manifest of another build"
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$FEED" >"$WORK/feed.log" 2>&1 &
 SERVER=$!
 
@@ -153,9 +168,10 @@ GATE="$(cert_gate)"
 echo "UPDATE info: cert_gate $GATE"
 wait_until 30 "N+1's shell answered a code check" report_has '.codeChecks >= 1'
 [ "$(echo "$GATE" | jq -r .reason)" != no-identity ] || fail "the shell's code check did not reach the gate"
-[ "$(echo "$GATE" | jq -r .state)" != certified ] || fail "an uncertified development build is certified"
+[ "$(echo "$GATE" | jq -r .state)" != certified ] || fail "a build the feed does not name is certified"
 [ -s "$DATA/update-manifest.json" ] || fail "the shell kept no artifact manifest of the feed item"
-[ "$(echo "$GATE" | jq -r .manifestSha256)" = "$SHA" ] || fail "the gate did not decide by the feed's manifest ($SHA): $GATE"
+cmp -s "$DATA/update-manifest.json" "$WORK/artifact-manifest.json" || fail "the kept feed manifest is not the item's"
+[ "$(echo "$GATE" | jq -r .reason)" = shell-cdhash ] || fail "the gate did not decide by the feed's manifest: $GATE"
 ok "N+1 checked its own code for the gate ($(echo "$GATE" | jq -r '.state + " " + .reason'))"
 
 echo "== 5. S-1 (3): the helper after the update"
