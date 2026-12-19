@@ -132,18 +132,32 @@ export class Departure {
     );
     const rows = this.#o.db
       .prepare(
-        `SELECT b.id AS binding, b.target_title AS title, o.detail_json AS detail
-           FROM bindings b JOIN lifecycle_ops o ON o.binding_id = b.id AND o.op = 'remove'
-          WHERE b.state = 'removed' AND o.phase IN ('lifecycle','done')
-            AND o.started_at = (SELECT max(x.started_at) FROM lifecycle_ops x
-                                 WHERE x.binding_id = b.id AND x.op = 'remove'
-                                   AND x.phase IN ('lifecycle','done'))
-          ORDER BY b.created_at, b.id`,
+        `SELECT b.id AS binding, b.target_title AS title,
+                (SELECT o.detail_json FROM lifecycle_ops o
+                  WHERE o.binding_id = b.id AND o.op = 'remove' AND o.phase IN ('lifecycle','done')
+                  ORDER BY o.started_at DESC LIMIT 1) AS detail,
+                EXISTS (SELECT 1 FROM lifecycle_ops o
+                         WHERE o.binding_id = b.id AND o.op = 'remove'
+                           AND o.phase IN ('lifecycle','done')) AS settled
+           FROM bindings b ORDER BY b.created_at, b.id`,
       )
-      .all() as { binding: string; title: string | null; detail: string | null }[];
+      .all() as {
+      binding: string;
+      title: string | null;
+      detail: string | null;
+      settled: number;
+    }[];
     return rows
       .filter((r) => members.has(r.binding))
       .map((r) => {
+        // A Remove that has not persisted its outcome (a restart in between): unknown, not omitted.
+        if (r.settled === 0)
+          return {
+            binding: r.binding,
+            listTitle: r.title,
+            markerRetired: false,
+            reason: "unknown",
+          };
         const d = JSON.parse(r.detail ?? "{}") as { markerRetired?: boolean; reason?: string };
         // No detail: the marker was retired (the row stores a detail only for what stayed).
         const retired = r.detail === null || d.markerRetired === true;

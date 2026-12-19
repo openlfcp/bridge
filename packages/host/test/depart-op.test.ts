@@ -509,6 +509,26 @@ describe("E-035.1: the departure op (A§6.3)", () => {
     fourth.d.resume();
     expect(fourth.told[0]).toMatchObject({ state: "done", sections: [] });
     await fourth.d.stop();
+    // A restart between the binding's removal and its Remove row's outcome: unknown, not omitted.
+    b.db
+      .prepare(
+        'UPDATE lifecycle_ops SET detail_json = \'{"members":["b"]}\' WHERE binding_id IS NULL',
+      )
+      .run();
+    b.db
+      .prepare(
+        "UPDATE lifecycle_ops SET phase = 'unbinding', detail_json = NULL WHERE binding_id = 'b' AND op = 'remove'",
+      )
+      .run();
+    const fifth = dep(cc, { published: () => true });
+    fifth.d.resume();
+    expect(fifth.told[0]).toMatchObject({
+      state: "done",
+      sections: [
+        { binding: "b", listTitle: "LFCP · Home", markerRetired: false, reason: "unknown" },
+      ],
+    });
+    await fifth.d.stop();
   });
 
   it("a binding no C takes keeps the departure in removing", async () => {
