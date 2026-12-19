@@ -17,7 +17,13 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AppleItem, ListRef } from "@openlfcp/bridge-reminders";
 import { MemoryKV } from "@openlfcp/bridge-reminders/transport";
-import { EventKitTransport, type WriteMode } from "@openlfcp/bridge-transport-eventkit";
+import {
+  EventKitTransport,
+  HelperProcess,
+  type WriteMode,
+} from "@openlfcp/bridge-transport-eventkit";
+import { type FaultShot, loseNextWriteAnswer } from "../../src/fault.js";
+import type { Journal } from "../../src/index.js";
 import type { BridgeRig } from "./bridge.js";
 
 const run = promisify(execFile);
@@ -96,6 +102,19 @@ export interface EventKitRig extends BridgeRig {
     /** A new reminder in the binding's list, with a due date if given: its id. */
     create(title: string, due?: string): Promise<string>;
   };
+  /**
+   * The host's restart (verification step 20) or the supervisor's replacement of a killed helper:
+   * the helper is closed and launched again, the transport reopened on the same state and scope.
+   */
+  restart(): Promise<void>;
+  /**
+   * Verification step 22: the next write `applies` accepts is saved by the real helper, its answer
+   * dropped and the helper killed (src/fault.ts). Follow with `restart()`.
+   */
+  armLoseNextWriteAnswer(o: {
+    applies: (op: string, body: Record<string, unknown>) => boolean;
+    journal: Journal;
+  }): void;
   /** The list's reminders, as the helper reads them now. */
   items(): Promise<readonly AppleItem[]>;
   /** Waits until the helper reads what `ok` expects (another process's save reaches it a little later). */
@@ -209,12 +228,49 @@ export async function eventKitAccount(title: string): Promise<EventKitAccount> {
 
 /** A new "LFCP Verify · <title> <time>" list and the transport to it, open. */
 export async function eventKitRig(title: string): Promise<EventKitRig> {
-  const transport = await openHelper("verification", PREFIX);
+  const fault: {
+    shot: FaultShot;
+    applies: (op: string, body: Record<string, unknown>) => boolean;
+    journal?: Journal;
+  } = { shot: { armed: false }, applies: () => false };
+  const transport = new EventKitTransport({
+    appPath: HELPER as string,
+    launch: "open",
+    backend: "eventkit",
+    writes: "verification",
+    // The fault wraps every link; it fires only once armed (armLoseNextWriteAnswer).
+    link: async () =>
+      loseNextWriteAnswer(
+        await HelperProcess.start({
+          appPath: HELPER as string,
+          launch: "open",
+          backend: "eventkit",
+        }),
+        {
+          shot: fault.shot,
+          applies: (op, body) => fault.applies(op, body),
+          journal: {
+            append: (...a: Parameters<Journal["append"]>) => fault.journal?.append(...a),
+          } as unknown as Journal,
+        },
+      ),
+  });
+  const ctx = {
+    installationKey: "l3",
+    state: new MemoryKV(),
+    scope: { listTitlePrefixes: [PREFIX], listIds: [] as ListRef[] },
+  };
+  const status = await transport.open(ctx);
+  if (status.state !== "ok") {
+    await transport.close();
+    throw new Error(`EventKit transport: ${JSON.stringify(status)}`);
+  }
   const list = await transport.createList({
     opKey: randomUUID(),
     title: `${PREFIX}${title} ${stampNow()}`,
   });
-  transport.setWriteScope({ listTitlePrefixes: [PREFIX], listIds: [list.id] });
+  ctx.scope = { listTitlePrefixes: [PREFIX], listIds: [list.id] };
+  transport.setWriteScope(ctx.scope);
   const items = async () => (await transport.snapshot(list.id)).items;
   return {
     id: transport.id,
@@ -243,6 +299,16 @@ export async function eventKitRig(title: string): Promise<EventKitRig> {
     },
     items,
     until: (ok, what) => until(items, ok, what),
+    async restart() {
+      await transport.close();
+      const reopened = await transport.open(ctx);
+      if (reopened.state !== "ok") throw new Error(`reopen: ${JSON.stringify(reopened)}`);
+    },
+    armLoseNextWriteAnswer(o) {
+      fault.applies = o.applies;
+      fault.journal = o.journal;
+      fault.shot.armed = true;
+    },
     async close() {
       try {
         await person("delete-list", list.id);
