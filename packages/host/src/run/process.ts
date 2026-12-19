@@ -20,6 +20,7 @@ import type { BatchStatus, Receipt } from "@openlfcp/client";
 import { fromHex, type PrincipalId, type ResourceId, resourceId, toHex } from "@openlfcp/core";
 import { legacyPendingBindings } from "../app/legacy-unbind.js";
 import type { ControlPort } from "../control/client.js";
+import { markCompleteCheck } from "../control/status.js";
 import { TryAgain } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
@@ -156,6 +157,9 @@ interface BindingRow {
   state: string;
   verification: number;
 }
+
+/** The outcomes of a pass's effects that leave nothing to redo (a complete check, A§3.5). */
+const CLEAN: ReadonlySet<Outcome["kind"]> = new Set(["finalized", "superseded", "skipped"]);
 
 const defaultTimers = {
   setTimeout: (fn: () => void, ms: number) => {
@@ -547,6 +551,7 @@ export class BridgeProcess {
     // Once the list is read: a snapshot that fails, or a dry pass, leaves the work for the next
     // pass (A§7.2); a request made after this read began waits for a read of its own.
     const readAt = ++this.#seq;
+    const checkedAt = this.#now();
     const r = await pass.plan(b.id, apply ? "apply" : "dry", () => {
       const before = this.#before.get(b.id);
       if (!apply || before === undefined || before.at > readAt) return;
@@ -583,6 +588,11 @@ export class BridgeProcess {
     // This binding's queue only: another binding's waits for its own plan and transitions.
     for (const o of await this.#executor.runDue(b.id)) outcomes.push(o);
     this.#stallFree(b.id, stalls);
+    // A complete check (A§3.5): the whole list and the whole section read, and every effect of the
+    // pass carried out without an error. Its time is the read's start, so "Up to date" (≤ 75 min)
+    // never claims more than was seen; the control client publishes it as lastCompleteCheckAt.
+    if (r.complete && outcomes.every((o) => CLEAN.has(o.kind)))
+      markCompleteCheck(this.#o.db, b.id, new Date(checkedAt).toISOString());
     return { kind: "applied", runId: r.runId, outcomes, recorded };
   }
 
