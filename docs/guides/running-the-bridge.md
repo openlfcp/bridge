@@ -284,12 +284,12 @@ Accept a hold only once its cause is understood:
 written, the bridge does not guess. `bind` exits 3 and prints the candidates:
 
 ```sh
-lfcp-bridge bind --binding <id> --resolve-list <list id>          # this is the list the bridge created
-lfcp-bridge bind --binding <id> --resolve-list none               # it created none: rename lists with that title, try again
-lfcp-bridge bind --binding <id> --resolve-marker <reminder id>    # this is the marker the bridge wrote
-lfcp-bridge bind --binding <id> --resolve-marker none             # it wrote none: delete the printed markers, try again
-lfcp-bridge bind --binding <id> --retry-marker                    # the same as --resolve-marker none
-lfcp-bridge bind --binding <id>                                   # continue a bootstrap that stopped
+lfcp-bridge bind --resolve-list <binding> <list id>            # this is the list the bridge created
+lfcp-bridge bind --resolve-list <binding> none                 # it created none: rename lists with that title, try again
+lfcp-bridge bind --resolve-marker <binding> <reminder id>      # this is the marker the bridge wrote
+lfcp-bridge bind --resolve-marker <binding> none               # it wrote none: delete the printed markers, try again
+lfcp-bridge bind --retry-marker <binding>                      # the same as --resolve-marker none
+lfcp-bridge bind --binding <id>                                # continue a bootstrap that stopped
 ```
 
 `doctor` lists bootstraps that wait for a person.
