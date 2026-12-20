@@ -1,0 +1,17 @@
+#!/bin/bash
+# GATE-PREVIEW (T§4 step 2): no verification mode and no manifest entry → the app is in preview:
+# Turn on is unavailable (cert.state is not certified), the helper is off, nothing is bound.
+# Public control only: `lfcp-bridge status` and the process list. E2E_CLI is the installed CLI.
+set -euo pipefail
+status="$("$E2E_CLI" status)"
+echo "$status"
+state="$(sed -n 's/^cert\.state: //p' <<<"$status")"
+[ -n "$state" ] || { echo "no cert.state line"; exit 1; }
+case "$state" in
+  certified*) echo "cert.state is certified: not a preview"; exit 1 ;;
+  *"(preview)"*) ;;
+  *) echo "cert.state is not marked preview: $state"; exit 1 ;;
+esac
+grep -qx 'no bindings' <<<"$status" || { echo "the app has bindings"; exit 1; }
+if pgrep -f lfcp-reminders-helper >/dev/null; then echo "the helper runs in preview"; exit 1; fi
+echo "preview: cert.state $state; no bindings; the helper is off"
