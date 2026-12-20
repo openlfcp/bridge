@@ -87,7 +87,12 @@ echo "== certification-test on"
 if [ $# -gt 0 ]; then node "$L6" run "$RESULTS" "$@" || rc=1; fi
 
 echo "== the L6 report"
+report_rc=0
 node "$L6" report "$RESULTS" "$WORK/l6-report.json" --artifact-manifest "$DIST/artifact-manifest.json" \
-  --arch "$ARCH" --macos "$(sw_vers -productVersion)" --os-build "$(sw_vers -buildVersion)" ||
-  echo "L6 verdict: not certified (IDs of other parts of E-054 are still missing); the job's gate is the IDs run above"
+  --arch "$ARCH" --macos "$(sw_vers -productVersion)" --os-build "$(sw_vers -buildVersion)" || report_rc=$?
+case "$report_rc" in
+  0) ;;
+  1) echo "L6 verdict: not certified (IDs of other parts of E-054 are still missing); the job's gate is the IDs run above" ;;
+  *) fail "the L6 report was not produced (exit $report_rc)" ;;
+esac
 exit "$rc"

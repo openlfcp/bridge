@@ -6,7 +6,8 @@
 //   l6.mjs run <results dir> <ID>...      run the scenario script of each ID, one result file per ID
 //   l6.mjs report <results dir> <report> --artifact-manifest <file> --arch <arm64|x86_64> \
 //          --macos <version> --os-build <build>
-//       the L6 machine report; exit 0 only when the verdict is pass (every ID required at L6)
+//       the L6 machine report; exit 0 when the verdict is pass (every ID required at L6), 1 when the
+//       report was written and the verdict is not pass, 3 when the report could not be produced
 //
 // A scenario script runs with E2E_* in its environment (the stand sets them) and answers with its
 // exit code: 0 is `pass`, anything else `fail`; its output tail is the evidence. An ID with no script is
@@ -91,5 +92,11 @@ async function main([cmd, dir, ...rest]) {
   return 2;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url))
-  process.exit(await main(process.argv.slice(2)));
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    process.exit(await main(process.argv.slice(2)));
+  } catch (e) {
+    console.error(`l6: infrastructure error: ${e instanceof Error ? e.message : e}`);
+    process.exit(3);
+  }
+}

@@ -62,7 +62,7 @@ jobs:
       # The verdict by the shared rule, from the result files the stand wrote.
       - name: verdict.mjs (L6)
         if: always()
-        run: node scripts/scenarios/verdict.mjs --level L6 "$RUNNER_TEMP/e2e/results" || true
+        run: node scripts/scenarios/verdict.mjs --level L6 "$RUNNER_TEMP/e2e/results" || [ $? -eq 1 ]
       - name: Collect the logs
         if: always()
         run: cp -R "$HOME/Library/Logs/org.openlfcp.bridge/." "$RUNNER_TEMP/e2e/logs/" 2>/dev/null || true
