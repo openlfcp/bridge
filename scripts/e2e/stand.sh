@@ -1,0 +1,98 @@
+#!/bin/bash
+# The L6 e2e stand (T§4 items 1–4, E-054): the Dev-candidate DMG installed the way a user does, on a
+# fresh macOS runner, then the scenarios through public control only (the installed lfcp-bridge CLI
+# and the app's own windows; no hooks).
+#
+#   scripts/e2e/stand.sh <dist dir> <work dir> [ID...]
+#
+# <dist dir> holds the release chain's artifacts: LFCP-Bridge-*.dmg, artifact-manifest.json and
+# artifact-manifest.pub. Steps: the DMG's app against the manifest (cdhashes, file hashes) → copy to
+# /Applications → TCC row for the shell → start through launchd → GATE-PREVIEW (the mandatory first
+# scenario) → `lfcp-bridge certification-test on` → the scenarios named by ID (the extension point:
+# scripts/e2e/l6.mjs) → the L6 report <work dir>/l6-report.json. Exit 0 when every ID it ran passed
+# (the report's full verdict is printed; it gates the job once all L6 IDs have scripts). Run after `pnpm build`; CI only.
+set -euo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "stand: CI only (installs into /Applications)" >&2; exit 2; }
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+DIST="$(cd "${1:?usage: stand.sh <dist dir> <work dir> [ID...]}" && pwd)"
+WORK="$(mkdir -p "${2:?usage: stand.sh <dist dir> <work dir> [ID...]}" && cd "$2" && pwd)"
+shift 2
+APP="/Applications/LFCP Bridge.app"
+DATA="$HOME/Library/Application Support/org.openlfcp.bridge"
+LOGS="$HOME/Library/Logs/org.openlfcp.bridge"
+LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
+ARCH="$(uname -m)"
+RESULTS="$WORK/results"
+L6="$ROOT/scripts/e2e/l6.mjs"
+export E2E_CLI="$APP/Contents/Resources/bin/lfcp-bridge" E2E_APP="$APP" E2E_DATA="$DATA"
+
+fail() {
+  echo "E2E FAIL: $*"
+  type agent_state >/dev/null 2>&1 && agent_state
+  for f in shell.log host.log; do [ -f "$LOGS/$f" ] && { echo "--- $f"; tail -n 60 "$LOGS/$f"; }; done
+  exit 1
+}
+wait_until() { # <seconds> <description> <command…>
+  local seconds="$1" what="$2"
+  shift 2
+  for _ in $(seq 1 $((seconds * 2))); do "$@" && return 0; sleep 0.5; done
+  fail "timed out after ${seconds}s: $what"
+}
+running() { pgrep -f "$APP/Contents/MacOS/" >/dev/null; }
+gone() { ! running; }
+sock() { test -S "$DATA/support.sock"; }
+
+echo "== environment"
+sw_vers
+for d in "$APP" "$DATA" "$LOGS"; do [ -e "$d" ] && fail "$d exists: a fresh runner is needed"; done
+dmg=("$DIST"/LFCP-Bridge-*.dmg)
+[ -f "${dmg[0]}" ] && [ -f "$DIST/artifact-manifest.json" ] || fail "no DMG or artifact-manifest.json in $DIST"
+
+echo "== the DMG's app is the manifest's build"
+mnt="$(mktemp -d)"
+hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "${dmg[0]}" >/dev/null
+trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+PUB="$(cat "$DIST/artifact-manifest.pub")"
+"$ROOT/scripts/release/artifact-manifest.mjs" check "$mnt/LFCP Bridge.app" \
+  --manifest "$DIST/artifact-manifest.json" --public-key "$PUB" || fail "the DMG's app is not the manifest's build"
+
+echo "== install: copy from the DMG, check the installed bundle again"
+ditto "$mnt/LFCP Bridge.app" "$APP"
+hdiutil detach "$mnt" >/dev/null
+"$ROOT/scripts/release/artifact-manifest.mjs" check "$APP" \
+  --manifest "$DIST/artifact-manifest.json" --public-key "$PUB" || fail "the installed app differs from the manifest"
+
+echo "== TCC row for the shell (Reminders, user TCC.db)"
+GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP" || fail "TCC row"
+
+echo "== start through launchd"
+open "$APP"
+wait_until 120 "the first start (support.sock)" sock
+launchctl print "$LABEL" >/dev/null 2>&1 || fail "the login-item agent $LABEL is not registered"
+pkill -TERM -f "$APP/Contents/MacOS/" || true
+wait_until 90 "the first start exited" gone
+launchctl kickstart -k "$LABEL" || fail "launchctl kickstart $LABEL"
+agent_pid() { launchctl print "$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p'; }
+under_launchd() { local pid; pid="$(agent_pid)"; [ -n "$pid" ] && pgrep -x "LFCP Bridge" | grep -qx "$pid"; }
+agent_state() { launchctl print "$LABEL" 2>&1 | head -n 40; pgrep -lf "LFCP Bridge" || true; }
+wait_until 60 "the app runs under launchd" under_launchd
+wait_until 120 "the agent's host answers" "$E2E_CLI" status
+echo "launchd runs the app (pid $(agent_pid))"
+
+echo "== GATE-PREVIEW"
+rc=0
+node "$L6" run "$RESULTS" GATE-PREVIEW || rc=1
+echo "== certification-test on"
+"$E2E_CLI" certification-test on || fail "certification-test on"
+if [ $# -gt 0 ]; then node "$L6" run "$RESULTS" "$@" || rc=1; fi
+
+echo "== the L6 report"
+report_rc=0
+node "$L6" report "$RESULTS" "$WORK/l6-report.json" --artifact-manifest "$DIST/artifact-manifest.json" \
+  --arch "$ARCH" --macos "$(sw_vers -productVersion)" --os-build "$(sw_vers -buildVersion)" || report_rc=$?
+case "$report_rc" in
+  0) ;;
+  1) echo "L6 verdict: not certified (IDs of other parts of E-054 are still missing); the job's gate is the IDs run above" ;;
+  *) fail "the L6 report was not produced (exit $report_rc)" ;;
+esac
+exit "$rc"

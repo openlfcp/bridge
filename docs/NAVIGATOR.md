@@ -100,6 +100,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/devel/release-chain.md` | the release chain (E-052): `release.yml` order, dry-run vs Developer ID, secrets of the environment `release`, the artifact manifest |
 | `docs/devel/test-host.md` | the test host (E-025a.3): the host on the fake Reminders account for other repositories' L2 tests — arguments, the ready line, connect over IPC, SIGTERM, packing and pinning it by commit |
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
+| `docs/devel/testing/e2e-stand.md` | the L6 e2e stand (`e2e.yml`): DMG install, TCC row, launchd, GATE-PREVIEW, `certification-test on`, the L6 report, how to add a scenario |
 | `docs/devel/testing/helper-live-checklist.md` | the live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
 | `docs/devel/testing/verification-run.md` | the 23-step verification scenario (R-023): what CI runs (T§5), what stays with a person (T§6), the expected result of every step, and how to reproduce a step by hand |
 | `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
