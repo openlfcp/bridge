@@ -86,12 +86,12 @@ type PortsOptions = {
 /**
  * The `service.cert.state` the instance publishes. The certification test mode certifies an OS the
  * manifest does not list (A§9.4, E23): the plugin blocks Turn on whenever the state is not
- * "certified", so an "uncertified" state is "certified" while the flag is on (`certTestMode` tells
- * the plugin why). A code identity mismatch (A§9.1) and every other state stay as the gate decided,
- * and without the flag it is the gate's own state.
+ * "certified", so every state except a code identity mismatch (A§9.1) and "withdrawn" ("uncertified",
+ * "unavailable", any other or unknown state) is "certified" while the flag is on (`certTestMode`
+ * tells the plugin why). Without the flag it is the gate's own state.
  */
 export function publishedCertState(certTest: boolean, state: string): string {
-  return certTest && state === "uncertified" ? "certified" : state;
+  return certTest && state !== "mismatch" && state !== "withdrawn" ? "certified" : state;
 }
 
 /**
