@@ -16,7 +16,14 @@ describe("publishedCertState", () => {
   });
 
   it("normal mode: the gate's state is published as it is", () => {
-    for (const state of ["uncertified", "unavailable", "withdrawn", "mismatch", "certified"])
+    for (const state of [
+      "uncertified",
+      "unavailable",
+      "withdrawn",
+      "mismatch",
+      "certified",
+      "something-new",
+    ])
       expect(publishedCertState(false, state)).toBe(state);
   });
 });
