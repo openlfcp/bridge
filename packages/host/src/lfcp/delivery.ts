@@ -313,7 +313,11 @@ export function settleRetried(
           WHERE i.binding_id = ? AND i.state = 'refused'
             AND i.state_reason IN ('lfcp_rejected', 'lfcp_partial')
             AND (? IS NULL OR EXISTS (SELECT 1 FROM intents a
-                                       WHERE a.id = ? AND a.id <> i.id
+                                       WHERE a.id <> i.id
+                                         AND a.binding_id = i.binding_id
+                                         AND a.direction = 'to_lfcp'
+                                         AND a.state = 'finalized'
+                                         AND a.batch_status IN ('accepted','noop')
                                          AND a.task_id = i.task_id
                                          AND a.created_at >= i.created_at
                                          AND EXISTS (SELECT 1 FROM json_each(a.fields_json) af
@@ -332,7 +336,7 @@ export function settleRetried(
                                     OR (n.state = 'finalized'
                                         AND coalesce(n.batch_status, '') NOT IN ('accepted','noop'))))`,
     )
-    .run(new Date(now()).toISOString(), bindingId, ackedIntentId ?? null, ackedIntentId ?? null)
+    .run(new Date(now()).toISOString(), bindingId, ackedIntentId ?? null)
     .changes;
 }
 
