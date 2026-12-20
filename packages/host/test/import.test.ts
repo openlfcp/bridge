@@ -8,8 +8,8 @@
 import { type BatchStatus, receiptOf } from "@openlfcp/client";
 import { dataUnitId, fromHex } from "@openlfcp/core";
 import { afterEach, describe, expect, it } from "vitest";
+import { retryHelperOp } from "../src/control/retry-helper.js";
 import { bindingStatus, currentLfcp, deliver, Holds, type Intent } from "../src/index.js";
-import { retryHelperOp } from "../src/run/retry-op.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -376,14 +376,15 @@ describe("a refused import, Try again (svc-17)", () => {
         expect((await b.sync()).prepared.map((i) => i.kind)).toEqual(["restore_url"]);
       let again: Awaited<ReturnType<typeof b.sync>> | undefined;
       let rolledBack = false;
-      const op = retryHelperOp(
-        b.db,
-        async () => {
+      const op = retryHelperOp({
+        db: b.db,
+        pass: async (_binding, before) => {
+          before();
           rolledBack = b.host.replica(b.R)?.task(id) === undefined;
           again = await b.sync();
           return { kind: "applied" };
         },
-        () => ({
+        resend: () => ({
           drop: (units) =>
             b.host.dropRejected(
               b.R,
@@ -391,7 +392,7 @@ describe("a refused import, Try again (svc-17)", () => {
             ),
           current,
         }),
-      );
+      });
       const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
       expect(
         await op.run({

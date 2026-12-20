@@ -25,6 +25,7 @@ import { dataEpoch, dataUnitId, fromHex, type ResourceId, toHex } from "@openlfc
 import { complete, createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { sealKeyPackage, signControlRecord } from "@openlfcp/wire";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { retryHelperOp } from "../src/control/retry-helper.js";
 import {
   type BridgeDatabase,
   bindingStatus,
@@ -33,7 +34,6 @@ import {
   openBridgeDatabase,
   SectionHost,
 } from "../src/index.js";
-import { retryHelperOp } from "../src/run/retry-op.js";
 import { installation, memory, ownedSection, sectionId, task } from "./support/lfcp.js";
 import { type LiveServer, serverSkip, startServer, waitFor } from "./support/server.js";
 
@@ -293,14 +293,21 @@ describe.skipIf(skip !== undefined)(
         resent.push(i2.id, u2.id, d2.id);
         return { kind: "applied" };
       };
-      const op = retryHelperOp(db, pass, () => ({
-        drop: (units) =>
-          hostB.dropRejected(
-            R,
-            units.map((u) => dataUnitId(fromHex(u))),
-          ),
-        current,
-      }));
+      const op = retryHelperOp({
+        db,
+        pass: (_binding, before) => {
+          before();
+          return pass();
+        },
+        resend: () => ({
+          drop: (units) =>
+            hostB.dropRejected(
+              R,
+              units.map((u) => dataUnitId(fromHex(u))),
+            ),
+          current,
+        }),
+      });
       const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
       expect(effectIds).toHaveLength(3);
       expect(

@@ -28,6 +28,9 @@ export function bindingStatus(db: BridgeDatabase, binding: string): BindingStatu
   // field's base was last finalized by this intent; a newer intent that finalized all its fields
   // leaves the failure recorded in the journal, not in the counters.
   const owns = `EXISTS (SELECT 1 FROM bases WHERE bases.intent_id = intents.id)`;
+  // A refusal Try again dropped from the replica (a resend of its own) stays until that resend
+  // is delivered (`settleRetried`), though its bases were taken over by the resend.
+  const resending = `coalesce(json_extract(last_error_json, '$.dropped'), 0) = 1`;
   const open = "state IN ('prepared','effecting','applied')";
   return Object.freeze({
     generation: b.generation,
@@ -42,7 +45,7 @@ export function bindingStatus(db: BridgeDatabase, binding: string): BindingStatu
     }),
     refused: n(
       `SELECT count(*) AS n FROM intents WHERE binding_id = ? AND state = 'refused' AND ${unresolved}
-         AND (direction = 'to_apple' OR ${owns})`,
+         AND (direction = 'to_apple' OR ${owns} OR ${resending})`,
     ),
     unconfirmed: n(
       `SELECT count(*) AS n FROM intents WHERE binding_id = ? AND ((state = 'quarantined'

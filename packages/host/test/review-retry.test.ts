@@ -16,6 +16,7 @@ import { type BatchStatus, receiptOf } from "@openlfcp/client";
 import { dataUnitId, fromHex, generateObjectId, type ResourceId, toHex } from "@openlfcp/core";
 import { createTask, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { retryHelperOp } from "../src/control/retry-helper.js";
 import {
   type BridgeDatabase,
   bindingStatus,
@@ -30,7 +31,6 @@ import {
   SectionHost,
   transportStateKV,
 } from "../src/index.js";
-import { retryHelperOp } from "../src/run/retry-op.js";
 import { installation, memory, offline, ownedSection } from "./support/lfcp.js";
 
 const me = installation();
@@ -201,10 +201,10 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
     const i2 = (await sync()).prepared[0] as Intent;
     await refuse(i2, task.id);
     // Try again whose pass is held: the SDK rolled the replica back to B, nothing was resent.
-    const held = retryHelperOp(
+    const held = retryHelperOp({
       db,
-      async () => ({ kind: "held", holds: ["guard_count_drop"] }),
-      () => ({
+      pass: async () => ({ kind: "held", holds: ["guard_count_drop"] }),
+      resend: () => ({
         drop: (units) =>
           host.dropRejected(
             R,
@@ -212,7 +212,7 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
           ),
         current: currentLfcp(() => host.replica(R)),
       }),
-    );
+    });
     const effectIds = held.plan?.({} as never, "b", "answer") ?? [];
     await held.run({
       row: { binding: "b", effectIds } as never,
@@ -226,13 +226,14 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
     expect(resolved()).toEqual([]);
     // The retry runs for real; only the ACK of its resend of C ends the refusal.
     let again: Awaited<ReturnType<typeof sync>> | undefined;
-    const real = retryHelperOp(
+    const real = retryHelperOp({
       db,
-      async () => {
+      pass: async (_binding, before) => {
+        before();
         again = await sync();
         return { kind: "applied" };
       },
-      () => ({
+      resend: () => ({
         drop: (units) =>
           host.dropRejected(
             R,
@@ -240,7 +241,7 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
           ),
         current: currentLfcp(() => host.replica(R)),
       }),
-    );
+    });
     const res = await real.run({
       row: { binding: "b", effectIds } as never,
       entry: {} as never,
@@ -263,10 +264,10 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
     person().edit(reminderRef(), { dueDate: "2026-11-14" });
     const due = (await sync()).prepared[0] as Intent;
     expect(due.fields).toEqual(["due"]);
-    const held = retryHelperOp(
+    const held = retryHelperOp({
       db,
-      async () => ({ kind: "held", holds: ["guard_count_drop"] }),
-      () => ({
+      pass: async () => ({ kind: "held", holds: ["guard_count_drop"] }),
+      resend: () => ({
         drop: (units) =>
           host.dropRejected(
             R,
@@ -274,7 +275,7 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
           ),
         current: currentLfcp(() => host.replica(R)),
       }),
-    );
+    });
     const effectIds = held.plan?.({} as never, "b", "answer") ?? [];
     await held.run({
       row: { binding: "b", effectIds } as never,
