@@ -178,6 +178,23 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       if (list === undefined) throw new Error("no verification list for the section");
       for (let i = 1; i <= 11; i++) await person("create", list.id, `Human ${i}`);
 
+      // The menu lists a section only from the host's next status, which the host sends when the
+      // run state changes (not when a binding is added): the person pauses and resumes to see it.
+      await waitFor(
+        "the question in C",
+        () => Object.keys(rootC.state()?.questions ?? {}).length > 0,
+        240_000,
+      );
+      ax("menu", BID, "Pause syncing");
+      await waitFor("Resume syncing in the menu", () => {
+        try {
+          return ax("menu", BID).includes("Resume syncing\n");
+        } catch {
+          return false;
+        }
+      });
+      ax("menu", BID, "Resume syncing");
+
       // The card is in the menu; [Add them] answers it.
       await waitFor(
         "the import card in the menu",
