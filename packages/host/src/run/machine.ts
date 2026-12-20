@@ -426,7 +426,11 @@ export async function machineProcess(o: {
         installation: p.id,
         port: p.control,
         ops: {
-          "retry-helper": retryHelperOp(db, (id) => started.pass(id)),
+          "retry-helper": retryHelperOp(
+            db,
+            (id) => started.pass(id),
+            (id) => started.resendPort(id),
+          ),
         },
         service: () => ({
           instance: config.bridgeInstanceId,

@@ -40,7 +40,13 @@ import {
   type WebSocketFactory,
   type WriteAccess,
 } from "@openlfcp/client";
-import { LfcpError, type PrincipalId, type ResourceId, toHex } from "@openlfcp/core";
+import {
+  type DataUnitId,
+  LfcpError,
+  type PrincipalId,
+  type ResourceId,
+  toHex,
+} from "@openlfcp/core";
 import type { AgreementKeyPair } from "@openlfcp/crypto";
 import {
   SECTIONS_PROFILE_ID,
@@ -499,6 +505,15 @@ export class SectionHost {
       this.#client.commit(c.resource, batch, { operationId: c.operationId }),
     );
     return { receipt: result, staged };
+  }
+
+  /**
+   * Drops the section's own Data Units the server refused for good and rolls the replica back
+   * to the server's state (SyncClient.dropRejected): a change authored afterwards no longer
+   * builds on the refused one, so a peer that never received it applies the new one.
+   */
+  async dropRejected(resource: ResourceId, unitIds: readonly DataUnitId[]): Promise<void> {
+    await this.#client.dropRejected(resource, unitIds);
   }
 
   /**
