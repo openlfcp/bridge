@@ -13,6 +13,10 @@ on:
       run:
         description: "release.yml run id whose artifact release-dry-run is installed (default: the latest successful)"
         required: false
+      runner:
+        description: "runner label to install and check on (macos-15, macos-15-intel, macos-26)"
+        required: false
+        default: macos-15
   push:
     paths: [".github/workflows/e2e.yml", "scripts/e2e/**", "scripts/scenarios/**", "scenarios/**", "scripts/app/ax*", "scripts/l3/**", "packages/host/test/smoke.l6.test.ts", "packages/host/test/support/**"]
 
@@ -28,7 +32,7 @@ env:
 
 jobs:
   e2e:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
