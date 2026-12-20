@@ -28,6 +28,7 @@ export E2E_CLI="$APP/Contents/Resources/bin/lfcp-bridge" E2E_APP="$APP" E2E_DATA
 
 fail() {
   echo "E2E FAIL: $*"
+  type agent_state >/dev/null 2>&1 && agent_state
   for f in shell.log host.log; do [ -f "$LOGS/$f" ] && { echo "--- $f"; tail -n 60 "$LOGS/$f"; }; done
   exit 1
 }
@@ -72,8 +73,9 @@ pkill -TERM -f "$APP/Contents/MacOS/" || true
 wait_until 90 "the first start exited" gone
 launchctl kickstart -k "$LABEL" || fail "launchctl kickstart $LABEL"
 agent_pid() { launchctl print "$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p'; }
-under_launchd() { local pid; pid="$(agent_pid)"; [ -n "$pid" ] && pgrep -f "$APP/Contents/MacOS/" | grep -qx "$pid"; }
-wait_until 120 "the app runs under launchd" under_launchd
+under_launchd() { local pid; pid="$(agent_pid)"; [ -n "$pid" ] && pgrep -x "LFCP Bridge" | grep -qx "$pid"; }
+agent_state() { launchctl print "$LABEL" 2>&1 | head -n 40; pgrep -lf "LFCP Bridge" || true; }
+wait_until 60 "the app runs under launchd" under_launchd
 wait_until 120 "the agent's host answers" "$E2E_CLI" status
 echo "launchd runs the app (pid $(agent_pid))"
 
