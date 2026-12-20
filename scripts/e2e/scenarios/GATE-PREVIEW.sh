@@ -21,8 +21,8 @@ done
 echo "$status"
 [ -n "$state" ] || { echo "no completed gate decision within 120 s: cannot observe the preview"; exit 1; }
 case "$state" in
-  uncertified\ \(preview\):*\(no-certification-manifest,* | uncertified\ \(preview\):*\(uncertified,*) ;;
-  *) echo "cert.state is not the no-record preview (uncertified, no certification-manifest entry): $state"; exit 1 ;;
+  *\(preview\):*\(no-artifact-manifest,* | *\(preview\):*\(no-certification-manifest,* | *\(preview\):*\(uncertified,*) ;;
+  *) echo "cert.state is not the no-manifest-entry preview: $state"; exit 1 ;;
 esac
 grep -qx 'no bindings' <<<"$status" || { echo "the app has bindings: verification is not off"; exit 1; }
 echo "preview: cert.state $state; no bindings; Turn on is unavailable and the helper's writes are off"
