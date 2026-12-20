@@ -1,18 +1,18 @@
-// L6 (E-054.2, T§4 step 3): the support smoke scenarios against the installed, unmodified app, with
-// a test LFCP client (the root P, a node installation) in place of Obsidian and the Accessibility
+// L6 (E-054.2, T§4 step 3): the support smoke scenarios against the installed, unmodified app,
+// with a test LFCP client (the root P, a node installation) in place of Obsidian and the Accessibility
 // driver (scripts/app/ax/main.swift, E2E_AX) as the person at the menu bar. The stand
 // (scripts/e2e/stand.sh) runs one test per scenario ID; each is skipped without E2E_AX.
 //   SMOKE-CONNECT          the connection link is pasted from the menu, the code is read from the
 //                          window, P confirms it, the window says "Connected."
 //   SMOKE-QUESTION-ANSWER  X is paired, previewed and turned on by P; a person adds 11 reminders to
-//                          its list (> 10 an hour: the import guard), the card's [Add them] is pressed
-//                          in the menu and the question is resolved in C.
+//                          its list (> 10 an hour: the import guard), the card's [Add them] is
+//                          pressed in the menu and the question is resolved in C.
 // P's installation, C and the server outlive the process (E2E_WORK/plugin, the stand's server).
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { autoApproveSection, createPairingSession } from "@openlfcp/client";
+import { addToRoster, autoApproveSection, createPairingSession } from "@openlfcp/client";
 import { fromHex, generateObjectId, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
 import { createTask } from "@openlfcp/shared-objects";
 import { SECTIONS_PROFILE_ID } from "@openlfcp/shared-objects/sections";
@@ -45,7 +45,7 @@ async function windowText(prefix: string, tries = 6): Promise<string> {
 }
 
 describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 900_000 }, () => {
-  it("SMOKE-CONNECT: paste the link from the menu, read the code, P confirms, Connected.", async () => {
+  it("SMOKE-CONNECT: paste the link, read the code, P confirms, Connected.", async () => {
     const P = await openNodeInstallation(join(plugin, "root"));
     const lines: Line[] = [];
     // The shell's side of `openURL`: the link on the clipboard, then «Paste connection link…».
@@ -103,16 +103,20 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
             check: () => true,
           }),
         ).not.toMatchObject({ kind: "rejected" });
-      await commitX({ intent: "section.create", sectionId: S, title: "Work", createdBy: principal });
+      const createdBy = principal;
+      await commitX({ intent: "section.create", sectionId: S, title: "Work", createdBy });
       for (const [title, due] of [
         ["Call the plumber", "2026-12-20"],
         ["Pay the rent", "2026-12-31"],
       ] as const) {
-        const task = createTask({ title, createdBy: principal, due }).task;
+        const task = createTask({ title, createdBy, due }).task;
         await commitX({ intent: "task.create_in_section", task, parent: S, after: last });
         last = task.id;
       }
       await waitFor("P sent", async () => (await P.storage.outbound.list(X)).length === 0);
+      // I lists X next to C: the bridge reaches X through it.
+      const added = await addToRoster({ ...P.flow, resource: X, url });
+      expect(["added", "present"]).toContain(added.kind);
 
       const ask = async (op: string, args: Record<string, unknown> = {}) => {
         const rid = uuid7();
@@ -195,6 +199,12 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         120_000,
       );
       expect(ax("menu", BID)).not.toContain("Add them\n");
+    } catch (e) {
+      // What C and the app say, for the CI log.
+      const cli = process.env.E2E_CLI as string;
+      console.log(JSON.stringify(rootC.state()?.events));
+      console.log(execFileSync(cli, ["status"], { encoding: "utf8" }));
+      throw e;
     } finally {
       await hostP.stop();
       P.close();
