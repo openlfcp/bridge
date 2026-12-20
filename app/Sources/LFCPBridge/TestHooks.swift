@@ -6,6 +6,8 @@
 //   report           write <logs>/test-hooks/report.json (status item, host, URLs, login item)
 //   pause, resume    the menu's Pause syncing / Resume syncing
 //   shutdown-update  quit with shutdown{reason:update}, as Sparkle's install will (E-056)
+//   check-updates    a background check, as the scheduled one (scripts/app/update-test.sh)
+//   helper-status    app → node → helper `status` (the TCC chain of S-1): helper-status.json
 //   uninstall        Uninstall… and its [Uninstall] button (scripts/app/uninstall-test.sh)
 //   remove-anyway    the window's [Remove anyway] (no plugin is present in CI)
 // The removal's external tool calls (tccutil) are appended to <logs>/test-hooks/removal-run.log
@@ -60,7 +62,10 @@
     }
 
     static func poll(_ d: AppDelegate, _ dir: URL) {
-      for name in ["report", "pause", "resume", "shutdown-update", "uninstall", "remove-anyway"] {
+      for name in [
+        "report", "pause", "resume", "shutdown-update", "uninstall", "remove-anyway",
+        "check-updates", "helper-status",
+      ] {
         let file = dir.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: file.path) else { continue }
         try? FileManager.default.removeItem(at: file)
@@ -73,10 +78,34 @@
           d.perform(.uninstall)
           d.press(.departureConfirm, from: d.departPanel)
         case "remove-anyway": d.press(.departureRemoveAnyway, from: d.departPanel)
+        case "check-updates": d.updates.checkInBackground()
+        case "helper-status": helperStatus(d)
         default:
           d.terminateReason = .update
           NSApp.terminate(nil)
         }
+      }
+    }
+
+    /// The helper's `status` through node, both children of this app: TCC attributes the access to
+    /// the app (A§2.2). The answer, a JSON line, goes to helper-status.json.
+    static func helperStatus(_ d: AppDelegate) {
+      let c = Bundle.main.bundleURL.appendingPathComponent("Contents")
+      let p = Process()
+      p.executableURL = c.appendingPathComponent("Resources/node/bin/node")
+      p.arguments = [
+        "-e",
+        "process.stdout.write(require('child_process').execFileSync(process.argv[1], ['status'], {encoding: 'utf8'}))",
+        c.appendingPathComponent("MacOS/lfcp-reminders-helper").path,
+      ]
+      let pipe = Pipe()
+      p.standardOutput = pipe
+      do { try p.run() } catch { return d.log.info("test hook: helper-status: \(error)") }
+      DispatchQueue.global().async {
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        try? data.write(
+          to: directory(d).appendingPathComponent("helper-status.json"), options: .atomic)
       }
     }
 
@@ -93,6 +122,10 @@
       }
       var o: [String: Any] = [
         "pid": Int(getpid()),
+        "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+        "updates": [
+          "running": d.updates.running, "automatic": d.updates.automaticallyInstalls,
+        ] as [String: Bool],
         "statusItem": [
           "exists": item != nil,
           "visible": item?.isVisible ?? false,

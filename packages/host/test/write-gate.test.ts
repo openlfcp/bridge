@@ -10,6 +10,7 @@ import type { ShellCode } from "../src/app/serve.js";
 import { ManifestCache } from "../src/artifact/cache.js";
 import { signCertification } from "../src/artifact/certification.js";
 import type { CodeIdentity } from "../src/artifact/gate.js";
+import { signManifest } from "../src/artifact/manifest.js";
 import {
   ARTIFACT_MANIFESTS_KEPT,
   artifactManifestUrl,
@@ -87,6 +88,7 @@ function rig(
     shell?: ShellCode | undefined;
     app?: string | undefined;
     now?: () => number;
+    feedManifestPath?: string;
   } = {},
 ) {
   const db = openBridgeDatabase(":memory:");
@@ -115,6 +117,9 @@ function rig(
     macOS: "15.4",
     fetch,
     arch: "arm64",
+    ...(o.feedManifestPath === undefined
+      ? {}
+      : { feedManifestPath: o.feedManifestPath, trustedKeys: [PUB] }),
     ...(o.now === undefined ? {} : { now: o.now }),
   });
   return { db, journal, cache, gate, fetched };
@@ -127,6 +132,41 @@ describe("nestedMachO: what the shell is asked about (A§9.1 (5))", () => {
     expect(nestedMachO(app, "x86_64")).toEqual(
       [...NESTED.map((n) => n.path), "Contents/Resources/x86-only.dylib"].sort(),
     );
+  });
+});
+
+describe("WriteGate.check against the appcast's manifest (A§2.3, A§9.1)", () => {
+  const feedFile = (text: string) => {
+    const path = join(mkdtempSync(join(tmpdir(), "lfcp-feed-")), "update-manifest.json");
+    writeFileSync(path, text);
+    return path;
+  };
+
+  it("the feed's manifest is this build: writes", async () => {
+    const r = rig({ feedManifestPath: feedFile(ARTIFACT_TEXT) });
+    expect((await r.gate.check("start")).writes).toBe(true);
+  });
+
+  it("the feed named another build of this version: mismatch, preview, though the Release's copy matches", async () => {
+    const m = ARTIFACT.manifest;
+    const other = signManifest(
+      {
+        ...m,
+        slices: { ...m.slices, arm64: { ...m.slices.arm64, shell: "d".repeat(40) } },
+      },
+      KEY,
+    );
+    const r = rig({ feedManifestPath: feedFile(other) });
+    const d = await r.gate.check("start");
+    expect([d.state, d.reason, d.writes]).toEqual(["mismatch", "shell-cdhash", false]);
+  });
+
+  it("a feed manifest of another version, or none, leaves the cache's decision", async () => {
+    const m = ARTIFACT.manifest;
+    const old = feedFile(signManifest({ ...m, version: "0.5.9" }, KEY));
+    expect((await rig({ feedManifestPath: old }).gate.check("start")).writes).toBe(true);
+    const none = join(tmpdir(), "lfcp-no-such-feed-manifest.json");
+    expect((await rig({ feedManifestPath: none }).gate.check("start")).writes).toBe(true);
   });
 });
 

@@ -14,6 +14,10 @@ Obsidian and turn the sections on. The 0.5 bindings are unbound after the Remind
 - **App and install.** A Swift menu-bar shell supervises the host; DMG built and notarized in CI
   (`release.yml`); the first-run window, the Reminders access request, start at login, the menu
   (status, questions, Pause/Resume, Check…, Export diagnostics…, updates, Disconnect, Uninstall).
+- **Updates.** Sparkle 2 with EdDSA signatures; an update installs silently through the normal
+  shutdown (`shutdown{update}`), the write gate re-checks the new build on its first start, and the
+  menu has a Check for Updates entry and an automatic-updates toggle. Automatic updates are on in a
+  release only when the mixed-versions tests passed in the same run.
 - **Connecting from Obsidian.** The plugin pairs with the app over `C` with a code both sides show;
   sections are previewed and turned on, turned off and removed from Obsidian, one question per
   section at a time. A connection budget and 429 back-off with jitter protect the server.

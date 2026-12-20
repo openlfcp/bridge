@@ -19,6 +19,7 @@
 
 import { execFileSync } from "node:child_process";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import {
   EventKitTransport,
@@ -41,7 +42,7 @@ import type { ShellCode } from "../app/serve.js";
 import { ManifestCache } from "../artifact/cache.js";
 import type { GateDecision } from "../artifact/gate.js";
 import { TRUSTED_MANIFEST_KEYS } from "../artifact/keys.js";
-import { refreshGate, WriteGate } from "../artifact/write-gate.js";
+import { FEED_MANIFEST_FILE, refreshGate, WriteGate } from "../artifact/write-gate.js";
 import { LIST_PREFIX, VERIFY_PREFIX } from "../bootstrap.js";
 import type { BridgeConfig, BridgePaths } from "../config.js";
 import {
@@ -693,6 +694,8 @@ export async function machineProcess(o: {
     ...(o.app === undefined ? {} : { shell: o.app.shell }),
     ...(o.appBundle === undefined ? {} : { appBundle: o.appBundle }),
     version: o.app?.version ?? "",
+    feedManifestPath: join(paths.home, FEED_MANIFEST_FILE),
+    trustedKeys: TRUSTED_MANIFEST_KEYS,
     macOS,
   });
   let helperStarts = 0;

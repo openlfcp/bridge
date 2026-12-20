@@ -1,6 +1,6 @@
 // The menu (U М2, mockups/menubar.md §2): what the status item shows, from what the shell knows —
 // section rows, question cards, Pause/Resume, Check…, Export diagnostics…. Disconnect… and
-// Uninstall… (E-035) work; updates (E-056) are present and disabled until their task.
+// Uninstall… (E-035) and updates (E-056, off in a build without Sparkle's feed) work.
 
 import Foundation
 
@@ -111,8 +111,10 @@ public enum MenuModel {
   /// Actions that work in this build; the rest are shown disabled until their task.
   public static let working: Set<MenuAction> = [
     .pause, .resume, .pasteLink, .check, .exportDiagnostics, .toggleStartAtLogin, .openLoginItems,
-    .disconnect, .uninstall, .quit,
+    .disconnect, .uninstall, .quit, .toggleAutoUpdate, .checkForUpdates,
   ]
+  /// The two that need Sparkle running: a build without its feed and key (development) shows them off.
+  static let updateActions: Set<MenuAction> = [.toggleAutoUpdate, .checkForUpdates]
 
   public static func headline(_ s: ShellState) -> String {
     if s.reconnecting { return "Reconnecting…" }
@@ -179,9 +181,14 @@ public enum MenuModel {
     }
   }
 
-  public static func items(_ s: ShellState, autoUpdate: Bool = true) -> [MenuItem] {
+  public static func items(
+    _ s: ShellState, autoUpdate: Bool = true, updatesAvailable: Bool = true
+  ) -> [MenuItem] {
     func item(_ title: String, _ action: MenuAction, checked: Bool = false) -> MenuItem {
-      MenuItem(title, action: action, enabled: working.contains(action), checked: checked)
+      MenuItem(
+        title, action: action,
+        enabled: working.contains(action) && (updatesAvailable || !updateActions.contains(action)),
+        checked: checked)
     }
     var out: [MenuItem] = [MenuItem("LFCP Bridge · \(headline(s))", enabled: false)]
     if s.certTestMode { out.append(MenuItem(certTestBanner, enabled: false)) }

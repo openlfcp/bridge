@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- LFCP Bridge.app (A§2.1, A§2.3). The build scripts set the versions; scripts/app/package-app.sh
-     adds SUFeedURL and SUPublicEDKey when given. Sparkle itself comes with E-056: until then the SU*
-     keys are read by nothing. -->
+<!-- LFCP Bridge.app (A§2.1, A§2.3). The build scripts set the versions, and add SUFeedURL and
+     SUPublicEDKey (Sparkle, E-056) when given. They also set SUAutomaticallyUpdate: true only when
+     the mixed-versions test (T§3) was green (SU_AUTO_UPDATE=1, .github/workflows/mixed-versions.yml),
+     false otherwise. -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key><string>org.openlfcp.bridge</string>
@@ -24,7 +25,6 @@
 		</dict>
 	</array>
 	<key>SUEnableAutomaticChecks</key><true/>
-	<key>SUAutomaticallyUpdate</key><true/>
 	<key>SUScheduledCheckInterval</key><integer>86400</integer>
 	<key>NSRemindersUsageDescription</key><string>LFCP Bridge keeps your shared Obsidian tasks in Apple Reminders.</string>
 	<key>NSRemindersFullAccessUsageDescription</key><string>LFCP Bridge keeps your shared Obsidian tasks in Apple Reminders.</string>
