@@ -90,6 +90,12 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
     hostP.start();
     try {
       await waitFor("P has C", () => rootC.state() !== undefined);
+      // The cert.state the installed bridge published after `certification-test on`, per runner.
+      await waitFor("C.service.cert", () => rootC.state()?.service?.cert !== undefined);
+      const published = JSON.stringify(rootC.state()?.service?.cert);
+      console.log(
+        `PUBLISHED-CERT ${process.env.E2E_RUNNER ?? ""} macOS ${process.env.E2E_MACOS ?? ""}: ${published}`,
+      );
       // X, a section "Work" with two Tasks the default filter includes (unassigned, due).
       const { C: X } = await hostC(P, url, SECTIONS_PROFILE_ID);
       await hostP.open(X);
