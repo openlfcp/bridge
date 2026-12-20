@@ -100,7 +100,7 @@ export function deliver(
         case "accepted":
           setStatus.run(name, acceptedJson, intent.id);
           // A resend of a refused change that is now delivered ends its refusal.
-          settleRetried(db, intent.binding_id, now);
+          settleRetried(db, intent.binding_id, now, intent.id);
           return "delivered";
         case "saved":
         case "pending":
@@ -294,7 +294,8 @@ export function retryRejected(
 /**
  * The refused intents whose Try again has resolved every delivery conflict are answered
  * (intent_resolutions `try_again`: the binding's `refused` and N8's quiescence stop counting
- * them) once the resend is delivered: no later to_lfcp intent of the same Task is still being
+ * them) once the resend is delivered (an ACK of `ackedIntentId` counts only when that intent
+ * is the refused one's replacement, authored after it, not an older change's ACK): no later to_lfcp intent of the same Task is still being
  * sent or waits for its ACK. When Try again planned no resend (the person's value now equals
  * the server's), there is nothing to wait for and the refusal ends at once. The refused intent
  * keeps its state and evidence. Returns the number of intents answered.
@@ -303,6 +304,7 @@ export function settleRetried(
   db: BridgeDatabase,
   bindingId: string,
   now: () => number = Date.now,
+  ackedIntentId?: string,
 ): number {
   return db
     .prepare(
@@ -310,6 +312,10 @@ export function settleRetried(
          SELECT i.id, 'try_again', ? FROM intents i
           WHERE i.binding_id = ? AND i.state = 'refused'
             AND i.state_reason IN ('lfcp_rejected', 'lfcp_partial')
+            AND (? IS NULL OR EXISTS (SELECT 1 FROM intents a
+                                       WHERE a.id = ? AND a.id <> i.id
+                                         AND a.task_id = i.task_id
+                                         AND a.created_at >= i.created_at))
             AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
                           AND c.resolution = 'try_again')
             AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
@@ -323,7 +329,8 @@ export function settleRetried(
                                     OR (n.state = 'finalized'
                                         AND coalesce(n.batch_status, '') NOT IN ('accepted','noop'))))`,
     )
-    .run(new Date(now()).toISOString(), bindingId).changes;
+    .run(new Date(now()).toISOString(), bindingId, ackedIntentId ?? null, ackedIntentId ?? null)
+    .changes;
 }
 
 /** What a resend needs of the SDK and the replica (see `resendRefused`). */
