@@ -295,7 +295,7 @@ export function retryRejected(
  * The refused intents whose Try again has resolved every delivery conflict are answered
  * (intent_resolutions `try_again`: the binding's `refused` and N8's quiescence stop counting
  * them) once the resend is delivered (an ACK of `ackedIntentId` counts only when that intent
- * is the refused one's replacement, authored after it, not an older change's ACK): no later to_lfcp intent of the same Task is still being
+ * is the refused one's replacement: authored after it and carrying one of its fields, not an older or unrelated change's ACK): no later to_lfcp intent of the same Task is still being
  * sent or waits for its ACK. When Try again planned no resend (the person's value now equals
  * the server's), there is nothing to wait for and the refusal ends at once. The refused intent
  * keeps its state and evidence. Returns the number of intents answered.
@@ -315,7 +315,10 @@ export function settleRetried(
             AND (? IS NULL OR EXISTS (SELECT 1 FROM intents a
                                        WHERE a.id = ? AND a.id <> i.id
                                          AND a.task_id = i.task_id
-                                         AND a.created_at >= i.created_at))
+                                         AND a.created_at >= i.created_at
+                                         AND EXISTS (SELECT 1 FROM json_each(a.fields_json) af
+                                                      JOIN json_each(i.fields_json) rf
+                                                        ON rf.value = af.value)))
             AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
                           AND c.resolution = 'try_again')
             AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id

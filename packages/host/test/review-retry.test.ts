@@ -254,4 +254,35 @@ describe("review: Try again settles a refusal only on its own resend (svc-17)", 
     expect(bindingStatus(db, "b")?.refused).toBe(0);
     expect(resolved()).toEqual([{ intent_id: i2.id }]);
   });
+
+  it("an ACK for another field leaves a held retry open", async () => {
+    const task = await linked("A");
+    person().edit(reminderRef(), { title: "B" });
+    const i1 = (await sync()).prepared[0] as Intent;
+    await refuse(i1, task.id);
+    person().edit(reminderRef(), { dueDate: "2026-11-14" });
+    const due = (await sync()).prepared[0] as Intent;
+    expect(due.fields).toEqual(["due"]);
+    const held = retryHelperOp(
+      db,
+      async () => ({ kind: "held", holds: ["guard_count_drop"] }),
+      () => ({
+        drop: (units) =>
+          host.dropRejected(
+            R,
+            units.map((u) => dataUnitId(fromHex(u))),
+          ),
+        current: currentLfcp(() => host.replica(R)),
+      }),
+    );
+    const effectIds = held.plan?.({} as never, "b", "answer") ?? [];
+    await held.run({
+      row: { binding: "b", effectIds } as never,
+      entry: {} as never,
+      effect: () => true,
+    });
+    await accept(due, task.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    expect(resolved()).toEqual([]);
+  });
 });
