@@ -86,6 +86,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       tickMs: 100,
     });
     const rootC = await hostP.openControl(C, "root");
+    let menu = "";
     hostP.start();
     try {
       await waitFor("P has C", () => rootC.state() !== undefined);
@@ -178,7 +179,6 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       for (let i = 1; i <= 11; i++) await person("create", list.id, `Human ${i}`);
 
       // The card is in the menu; [Add them] answers it.
-      let menu = "";
       await waitFor(
         "the import card in the menu",
         () => {
