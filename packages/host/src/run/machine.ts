@@ -84,6 +84,17 @@ type PortsOptions = {
 };
 
 /**
+ * The `service.cert.state` the instance publishes. The certification test mode certifies an OS the
+ * manifest does not list (A§9.4, E23): the plugin blocks Turn on whenever the state is not
+ * "certified", so an "uncertified" state is "certified" while the flag is on (`certTestMode` tells
+ * the plugin why). A code identity mismatch (A§9.1) and every other state stay as the gate decided,
+ * and without the flag it is the gate's own state.
+ */
+export function publishedCertState(certTest: boolean, state: string): string {
+  return certTest && state === "uncertified" ? "certified" : state;
+}
+
+/**
  * The ports of every active installation; close() closes their storage. Their sessions and
  * identity flows share `budget`, the bridge's connection budget (A§5.2) in the run process.
  */
@@ -570,7 +581,7 @@ export function hostControl(o: {
       artifactSliceId: o.decision().artifactSliceId ?? "",
       macos: o.service.macos,
       cert: {
-        state: o.decision().state,
+        state: publishedCertState(certificationTest(db), o.decision().state),
         manifestSeq: 0,
         certTestMode: certificationTest(db),
       },

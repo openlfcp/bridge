@@ -171,7 +171,7 @@ describe.skipIf(skip !== undefined)("the turn-on op, live", { timeout: 300_000 }
       60_000,
     );
     expect(host.control.state()?.service).toMatchObject({
-      cert: { state: "uncertified", certTestMode: true },
+      cert: { state: "certified", certTestMode: true },
     });
     const rid = await w.ask();
     await waitFor("preview applied", () => w.event(rid)?.state === "applied", 60_000);

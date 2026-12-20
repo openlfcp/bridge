@@ -30,6 +30,7 @@ import {
   turnOnOp,
 } from "../src/index.js";
 import { markerUrl } from "../src/ownership.js";
+import { publishedCertState } from "../src/run/machine.js";
 import { replicaC } from "./support/replica-c.js";
 
 const X = new Uint8Array(32).fill(9); // the paired section
@@ -178,7 +179,11 @@ const client = (
       app: "0.6.0",
       artifactSliceId: "",
       macos: "15.0",
-      cert: { state: gate.current.state, manifestSeq: 0, certTestMode: certTest },
+      cert: {
+        state: publishedCertState(certTest, gate.current.state),
+        manifestSeq: 0,
+        certTestMode: certTest,
+      },
       capacity: { sections: 1, max: 8, devicesFree: 7 },
     }),
     status: () => ({ state: "running" }),
