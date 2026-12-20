@@ -641,6 +641,7 @@ export function hostControl(o: {
       "retry-helper": retryHelperOp({
         db,
         pass: (b, before) => o.process()?.passInBackground(b, before),
+        resend: (b) => o.process()?.resendPort(b),
         lifted: (reason, binding) => o.process()?.holdLifted(reason, binding),
       }),
     },

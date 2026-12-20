@@ -51,6 +51,8 @@ export interface LinkRow {
   readonly remExternalId?: string;
   readonly remIdCache?: string;
   readonly urlState: "ours" | "missing" | "user_replaced";
+  /** Why an unlinked link is unlinked; `import_released` frees its reminder for a fresh import. */
+  readonly stateReason?: string;
   readonly statusLocked: boolean;
   readonly ignoredExternalIds: readonly string[];
 }
@@ -153,6 +155,9 @@ export function match(
 
   // Pass 1.
   const out = new Map<string, LinkMatch>();
+  // Reminders of a released import (a refused creation sent again): their URL already carries
+  // the Task's link, and they are imported anew rather than held by the tombstone.
+  const released = new Set<string>();
   const claims = new Map<string, string[]>();
   for (const link of links) {
     const found = new Map<string, AppleItem>();
@@ -167,6 +172,11 @@ export function match(
     if (candidates.length === 0) m = { kind: "absent" };
     else if (candidates.length === 1) {
       const item = candidates[0] as AppleItem;
+      if (link.state === "unlinked" && link.stateReason === "import_released") {
+        released.add(keyOf(item));
+        out.set(link.taskId, { kind: "absent" });
+        continue;
+      }
       m = TOMBSTONES.has(link.state)
         ? { kind: "tombstone", item }
         : {
@@ -276,6 +286,10 @@ export function match(
   for (const i of live) {
     if (claims.has(keyOf(i))) continue;
     const l = parseTaskLink(i.linkUrl);
+    if (released.has(keyOf(i))) {
+      items.push({ kind: "import", item: i, userReplaced: false });
+      continue;
+    }
     if (l !== undefined) {
       if (l.bridge !== ctx.bridge8) {
         holds.add("foreign_bridge");

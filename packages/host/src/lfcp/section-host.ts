@@ -596,6 +596,15 @@ export class SectionHost {
   }
 
   /**
+   * Drops the section's own Data Units the server refused for good and rolls the replica back
+   * to the server's state (SyncClient.dropRejected): a change authored afterwards no longer
+   * builds on the refused one, so a peer that never received it applies the new one.
+   */
+  async dropRejected(resource: ResourceId, unitIds: readonly DataUnitId[]): Promise<void> {
+    await this.#client.dropRejected(resource, unitIds);
+  }
+
+  /**
    * Stops the session and the driver, then flushes the checkpoints. Outbound
    * items stay queued. The SDK client is stopped first and always (its queue
    * drained: no message is handled after the flush), every section's

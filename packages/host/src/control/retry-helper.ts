@@ -11,7 +11,14 @@
 import { TryAgain, type TryAgainReason, type TryAgainResult } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { Holds } from "../db/holds.js";
-import { retryCandidates, retryRefused } from "../lfcp/delivery.js";
+import {
+  dropRefused,
+  type ResendPort,
+  resendRefused,
+  retryCandidates,
+  retryRefused,
+  settleRetried,
+} from "../lfcp/delivery.js";
 import { partlySynced } from "../needs-attention.js";
 import type { OpHandler } from "./client.js";
 
@@ -43,6 +50,14 @@ export function retryHelperOp(o: {
    * awaited: one that did not run `before` is asked again.
    */
   readonly pass?: (binding: string, before: () => void) => unknown;
+  /**
+   * The binding's SDK client and replica (`ResendPort`): with it, [Try again] on a partly-synced
+   * binding first drops the refused changes from the replica (`dropRefused`), so the resend is a
+   * new change on the server's basis, never on top of the rejected one (`resendRefused`). The
+   * refusal stays partly-synced until that resend is delivered (`settleRetried`). Undefined
+   * result: the host is not open now, the request is asked again later.
+   */
+  readonly resend?: (binding: string) => ResendPort | undefined;
   /** A try lifted `reason` on `binding`: the supervisor resumes or its list's stalls are forgotten. */
   readonly lifted?: (reason: TryAgainReason, binding: string) => void;
 }): OpHandler {
@@ -73,22 +88,40 @@ export function retryHelperOp(o: {
       if (r.kind === "tried" && reason !== undefined) o.lifted?.(reason, binding);
       if (r.kind === "not_held" && partlySynced(o.db, binding) > 0) {
         // The refused changes are reconsidered by the generation rule (lfcp/delivery.ts).
+        const port = o.resend?.(binding);
+        // A provider that has no port now (host not open): nothing is changed, asked again later.
+        if (o.resend !== undefined && port === undefined) return { repeat: "helper_unavailable" };
+        if (port !== undefined) {
+          if (!effect()) return stale;
+          try {
+            await dropRefused(o.db, binding, port, row.effectIds);
+          } catch {
+            // The SDK could not drop the refused change now (the section is not open, the
+            // connection is not ready): nothing changed, the request is asked again later.
+            return { repeat: "helper_unavailable" };
+          }
+        }
         let reopened = false;
         let cancelled = false;
-        await o.pass?.(binding, () => {
+        const out = (await o.pass?.(binding, () => {
           if (!effect()) {
             cancelled = true;
             return;
           }
-          retryRefused(o.db, binding, o.now, row.effectIds);
+          if (port === undefined) retryRefused(o.db, binding, o.now, row.effectIds);
+          else resendRefused(o.db, binding, port.current, o.now, row.effectIds);
           reopened = true;
-        });
+        })) as { kind?: string } | undefined;
         if (cancelled) return stale;
         // A pass that did not reopen them (skipped, dry, a failed or incomplete read, a standing
         // hold) leaves the work only in memory: the request stays open (executing, durable) and is
         // run again, so a restart carries it on instead of losing it. No effect began: a cancel
         // still stops it.
         if (!reopened) return { repeat: "helper_unavailable" };
+        // Nothing to resend (the person's value is the server's now): the refusal ends here.
+        // A pass that did not apply its plan has replanned nothing: the refusal stays open.
+        if (port !== undefined && out?.kind === "applied")
+          settleRetried(o.db, binding, o.now, { nothingResent: true });
       } else if (r.kind === "not_held" && !effect()) return stale;
       // Nothing held: the helper answers already, which is what the person asked for.
       if (r.kind === "tried" || r.kind === "not_held") return { state: "applied" };

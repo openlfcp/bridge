@@ -101,6 +101,8 @@ export function deliver(
         case "noop":
         case "accepted":
           setStatus.run(name, acceptedJson, intent.id);
+          // A resend of a refused change that is now delivered ends its refusal.
+          settleRetried(db, intent.binding_id, now, { ackedIntentId: intent.id });
           return "delivered";
         case "saved":
         case "pending":
@@ -369,14 +371,20 @@ export function retryRefused(
 }
 
 /**
- * A refused intent a [Try again] reopened is resolved `retried` once it finalizes no base any
- * more (a newer write or decision took its fields over) and has no open conflict: until then
- * its refusal stays partly-synced, undelivered (A§7.2). A new refusal is a new intent.
+ * A refused intent a [Try again] reopened is resolved `retried` once its resend is delivered:
+ * it has no open conflict, finalizes no base any more (a newer write or decision took its fields
+ * over) and no later to_lfcp intent of the same Task is still being sent or waits for its ACK
+ * (A§7.2: partly-synced until delivered, not merely sent). An ACK of `ackedIntentId` counts only
+ * when that intent is the refused one's replacement (authored after it, carrying one of its
+ * fields), not an older or unrelated change's ACK. `nothingResent`: the pass planned no resend
+ * (the person's value is the server's now), so there is nothing to wait for. The refused intent
+ * keeps its state and evidence. A new refusal is a new intent.
  */
 export function settleRetried(
   db: BridgeDatabase,
   binding: string,
   now: () => number = Date.now,
+  options: { readonly ackedIntentId?: string; readonly nothingResent?: boolean } = {},
 ): void {
   db.prepare(
     `INSERT OR IGNORE INTO intent_resolutions (intent_id, resolution, resolved_at)
@@ -386,7 +394,169 @@ export function settleRetried(
           AND EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id
                         AND c.resolution IN ('retried', 'try_again'))
           AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.intent_id = i.id AND c.resolved_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
-            AND s.task_id = i.task_id AND s.intent_id = i.id)`,
-  ).run(new Date(now()).toISOString(), binding);
+          AND (? IS NULL OR EXISTS (SELECT 1 FROM intents a
+                                     WHERE a.id <> i.id
+                                       AND a.binding_id = i.binding_id
+                                       AND a.direction = 'to_lfcp'
+                                       AND a.state = 'finalized'
+                                       AND a.batch_status IN ('accepted','noop')
+                                       AND a.task_id = i.task_id
+                                       AND a.created_at >= i.created_at
+                                       AND EXISTS (SELECT 1 FROM json_each(a.fields_json) af
+                                                    JOIN json_each(i.fields_json) rf
+                                                      ON rf.value = af.value)))
+          AND (? IS NOT NULL OR ? = 1 OR NOT EXISTS (SELECT 1 FROM bases s
+                WHERE s.binding_id = i.binding_id AND s.task_id = i.task_id AND s.intent_id = i.id))
+          AND (coalesce(json_extract(i.last_error_json, '$.dropped'), 0) = 0
+               OR NOT EXISTS (SELECT 1 FROM intents n
+                               WHERE n.binding_id = i.binding_id AND n.task_id = i.task_id
+                                 AND n.direction = 'to_lfcp' AND n.id <> i.id
+                                 AND n.created_at >= i.created_at
+                                 AND (n.state IN ('prepared','effecting','applied')
+                                      OR (n.state = 'finalized'
+                                          AND coalesce(n.batch_status, '') NOT IN ('accepted','noop')))))`,
+  ).run(
+    new Date(now()).toISOString(),
+    binding,
+    options.ackedIntentId ?? null,
+    options.ackedIntentId ?? null,
+    options.nothingResent === true ? 1 : 0,
+  );
+}
+
+/** What a resend needs of the SDK and the replica (see `dropRefused`, `resendRefused`). */
+export interface ResendPort {
+  /** Drops the refused units (hex ids) and rolls the replica back to the server's state. */
+  drop(unitIds: readonly string[]): Promise<void>;
+  /** The replica's value of a field now: after the rollback, the server's basis. */
+  readonly current: CurrentLfcp;
+}
+
+interface RefusedRow {
+  id: string;
+  task_id: string;
+  kind: string;
+  fields_json: string;
+  last_error_json: string | null;
+}
+
+/** The refused intents of the conflicts a [Try again] covers, in the order they were authored. */
+function coveredRefused(
+  db: BridgeDatabase,
+  binding: string,
+  only: readonly string[] | undefined,
+): RefusedRow[] {
+  return db
+    .prepare(
+      `SELECT id, task_id, kind, fields_json, last_error_json FROM intents
+        WHERE id IN (SELECT c.intent_id FROM conflicts c
+                      WHERE c.binding_id = ? AND c.id IN (SELECT value FROM json_each(?)))
+        ORDER BY created_at, id`,
+    )
+    .all(binding, JSON.stringify(only ?? retryCandidates(db, binding))) as RefusedRow[];
+}
+
+const evidenceOf = (intent: RefusedRow) =>
+  JSON.parse(intent.last_error_json ?? "{}") as { unitIds?: string[]; dropped?: boolean };
+
+/**
+ * Step 1 of a deliverable Try again (async, before the pass). A change the server refused for
+ * good stays in the SDK's replica as a blocked outbound item, and anything authored after it lists
+ * its hash as a dependency, so a peer that never received it would keep the resend pending. This
+ * drops the refused units of the covered intents from the replica (one drop, once per intent) and
+ * remembers it in the intent's evidence. A failed drop throws and changes nothing, so a repeated
+ * request tries it again.
+ */
+export async function dropRefused(
+  db: BridgeDatabase,
+  binding: string,
+  port: ResendPort,
+  only?: readonly string[],
+): Promise<void> {
+  const pending = coveredRefused(db, binding, only).filter((i) => evidenceOf(i).dropped !== true);
+  const units = pending.flatMap((i) => evidenceOf(i).unitIds ?? []);
+  if (units.length > 0) await port.drop(units);
+  for (const intent of pending)
+    db.prepare("UPDATE intents SET last_error_json = ? WHERE id = ?").run(
+      JSON.stringify({ ...evidenceOf(intent), dropped: true }),
+      intent.id,
+    );
+}
+
+/**
+ * Step 2 (sync, as the pass's `before`): reopens the refused fields (`retryRefused`) and puts
+ * the bases on the server's state, the replica after the rollback of `dropRefused`:
+ * - an update or completion: both bases of the refused fields become the replica's value, so the
+ *   next pass sees the person's value as a change on the server's basis, never on top of the
+ *   rejected hash;
+ * - an import (`create_task`): the Task is gone from the replica, so its link becomes the
+ *   `import_released` tombstone and its bases go: the reminder is a new import (same stable Task
+ *   id), a fresh creation.
+ * The refused intent stays partly-synced until the resend is delivered (`settleRetried`).
+ * Returns how many fields are reopened.
+ */
+export function resendRefused(
+  db: BridgeDatabase,
+  binding: string,
+  current: CurrentLfcp,
+  now: () => number = Date.now,
+  only?: readonly string[],
+): number {
+  return db
+    .transaction((): number => {
+      const at = new Date(now()).toISOString();
+      // First: eligibility reads the bases the steps below rewrite or remove.
+      const covered = coveredRefused(db, binding, only);
+      const reopened = retryRefused(db, binding, now, only);
+      for (const intent of covered) {
+        if (intent.kind === "create_task") {
+          db.prepare(
+            `UPDATE links SET state = 'unlinked', state_reason = 'import_released',
+               updated_at = ?
+             WHERE binding_id = ? AND task_id = ? AND state IN ('linked','pending_lfcp_create')`,
+          ).run(at, binding, intent.task_id);
+          db.prepare("DELETE FROM bases WHERE binding_id = ? AND task_id = ?").run(
+            binding,
+            intent.task_id,
+          );
+          continue;
+        }
+        for (const field of JSON.parse(intent.fields_json) as string[]) {
+          const held = db
+            .prepare(
+              `SELECT 1 FROM bases WHERE binding_id = ? AND task_id = ? AND field = ? AND intent_id = ?`,
+            )
+            .get(binding, intent.task_id, field, intent.id);
+          if (held === undefined) continue;
+          const v = current(intent.task_id, field);
+          // A newer LFCP edit made before the rejection: `retryRefused` put the bases on the
+          // write's own basis, so that edit stays a change and wins the conflict (B14).
+          const written = db
+            .prepare("SELECT basis_json FROM intents WHERE id = ?")
+            .get(intent.id) as { basis_json: string } | undefined;
+          const pL = (JSON.parse(written?.basis_json ?? "{}") as { pL?: Record<string, unknown> })
+            .pL;
+          if (
+            pL !== undefined &&
+            Object.hasOwn(pL, field) &&
+            !sameProjection(field as Field, pL[field] ?? null, v.proj)
+          )
+            continue;
+          db.prepare(
+            `UPDATE bases SET lfcp_proj_json = ?, lfcp_shadow_json = ?, apple_proj_json = ?, updated_at = ?
+               WHERE binding_id = ? AND task_id = ? AND field = ?`,
+          ).run(
+            JSON.stringify(v.proj),
+            JSON.stringify(v.shadow),
+            JSON.stringify(v.proj),
+            at,
+            binding,
+            intent.task_id,
+            field,
+          );
+        }
+      }
+      return reopened;
+    })
+    .immediate();
 }

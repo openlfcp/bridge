@@ -17,7 +17,15 @@
 
 import type { RemindersTransport } from "@openlfcp/bridge-reminders";
 import type { BatchStatus, Receipt } from "@openlfcp/client";
-import { fromHex, type PrincipalId, type ResourceId, resourceId, toHex } from "@openlfcp/core";
+import {
+  type DataUnitId,
+  dataUnitId,
+  fromHex,
+  type PrincipalId,
+  type ResourceId,
+  resourceId,
+  toHex,
+} from "@openlfcp/core";
 import { legacyPendingBindings } from "../app/legacy-unbind.js";
 import type { ControlPort } from "../control/client.js";
 import { markCompleteCheck } from "../control/status.js";
@@ -30,7 +38,7 @@ import { errorCode } from "../diag/errors.js";
 import { Executor, type Gates, type Outcome } from "../executor/executor.js";
 import { Runs } from "../executor/safe-mode.js";
 import { type AccessChange, applyAccessHolds } from "../lfcp/access.js";
-import { deliver } from "../lfcp/delivery.js";
+import { deliver, type ResendPort } from "../lfcp/delivery.js";
 import type { LiveChange } from "../lfcp/live.js";
 import type { GuardedCommit, GuardedCommitResult, RebuiltEvent } from "../lfcp/section-host.js";
 import { OwnershipGuard } from "../ownership.js";
@@ -47,6 +55,8 @@ export interface SectionHostPort extends LfcpReader {
   start(): void;
   stop(): Promise<void>;
   commitGuarded(c: GuardedCommit): Promise<GuardedCommitResult>;
+  /** Drops refused own units and rolls the replica back (Try again on a partly-synced binding). */
+  dropRejected?(resource: ResourceId, unitIds: readonly DataUnitId[]): Promise<void>;
   onNodesChanged(
     listener: (
       resource: ResourceId,
@@ -663,6 +673,27 @@ export class BridgeProcess {
     const inst = b === undefined ? undefined : this.#installations.get(b.installation_id);
     if (inst === undefined) throw new Error(`no open installation for section ${hex}`);
     return inst;
+  }
+
+  /**
+   * What a resend of the binding's refused changes needs (`resendRefused`): its section's SDK
+   * client (drop + rollback) and replica. Undefined when the binding or its host is unknown,
+   * or the host has no `dropRejected`.
+   */
+  resendPort(bindingId: string): ResendPort | undefined {
+    const b = this.#bindings().find((x) => x.id === bindingId);
+    const host = b === undefined ? undefined : this.#installations.get(b.installation_id)?.host;
+    if (b === undefined || host?.dropRejected === undefined) return undefined;
+    const resource = resourceId(fromHex(b.resource_id));
+    const dropRejected = host.dropRejected.bind(host);
+    return {
+      drop: (units) =>
+        dropRejected(
+          resource,
+          units.map((u) => dataUnitId(fromHex(u))),
+        ),
+      current: currentLfcp(() => host.replica(resource)),
+    };
   }
 
   #hostOf(resource: ResourceId): SectionHostPort {

@@ -73,8 +73,9 @@ export function partlySynced(db: BridgeDatabase, binding: string): number {
             AND i.id NOT IN (SELECT intent_id FROM intent_resolutions)
             AND (i.state = 'refused' OR (i.state = 'finalized'
               AND i.batch_status IN ('evidence-unavailable', 'blocked')))
-            AND EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
-              AND s.task_id = i.task_id AND s.intent_id = i.id)`,
+            AND (EXISTS (SELECT 1 FROM bases s WHERE s.binding_id = i.binding_id
+                   AND s.task_id = i.task_id AND s.intent_id = i.id)
+                 OR coalesce(json_extract(i.last_error_json, '$.dropped'), 0) = 1)`,
       )
       .get(binding) as { n: number }
   ).n;

@@ -1016,6 +1016,15 @@ describe("a partly-synced Try again (A§7.2)", () => {
     await quiet(proc);
     const op = retryHelperOp({
       db: b.db,
+      // The newer-edit case sends again on the rolled-back replica (the resend port).
+      ...(lfcpTitle === undefined
+        ? {}
+        : {
+            resend: () => ({
+              drop: async () => {},
+              current: currentLfcp(() => b.host.replica(b.R)),
+            }),
+          }),
       pass: (x, before) => proc.passInBackground(x, before),
     });
     const tryAgainNow = () =>
