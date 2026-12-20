@@ -14,7 +14,7 @@ on:
         description: "release.yml run id whose artifact release-dry-run is installed (default: the latest successful)"
         required: false
   push:
-    paths: [".github/workflows/e2e.yml", "scripts/e2e/**", "scripts/scenarios/**", "scenarios/**"]
+    paths: [".github/workflows/e2e.yml", "scripts/e2e/**", "scripts/scenarios/**", "scenarios/**", "scripts/app/ax*", "scripts/l3/**", "packages/host/test/smoke.l6.test.ts", "packages/host/test/support/**"]
 
 permissions:
   contents: read
@@ -23,7 +23,8 @@ permissions:
 env:
   # The scenario IDs run after `certification-test on` (GATE-PREVIEW always runs first). Later parts
   # of E-054 append theirs; the report always lists every ID required at L6.
-  SCENARIOS: ""
+  SCENARIOS: "SMOKE-CONNECT SMOKE-QUESTION-ANSWER"
+  LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
 
 jobs:
   e2e:
@@ -32,7 +33,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
+      # The test LFCP client's server: the reference server at server.lock, as ci.yml builds it.
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/server
+          ref: ${{ steps.sdk-ts-lock.outputs.server }}
+          path: vendor/server-src
+      - id: sdk-rs-lock
+        run: echo "commit=$(jq -er .commit vendor/server-src/sdk-rs.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-rs
+          ref: ${{ steps.sdk-rs-lock.outputs.commit }}
+          path: vendor/sdk-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/server-src
+      - name: Build the server
+        working-directory: vendor/server-src
+        run: cargo build --release --locked -p lfcp-server
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/sdk-ts
