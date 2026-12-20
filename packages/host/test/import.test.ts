@@ -376,6 +376,7 @@ describe("a refused import, Try again (svc-17)", () => {
       async () => {
         rolledBack = b.host.replica(b.R)?.task(id) === undefined;
         again = await b.sync();
+        return { kind: "applied" };
       },
       () => ({
         drop: (units) =>

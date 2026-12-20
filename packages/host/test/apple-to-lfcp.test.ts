@@ -383,6 +383,7 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     let again: Awaited<ReturnType<typeof sync>> | undefined;
     const op = retryHelperOp(db, async () => {
       again = await sync();
+      return { kind: "applied" };
     });
     expect(op.check?.({} as never, "b")).toBeUndefined();
     expect(op.check?.({} as never, "nope")).toEqual({ state: "rejected", code: "unknown_binding" });
@@ -497,6 +498,39 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(bindingStatus(db, "b")?.pending.toLfcp).toBe(0);
   });
 
+  it("a held pass keeps the refusal open", async () => {
+    await rejectedTitle();
+    const before = bindingStatus(db, "b")?.refused;
+    const op = retryHelperOp(db, async () => ({ kind: "held", holds: ["guard_count_drop"] }));
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    expect(
+      await op.run({
+        row: { binding: "b", effectIds } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
+    ).toEqual({ repeat: "helper_unavailable" });
+    expect(bindingStatus(db, "b")?.refused).toBe(before);
+  });
+
+  it("a resend provider without a port changes nothing and asks again later", async () => {
+    await rejectedTitle();
+    const op = retryHelperOp(
+      db,
+      async () => ({ kind: "applied" }),
+      () => undefined,
+    );
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    expect(
+      await op.run({
+        row: { binding: "b", effectIds } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
+    ).toEqual({ repeat: "helper_unavailable" });
+    expect(op.plan?.({} as never, "b", "answer")).toEqual(effectIds);
+  });
+
   it("a pass that was skipped keeps the request open", async () => {
     await rejectedTitle();
     const op = retryHelperOp(db, async () => ({ kind: "skipped", reason: "transport_not_ready" }));
@@ -596,6 +630,7 @@ describe("Try again resends a refused change deliverably (svc-17)", () => {
       db,
       async () => {
         seen.again = await sync();
+        return { kind: "applied" };
       },
       () => ({
         drop: (units) =>
