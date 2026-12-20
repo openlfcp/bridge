@@ -20,7 +20,8 @@
 //   move <id> <calendar id>    moves the reminder to another "LFCP Verify · " list, as dragging it
 //                              there in Reminders does: {"id": …}
 //   delete-list <calendar id>  deletes the list ("LFCP Verify · …" or "LFCP · L3 …")
-//   cleanup                    deletes every list titled "LFCP Verify · …" or "LFCP · L3 …"
+//   lists                      the "LFCP Verify · " lists: {"lists": [{"id": …, "title": …}]}
+//   cleanup                 deletes every list titled "LFCP Verify · …" or "LFCP · L3 …"
 
 import EventKit
 import Foundation
@@ -171,6 +172,9 @@ do {
     }
     try store.removeCalendar(c, commit: true)
     emit(["ok": true])
+  case "lists":
+    let found = store.calendars(for: .reminder).filter { $0.title.hasPrefix(prefix) }
+    emit(["ok": true, "lists": found.map { ["id": $0.calendarIdentifier, "title": $0.title] }])
   case "cleanup":
     var removed: [String] = []
     for c in store.calendars(for: .reminder) where ours(c) {

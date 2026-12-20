@@ -27,7 +27,15 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
 
 `scripts/e2e/l6.mjs run <dir> <ID>...` is the runner (an ID with no script is `missing`, a script
 that cannot start is `infra-error`); `l6.mjs report` writes the report and exits 0 only on a full
-pass. In this skeleton only GATE-PREVIEW is implemented, so the job's own gate is that every ID the
+pass. GATE-PREVIEW, SMOKE-CONNECT and SMOKE-QUESTION-ANSWER are implemented, so the job's own gate is that every ID the
 stand was asked to run passed, and the report shows the rest as `missing`: not certified. The
 `verdict.mjs --level L6` step only prints the full verdict until the later parts of E-054 land;
 then it becomes the job's gate.
+
+## The smoke scenarios
+
+The app is driven through Accessibility (`scripts/app/ax`, S-5: `ax-grant.sh` writes the TCC row of the
+runner agent); the person at Reminders is `scripts/l3/person`. A test LFCP client (`packages/host/test/
+smoke.l6.test.ts`, run with `E2E_AX` set) stands in for Obsidian against the reference server the stand
+starts. The menu lists a section only after the next host status (pause/resume), so the question scenario
+pauses and resumes from the menu before it reads the card.

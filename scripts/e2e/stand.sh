@@ -79,6 +79,27 @@ wait_until 60 "the app runs under launchd" under_launchd
 wait_until 120 "the agent's host answers" "$E2E_CLI" status
 echo "launchd runs the app (pid $(agent_pid))"
 
+echo "== the test LFCP client's side: the AX driver, the reference server, the person"
+export E2E_WORK="$WORK" E2E_AX="$WORK/lfcp-ax" L3_OUT="$WORK/tcc" L3_PERSON_APP="$WORK/person/LFCP L3 Person.app"
+xcrun swiftc -O -o "$E2E_AX" "$ROOT/scripts/app/ax/main.swift"
+"$ROOT/scripts/app/ax-grant.sh" "$E2E_AX" || fail "the AX driver is not trusted (S-5 row for the runner's responsible process)"
+"$ROOT/scripts/l3/build-person.sh" "$WORK/person" >/dev/null
+"$ROOT/scripts/l3/tcc-grant.sh" "$L3_PERSON_APP" || fail "Reminders access of the person app"
+mkdir -p "$WORK/server/state"
+cat >"$WORK/server/server.toml" <<EOF
+bind = "127.0.0.1:17410"
+state_dir = "$WORK/server/state"
+public_urls = ["ws://127.0.0.1:17410/v1/ws"]
+heartbeat_ms = 5000
+connections_per_ip_per_minute = 0
+hosts_per_ip_per_day = 0
+EOF
+"${LFCP_SERVER_BIN:?LFCP_SERVER_BIN: the reference server at server.lock}" --config "$WORK/server/server.toml" >"$WORK/server/server.log" 2>&1 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null; hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+wait_until 30 "the reference server" curl -sf http://127.0.0.1:17410/health
+export E2E_SERVER_URL="ws://127.0.0.1:17410/v1/ws"
+
 echo "== GATE-PREVIEW"
 rc=0
 node "$L6" run "$RESULTS" GATE-PREVIEW || rc=1

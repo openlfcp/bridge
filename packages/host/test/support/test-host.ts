@@ -48,10 +48,11 @@ export function packTestHost(out: string): string {
 export const iso = () => `${new Date().toISOString().slice(0, 19)}Z`;
 export type Line = { type?: string; state?: string; code?: string; [k: string]: unknown };
 
-/** C: a service-control Resource owned and hosted by the root, its DEK stored. */
+/** C (or a Resource of `profile`): owned and hosted by the root, its DEK stored. */
 export async function hostC(
   root: NodeInstallation,
   url: string,
+  profile: string = SERVICE_CONTROL_PROFILE_ID,
 ): Promise<{ readonly C: ResourceId; readonly dek: ReturnType<typeof generateResourceDEK> }> {
   const C = generateResourceId();
   const dek = generateResourceDEK();
@@ -59,7 +60,7 @@ export async function hostC(
     { resourceId: C, controlSeq: 0n, prevControlId: null },
     {
       type: "GENESIS",
-      dataProfile: SERVICE_CONTROL_PROFILE_ID,
+      dataProfile: profile,
       owner: root.installation.signer.descriptor,
       dekCommitment: dekCommitment(C, dataEpoch(0n), dek),
       endpoints: [{ url, priority: 0n }],

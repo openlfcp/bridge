@@ -49,7 +49,7 @@ export function l3Skip(): string | undefined {
  * separate process, so an item the helper just wrote can be unknown to its store for a moment:
  * "no reminder" / "no LFCP … list" answers are asked again for a few seconds.
  */
-async function person(...args: string[]): Promise<Record<string, unknown>> {
+export async function person(...args: string[]): Promise<Record<string, unknown>> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await personOnce(...args);
