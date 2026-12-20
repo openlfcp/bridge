@@ -291,6 +291,7 @@ describe.skipIf(skip !== undefined)(
           d2.op,
         );
         resent.push(i2.id, u2.id, d2.id);
+        return { kind: "applied" };
       };
       const op = retryHelperOp(db, pass, () => ({
         drop: (units) =>
