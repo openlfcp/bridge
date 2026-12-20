@@ -334,9 +334,14 @@ describe("review PR 11", () => {
 });
 
 describe("a refused import, Try again (svc-17)", () => {
-  it.each([false, true])(
-    "drops the refused Task from the replica and creates it again; refused until delivered (URL restored by a sync first: %s)",
-    async (restoredFirst) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "drops the refused Task from the replica and creates it again; refused until delivered (URL restored by a sync first: %s, completed before Try again: %s)",
+    async (restoredFirst, completed) => {
       b = await bridge();
       await b.sync();
       b.person.create(b.list.id, "Imported");
@@ -374,6 +379,11 @@ describe("a refused import, Try again (svc-17)", () => {
       // An ordinary sync before Try again puts the bridge's Task URL back on the reminder.
       if (restoredFirst)
         expect((await b.sync()).prepared.map((i) => i.kind)).toEqual(["restore_url"]);
+      // Completed before Try again: the creation is sent again, with its completion.
+      if (completed)
+        b.person.edit(b.reminders().find((r) => r.title === "Imported")?.ref as never, {
+          completed: true,
+        });
       let again: Awaited<ReturnType<typeof b.sync>> | undefined;
       let rolledBack = false;
       const op = retryHelperOp({

@@ -286,7 +286,7 @@ export function match(
   for (const i of live) {
     if (claims.has(keyOf(i))) continue;
     const l = parseTaskLink(i.linkUrl);
-    if (released.has(keyOf(i)) && !i.completed) {
+    if (released.has(keyOf(i))) {
       items.push({ kind: "import", item: i, userReplaced: false });
       continue;
     }
