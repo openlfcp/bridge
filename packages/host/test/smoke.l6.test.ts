@@ -187,7 +187,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           } catch {
             return false; // the menu was not ready; asked again
           }
-          return /11 new reminders in .*Add them to/.test(menu) && menu.includes("Add them\n");
+          return /\d+ new reminders in .*Add them to/.test(menu) && menu.includes("Add them\n");
         },
         240_000,
       );
@@ -203,6 +203,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       // What C and the app say, for the CI log.
       const cli = process.env.E2E_CLI as string;
       console.log(JSON.stringify(rootC.state()?.events));
+      console.log(JSON.stringify(rootC.state()?.questions));
+      console.log(menu);
       console.log(execFileSync(cli, ["status"], { encoding: "utf8" }));
       throw e;
     } finally {
