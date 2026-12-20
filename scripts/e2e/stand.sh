@@ -71,10 +71,11 @@ launchctl print "$LABEL" >/dev/null 2>&1 || fail "the login-item agent $LABEL is
 pkill -TERM -f "$APP/Contents/MacOS/" || true
 wait_until 90 "the first start exited" gone
 launchctl kickstart -k "$LABEL" || fail "launchctl kickstart $LABEL"
-wait_until 120 "the agent's start (support.sock)" sock
-pid="$(launchctl print "$LABEL" | sed -n 's/^[[:space:]]*pid = //p')"
-[ -n "$pid" ] && pgrep -f "$APP/Contents/MacOS/" | grep -qx "$pid" || fail "the app does not run under launchd"
-echo "launchd runs the app (pid $pid)"
+agent_pid() { launchctl print "$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p'; }
+under_launchd() { local pid; pid="$(agent_pid)"; [ -n "$pid" ] && pgrep -f "$APP/Contents/MacOS/" | grep -qx "$pid"; }
+wait_until 120 "the app runs under launchd" under_launchd
+wait_until 120 "the agent's host answers" "$E2E_CLI" status
+echo "launchd runs the app (pid $(agent_pid))"
 
 echo "== GATE-PREVIEW"
 rc=0
