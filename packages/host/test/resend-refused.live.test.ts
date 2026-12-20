@@ -1,8 +1,10 @@
 // Try again on a refused change, against the Rust reference server (svc-17): the server refuses
-// the bridge's import, title update and completion for good. The reference server accepts a write
-// of a device whose access was cut while it was offline, so the refusal is recorded as the SDK
-// records a NACK (outbound items blocked "rejected", the receipts' rejection) before the changes
-// are sent. Try again drops the refused units from the replica, and the
+// the bridge's import, title update and completion for good. The reference server checks a Data
+// Unit's authority at the control head the unit names, and an older head is fine (ingest.rs), so a
+// device whose access was cut while it was offline is not refused, and the SDK would not author
+// without write access: a genuine write NACK cannot be provoked. The refusal is recorded as the
+// SDK records a NACK (outbound items blocked "rejected", the receipts' rejection) before the
+// changes are sent. Try again drops the refused units from the replica, and the
 // resend reaches a second peer that never received the refused changes: the import as a Task, the
 // update and the completion on the server's basis. Skipped without LFCP_SERVER_BIN.
 
@@ -87,7 +89,7 @@ describe.skipIf(skip !== undefined)(
       };
       const B = installation();
       const C = installation();
-      await grantTo(B, [1n, 2n]); // B may write, until the owner revokes it while B is offline
+      await grantTo(B, [1n, 2n]); // B may write
       await grantTo(C, [1n]);
       const hostA = new SectionHost({
         url,
@@ -141,8 +143,7 @@ describe.skipIf(skip !== undefined)(
       };
       const bMemory = memory();
       const hostC = await open(C);
-      // B has the section, then goes offline; the owner revokes B's write access; B, still
-      // believing it may write, authors its changes and sends them: the server refuses them.
+      // B has the section, then goes offline and authors its changes.
       await (await open(B, bMemory)).stop();
       const hostB = new SectionHost({
         url,
