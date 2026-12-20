@@ -1,0 +1,41 @@
+# L6 e2e stand
+
+The stand of `.github/workflows/e2e.yml` (T§2 L6, T§4 items 1–4): the Dev-candidate DMG of the
+release chain, installed the way a user does on a fresh `macos-15` (arm64) runner, then scenarios
+through public control only (the installed `lfcp-bridge` CLI and the app's own windows; no hooks).
+
+`scripts/e2e/stand.sh <dist> <work> [ID...]` does, in order:
+
+1. checks the DMG's app, and again the installed copy, against `artifact-manifest.json`
+   (`scripts/release/artifact-manifest.mjs check`: slice cdhashes, file hashes);
+2. copies the app to `/Applications`, adds the Reminders TCC row for the shell
+   (`scripts/l3/tcc-grant.sh`), starts it once, then starts it again through launchd (`kickstart`);
+3. runs GATE-PREVIEW, which is mandatory and first: with no verification mode and no manifest entry
+   the app is in preview, Turn on is unavailable (`cert.state` is not certified), the helper's writes are off (its process still runs to read);
+4. runs `lfcp-bridge certification-test on`, then the scenarios named on the command line;
+5. writes `l6-report.json`: `{manifestSha256, artifactSliceId, arch, macOS, osBuild,
+   scenariosVersion, mode: "certification-test", verdict, results:[{id,status,evidence}]}`, one row
+   per ID that `scenarios/scenarios-v1-auto.json` requires at L6. Only `pass` counts: a missing ID,
+   `skipped`, an infra error, known-failing or continue-on-error do not.
+
+## Adding a scenario (the extension point)
+
+1. Put an executable `scripts/e2e/scenarios/<ID>.sh` (the ID is in `scenarios-v1-auto.json` at level
+   L6). It gets `E2E_CLI`, `E2E_APP` and `E2E_DATA`; exit 0 is `pass`, anything else `fail`, its
+   output tail is the evidence.
+2. Add the ID to `SCENARIOS` in `e2e.yml` (it runs after `certification-test on`).
+
+`scripts/e2e/l6.mjs run <dir> <ID>...` is the runner (an ID with no script is `missing`, a script
+that cannot start is `infra-error`); `l6.mjs report` writes the report and exits 0 only on a full
+pass. GATE-PREVIEW, SMOKE-CONNECT and SMOKE-QUESTION-ANSWER are implemented, so the job's own gate is that every ID the
+stand was asked to run passed, and the report shows the rest as `missing`: not certified. The
+`verdict.mjs --level L6` step only prints the full verdict until the later parts of E-054 land;
+then it becomes the job's gate.
+
+## The smoke scenarios
+
+The app is driven through Accessibility (`scripts/app/ax`, S-5: `ax-grant.sh` writes the TCC row of the
+runner agent); the person at Reminders is `scripts/l3/person`. A test LFCP client (`packages/host/test/
+smoke.l6.test.ts`, run with `E2E_AX` set) stands in for Obsidian against the reference server the stand
+starts. The menu lists a section only after the next host status (pause/resume), so the question scenario
+pauses and resumes from the menu before it reads the card.

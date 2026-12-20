@@ -3,10 +3,13 @@
 // (exit 2), and `status` lists it the same way.
 
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { openNodeInstallation } from "@openlfcp/storage-node";
+import { hostCheck } from "./app/check.js";
 import { BaseConnect } from "./app/connect.js";
 import { retire05 } from "./app/legacy.js";
+import { LegacyUnbind } from "./app/legacy-unbind.js";
 import { type AppIo, serveApp } from "./app/serve.js";
 import {
   type PeerUid,
@@ -19,6 +22,7 @@ import { keptGate } from "./artifact/write-gate.js";
 import { type BindOutcome, Bootstrap } from "./bootstrap.js";
 import { bridgePaths } from "./config.js";
 import { HOLD_REASONS, type HoldReason } from "./db/holds.js";
+import { certificationTest, setCertificationTest } from "./db/instance-flags.js";
 import { Journal } from "./db/journal.js";
 import { resume, stop, stopState } from "./db/stop.js";
 import { recordHostCrash } from "./diag/crash.js";
@@ -38,7 +42,9 @@ import {
   type Launchctl,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { bridgeBudget } from "./lfcp/budget.js";
 import { MigrationError, type MigrationRow, Migrations } from "./migration.js";
+import { needsAttention } from "./needs-attention.js";
 import {
   acceptImportAmbiguous,
   acceptOutcome,
@@ -379,15 +385,44 @@ async function serveAppCommand(
     exportDiagnostics: (path) => {
       exportDiagnostics(diagnosticsSource(rt), path);
     },
-    // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C.
-    connect: (emit, restart) =>
-      new BaseConnect({
+    // 0.5's bindings: unbound once TCC is granted, then the notice (E-036, A§5.3).
+    legacy: (emit) =>
+      new LegacyUnbind({
+        db: rt.db,
+        journal: rt.journal,
+        instanceId: rt.config.bridgeInstanceId,
+        stopped: () => stopState(rt.paths.home) !== undefined,
+        emit,
+      }),
+    // The Check window (E-008): this host's rows; autostart as the shell sent it.
+    check: hostCheck(rt.db),
+    // lfcp-bridge://connect (A§4.1): the base installation; the run process opens its C. Its
+    // pairing connects within the process's budget (A§5.2: ≤ 6 new connections a minute).
+    connect: (emit, restart) => {
+      const network = bridgeBudget.identityNetwork();
+      return new BaseConnect({
         db: rt.db,
         installations: rt.paths.installations,
         emit,
         log: env.err,
         connected: restart,
-      }),
+        // A rival's C gets the whole record: the run process is not there to write it.
+        service: () => ({
+          instance: rt.config.bridgeInstanceId,
+          kind: "reminders",
+          label: hostname(),
+          platform: "macos",
+          app: "",
+          protocol: { v: 1, ops: [], questionKinds: [] },
+          artifactSliceId: "",
+          macos: "",
+          cert: { state: "uncertified", manifestSeq: 0, certTestMode: certificationTest(rt.db) },
+          capacity: { sections: 0, max: 8, devicesFree: 8 },
+        }),
+        open: (dir) => openNodeInstallation(dir, { network }),
+        budget: bridgeBudget,
+      });
+    },
     io: env.app ?? {
       input: process.stdin,
       write: (line) => process.stdout.write(`${line}\n`),
@@ -690,7 +725,8 @@ async function run(
         resourceId: resolved.resourceId,
         section: resolved.title,
         ...(filter === "mine" || filter === "all" || filter === "default" ? { filter } : {}),
-        verification: name === "verify" || opts.get("verification") === true,
+        verification:
+          name === "verify" || opts.get("verification") === true || certificationTest(rt.db),
       });
       const code = bindResult(r, env);
       if (name === "verify" && code === EXIT.OK)
@@ -831,9 +867,15 @@ async function run(
     case "certification-test":
       if (positional[0] !== "on" && positional[0] !== "off")
         return usage(env, "lfcp-bridge certification-test on|off");
-      // A§9.4: the instance's certification_test flag comes with E-050.
-      env.err(`certification-test ${positional[0]}: not available in this build (E-050)`);
-      return EXIT.USAGE;
+      // A§9.4: the instance's flag; bindings made in the mode stay verification bindings after off.
+      setCertificationTest(rt.db, positional[0] === "on");
+      bumpControl(rt.db);
+      env.out(
+        positional[0] === "on"
+          ? "certification test mode: on (new bindings are verification bindings)"
+          : "certification test mode: off (existing verification bindings stay; Remove them when done)",
+      );
+      return EXIT.OK;
     case "service": {
       const action = positional[0];
       if (action === "install") {
@@ -1083,6 +1125,17 @@ function diagnosticsSource(rt: Runtime): DiagnosticsSource {
     home: rt.paths.home,
     config: rt.config,
     version: VERSION,
+    certTestMode: () => certificationTest(rt.db),
+    // A§7.3, §11: the needs-attention code of each live binding.
+    needsAttention: () =>
+      (
+        rt.db.prepare("SELECT id FROM bindings WHERE state <> 'removed' ORDER BY id").all() as {
+          id: string;
+        }[]
+      ).flatMap((b) => {
+        const n = needsAttention(rt.db, b.id);
+        return n === undefined ? [] : [{ bindingId: b.id, code: n.code }];
+      }),
     ...(process.platform === "darwin"
       ? { reports: join(homedir(), "Library", "Logs", "DiagnosticReports") }
       : {}),

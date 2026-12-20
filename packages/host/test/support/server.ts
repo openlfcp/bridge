@@ -40,7 +40,10 @@ const freePort = () =>
     });
   });
 
-export async function startServer(): Promise<LiveServer> {
+/** `limits`: server.toml lines that replace the defaults below (a key per line). */
+export async function startServer(
+  o: { readonly limits?: readonly string[] } = {},
+): Promise<LiveServer> {
   const bin = process.env.LFCP_SERVER_BIN as string;
   const dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-server-"));
   mkdirSync(join(dir, "state"));
@@ -52,9 +55,12 @@ export async function startServer(): Promise<LiveServer> {
       `bind = "127.0.0.1:${port}"`,
       `state_dir = ${JSON.stringify(join(dir, "state"))}`,
       `public_urls = [${JSON.stringify(url)}]`,
-      "heartbeat_ms = 5000",
-      "connections_per_ip_per_minute = 0",
-      "hosts_per_ip_per_day = 0",
+      ...[
+        "heartbeat_ms = 5000",
+        "connections_per_ip_per_minute = 0",
+        "hosts_per_ip_per_day = 0",
+      ].filter((d) => !o.limits?.some((l) => l.split("=")[0] === d.split("=")[0])),
+      ...(o.limits ?? []),
       "",
     ].join("\n"),
   );

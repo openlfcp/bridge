@@ -215,7 +215,7 @@ describe("review PR 9b #30", () => {
     expect(pairResumeCommand("A!", "i", ["S"])).not.toMatch(/"[^"]*![^"]*"/);
   });
 
-  it("the owner's checklist expects the strict hold at the second unlink and says how to accept it", () => {
+  it("the scenario expects the strict hold at the second unlink and says how to accept it", () => {
     home = mkdtempSync(join(tmpdir(), "lfcp-9b-30-"));
     const doc = readFileSync(
       join(__dirname, "../../../docs/devel/testing/verification-run.md"),
@@ -223,9 +223,9 @@ describe("review PR 9b #30", () => {
     );
     const row = (n: number) => doc.split("\n").find((l) => l.startsWith(`| ${n} |`)) ?? "";
     expect(row(14)).toContain("guard_mass_unlink");
-    expect(row(15)).toContain("resume --accept guard_mass_unlink");
-    expect(row(16)).toContain("guard_mass_unlink");
-    expect(doc).toContain("строгие лимиты");
+    expect(row(15)).toContain("accept the hold");
+    expect(row(16)).toContain("the hold again");
+    expect(doc).toContain("resume --accept <hold> --binding <binding>");
     expect(doc).not.toMatch(/^[^|\n]*lfcp-bridge[^\n]*!/m);
   });
 });

@@ -1,184 +1,194 @@
-# Первая живая проверка моста на Mac (R-023, verification-режим)
+# The verification scenario: 23 steps, automated, and what stays with a person
 
-Для владельца. Мост целиком на настоящих Напоминаниях и настоящей секции, но **только** на тестовом списке
-`LFCP Verify · …` и тестовой секции (D-010 r4 §7.6, B16). Обычные списки и секции не трогаются:
-- запись разрешена только verification-привязке;
-- helper в режиме `verification` отказывает в записи вне `LFCP Verify · …`.
+The 23-step check of the bridge on real Reminders (R-023) is the scenario `scenarios-v1-auto`. In 0.6
+a machine runs it; a person does only the short remainder that no machine can do (T§6). This page
+describes the automated scenario, maps each step to what CI checks and what a person checks, and keeps
+the manual procedure for a developer or support who reproduces a step by hand.
 
-Время: около 40 минут. Нужны:
-- Mac с собранным и подписанным `LFCP Reminders Helper.app` (см. `helper-live-checklist.md`, шаги build и sign-dev);
-- iPhone с тем же Apple ID (Напоминания);
-- Obsidian с плагином LFCP — устройство, которое управляет секциями.
+The scenario writes **only** to a test list `LFCP Verify · …` and a test section (D-010 r4 §7.6,
+B16): a write is allowed only to a verification binding, and the helper in `verification` mode refuses
+to write outside `LFCP Verify · …`. Normal lists and sections are never touched.
 
-Все команды — копипастой в Terminal. Восклицательных знаков в командах нет.
+## Where it runs
 
-## 0. Подготовка
+| Level | Runner | What it covers |
+|---|---|---|
+| L2 | any | the host with the fake Reminders account, through the service resource `C` and the menu commands |
+| L3 / L6 | `macos-15` (arm64), `macos-15-intel` (x86_64), `macos-26` (arm64) | the packaged app on real EventKit, with a test LFCP client in place of the Obsidian UI |
 
-В Obsidian создай **тестовую** секцию `Verify` (пустую) и сделай её **общей** (shared): до `pair` она должна быть
-в roster, иначе `pair` ответит `Not in the roster, or ambiguous: Verify`. Дальше всё делаем только с ней.
+- The arm64 run uses the full set; the Intel run uses the reduced set of the same 23 steps with a test
+  LFCP client instead of Obsidian and Accessibility control of the app (`scenariosVersion: v1-intel`).
+  This is recorded in the report and the manifest.
+- A certification run starts the host with `certification-test on` (E23), so new bindings are
+  verification bindings, and writes the report from `verification-report.template.json`.
+- A guard that used to need `resume --accept` is answered through `C` or the menu in the scenario.
+- A release needs this certification **and** a signed attestation of the human remainder for the same
+  candidate (below).
 
-Задачи в `Verify` пиши **между маркерами секции**. В пустой секции маркеры стоят вплотную, и в Live Preview курсор
-после заголовка легко оказывается за закрывающим маркером: такая задача молча остаётся вне секции, хотя панель
-показывает «synced». Срок ставь в формате Tasks: `📅 2026-11-13`. Формат Dataview `[due:: …]` плагин пока не
-понимает: задача уходит без срока, и фильтр `default` её не берёт.
+## The 23 steps: CI and the human remainder (T§5)
 
-`lfcp-bridge` здесь — функция оболочки, а не alias: alias, заданный во вставленном в zsh блоке, в этом же блоке ещё
-не действует.
+| Step | Checked in CI (L2 fake + L3/L6 EventKit) | Left for a person (T§6) |
+|---|---|---|
+| 1 | A task with a due date → a reminder in the list, a date without a time, link `linked` | It shows up on the iPhone through iCloud |
+| 2–3 | Rename, both directions | — |
+| 4 | EventKit adds a time, an alarm and a note → in LFCP the due date has no time | That a time, alarm and note added **in Reminders.app on the iPhone** are stored where EventKit writes them — spot check |
+| 5 | A date moved in Apple → LFCP | — |
+| 6 | A rename in LFCP keeps the time, the alarms and the note (EventKit fields compared) | How it looks on the iPhone |
+| 7–9 | Priority, completed (with a date), reopen | — |
+| 10 | A new reminder in the list → a task | Creating it on the iPhone |
+| 11 | **Not equivalent:** the "URL" field of the Reminders.app card is not `EKReminder.url`, and EventKit does not model it | Type your own URL in the card on the iPhone; the link does not change (F3) — **a person only** |
+| 12 | cancelled → the reminder completes, the task stays cancelled | — |
+| 13 | Deleting a reminder → unlink | — |
+| 14–16, 19 | Guards and their answers, through `C`/the menu instead of `resume --accept` | — |
+| 17–18 | Pause / resume | — |
+| 20 | Host restart | — |
+| 21 | Edit on both sides, LFCP wins, `field.apple_overruled` | — |
+| 22 | A lost write answer (fault injection) → `unknown_outcome` → needs attention (E19) → resolved with the support CLI | — |
+| 23 | A repeating reminder (`EKRecurrenceRule`) → `status_locked` | Completing a repeating reminder on the iPhone (iOS creates a copy) — spot check |
 
-```sh
-cd ~/dev/openlfcp-work/mvp-0.5/bridge
-pnpm install --frozen-lockfile
-pnpm build
-lfcp-bridge() { node "$HOME/dev/openlfcp-work/mvp-0.5/bridge/packages/host/dist/cli.js" "$@"; }
-lfcp-bridge --version
-lfcp-bridge doctor --request-access
-```
+### What a person does (about 10 minutes, once per release)
 
-`doctor --request-access` покажет системный диалог «LFCP Reminders Helper» → Напоминания → **Разрешить**.
-Повторный `lfcp-bridge doctor` должен показать `ok` у доступа к Напоминаниям.
+A separate list, `attest-v1-human.json` (H-1 Gatekeeper and the action count, H-2 the TCC dialog,
+H-3 iCloud for step 1, H-4 steps 4 and 6 on the iPhone, H-5 step 11 (the URL field), H-6 step 23 on the
+iPhone, H-7 Restore, H-8 update). It is not part of the automated set and is never marked `skipped`
+there. It runs in the first 24 hours after Turn on (the strict unlink threshold of more than 1), with a
+test section of at least 3 tasks with due dates.
 
-## 1. Pairing (мост — служебное устройство, B-001)
+1. Download the DMG, open it, drag, launch: no Gatekeeper warning; count the actions.
+2. Continue → system TCC → Allow; the app returns to Obsidian by itself; check the code → Yes.
+3. Turn on the test section → Turn on; the reminder appears on the iPhone (iCloud) without a time (step 1).
+4. On the iPhone add a time and an alarm and type a URL on the card (step 11); rename the task in
+   Obsidian → the iPhone shows the new title with the time, alarm and URL in place (steps 4, 6, 11).
+5. Complete a reminder on the iPhone → the task closes in Obsidian; complete a repeating one (step 23).
+6. Delete 2 reminders on the iPhone (2 > 1 in the strict 24 hours) → a question → Create new reminders
+   from these tasks → they reappear on the iPhone.
+7. Update from the previous build with Check for Updates… → no new access prompt.
 
-В Obsidian: `Cmd+P` → **Shared Tasks: Add my other device…** → **Copy link**. Окно не закрывай. (В настройках
-плагина пункта «устройства» нет.) Затем на Mac:
+The release checklist records the ticks. A person's Mac is used only with their consent.
 
-```sh
-pbpaste | lfcp-bridge pair --label "Mac bridge" --section Verify
-```
+## The expected results of the steps
 
-1. Команда печатает отпечаток. В том же окне Obsidian нажми **Review**, сравни отпечаток с напечатанным и подтверди,
-   оставив доступ только к `Verify`.
-2. Ответ `paired: installation …` — готово.
-3. Ответ `not approved yet` — подтверди в Obsidian, скопируй ссылку ещё раз и выполни команду, которую напечатал
-   этот ответ: она полная, с `--installation`, кавычками и твоей секцией.
+For both CI and a manual run. Wait up to 30 seconds after each action; iCloud shows a list on the
+iPhone with its own delay.
 
-Проверка:
-
-```sh
-lfcp-bridge sections
-```
-
-В списке есть `Verify`, без `(not ready)`.
-
-## 2. Привязка, dry-run, approve
-
-```sh
-lfcp-bridge verify --section Verify
-```
-
-В Напоминаниях появляется список **«LFCP Verify · Verify»**. В нём одно выполненное напоминание-маркер «LFCP bridge ·
-не удалять» — его не удаляй. Команда печатает id привязки; дальше он обозначен `<binding>`.
-
-```sh
-lfcp-bridge dry-run <binding>
-```
-
-Секция пуста, поэтому план пуст: `would: create 0 …`. Строки `guards that would stop it` быть не должно.
-
-```sh
-lfcp-bridge approve <binding>
-lfcp-bridge status
-```
-
-`status` показывает привязку `active (verification)` без holds.
-
-## 3. Запуск
-
-```sh
-lfcp-bridge run
-```
-
-Оставь окно открытым: процесс работает, пока не нажмёшь Ctrl-C. Во втором окне Terminal:
-
-```sh
-lfcp-bridge() { node "$HOME/dev/openlfcp-work/mvp-0.5/bridge/packages/host/dist/cli.js" "$@"; }
-lfcp-links() { sqlite3 -readonly "$HOME/Library/Application Support/org.openlfcp.bridge/bridge.sqlite" "SELECT rem_title_snapshot, origin, state, url_state, updated_at FROM links ORDER BY created_at"; }
-lfcp-bridge log --limit 30
-```
-
-`lfcp-links` только читает базу моста и показывает связи задач с напоминаниями: название на момент, когда связь
-появилась (при переименованиях оно не меняется), откуда пришла связь (`lfcp` или `apple`), состояние, `url_state` и
-время последнего изменения. Нужна она потому, что ссылку `lfcp://task/…` мост
-пишет в `EKReminder.url`, а Напоминания (iOS и macOS 26) это поле **не показывают**. Поле «URL» в карточке
-напоминания — другое хранилище, EventKit его не видит. Связь проверяй через `lfcp-links` и `log`, а не по карточке.
-
-## 4. Чек-лист
-
-После `approve` первые 24 часа действуют строгие лимиты (§7.2): больше одной отвязки или трёх новых задач из
-Напоминаний в час — стоп всей привязки до `resume --accept`. Шаги 14, 16 и 19 этот стоп ожидают и показывают, как его
-принять; это проверка защиты, а не сбой.
-
-Каждое действие подожди до 30 с. На iPhone список виден не сразу: синхронизация iCloud идёт своим ходом. Если
-ничего не происходит минуту, запиши номер шага и посмотри `lfcp-bridge log --limit 30` и `lfcp-bridge status`.
-
-| # | Где | Что сделать | Что должно произойти |
+| # | Where | Action | Expected |
 |---|---|---|---|
-| 1 | Obsidian | в `Verify`, между маркерами, новая задача «Купить молоко» со сроком на завтра (`📅`) | на iPhone в «LFCP Verify · Verify» напоминание «Купить молоко» на завтра, **без времени**; `lfcp-links` показывает `Купить молоко|lfcp|linked|ours|…` |
-| 2 | Obsidian | переименовать в «Купить овсяное молоко» | напоминание переименовано |
-| 3 | iPhone | переименовать напоминание в «Купить хлеб» | в Obsidian задача называется «Купить хлеб» |
-| 4 | iPhone | добавить время 18:00 и будильник, написать заметку | в Obsidian срок прежний — дата без времени. Время, будильник и заметка остаются на iPhone |
-| 5 | iPhone | перенести дату на послезавтра | в Obsidian срок — послезавтра |
-| 6 | Obsidian | переименовать задачу ещё раз | на iPhone новое название; **время, будильник и заметка из шага 4 на месте** |
-| 7 | iPhone | приоритет «высокий» | в Obsidian приоритет high |
-| 8 | iPhone | отметить выполненным | в Obsidian задача done с сегодняшней датой |
-| 9 | Obsidian | снова открыть задачу (todo) | на iPhone напоминание снова не выполнено |
-| 10 | iPhone | новое напоминание «Позвонить маме» в этом списке | в Obsidian в конце `Verify` задача «Позвонить маме», без назначения; через проход `lfcp-links` показывает `Позвонить маме|apple|linked|ours|…` (ссылку моста в карточке не видно, см. §3) |
-| 11 | iPhone | в карточке «Позвонить маме» вписать в поле «URL» свой `https://example.com`, потом переименовать задачу в Obsidian | поле «URL» карточки — не то, куда мост пишет ссылку: твой адрес остаётся, связь не меняется — строка `lfcp-links` прежняя (`ours`, то же `updated_at` до переименования); переименование доходит до напоминания. Записи `link.user_replaced` в `log` нет |
-| 12 | Obsidian | отменить задачу «Позвонить маме» (cancelled) | на iPhone напоминание выполнено; в Obsidian задача остаётся cancelled, а не done |
-| 13 | iPhone | удалить напоминание «Купить хлеб» | в Obsidian задача остаётся; в журнале: «You deleted the reminder…»; заново не создаётся. Это первая отвязка за час |
-| 14 | Obsidian | новая задача «Тест 1», дождаться напоминания; потом на iPhone перенести его в другой список | **ожидаемо стоп**: первые 24 ч после approve действует строгий лимит — не больше одной отвязки в час (§7.2). `lfcp-bridge status` показывает `holds: guard_mass_unlink`; запись про перенос в журнал пока не приходит, синхронизация привязки стоит целиком |
-| 15 | Terminal | `lfcp-bridge resume --accept guard_mass_unlink --binding <binding>` | через несколько секунд проход идёт: в журнале «You moved the reminder to another list…»; в другом списке напоминание не трогается; `status` без holds |
-| 16 | Obsidian | новая задача «Тест 2», дождаться напоминания; потом удалить эту задачу | ожидаемо снова `guard_mass_unlink` (третья отвязка за час): `lfcp-bridge resume --accept guard_mass_unlink --binding <binding>`, после этого напоминание остаётся на iPhone, в журнале «The task was deleted in the shared section…» |
-| 17 | Terminal | `lfcp-bridge stop`, потом переименовать задачу «Позвонить маме» в Obsidian | напоминание **не** меняется |
-| 18 | Terminal | `lfcp-bridge resume` | через несколько секунд (процесс смотрит на команды раз в 2 с) напоминание переименовано |
-| 19 | Obsidian | создать 4 задачи, дождаться 4 напоминаний; потом удалить все 4 задачи сразу | напоминания остаются; `lfcp-bridge status` показывает `guard_mass_unlink` и, возможно, `guard_count_drop`; ничего не синхронизируется. Принять каждый hold из `status`: `lfcp-bridge resume --accept <hold> --binding <binding>` — через несколько секунд проход идёт, `status` без holds; в `log` четыре строки `link.task_gone`. **Напоминания остаются — это ожидаемо**: мост ничего не удаляет в Напоминаниях |
-| 20 | Terminal | Ctrl-C в окне `run`, затем снова `lfcp-bridge run` | процесс останавливается и запускается без ошибок; шаг 2 ещё раз работает. Напоминания шага 19 по-прежнему в списке — это ожидаемо |
-| 21 | Obsidian, iPhone, Terminal | новая задача «Тест 21» со сроком на завтра, дождаться напоминания. `lfcp-bridge stop`; на iPhone **убрать дату** у «Тест 21»; в Obsidian перенести срок «Тест 21» на послезавтра; `lfcp-bridge resume` | обе правки попадают в один проход; по §5.5 побеждает общая задача: напоминание получает дату послезавтра (время и будильник, если были, на месте). В `log`: `info  field.apple_overruled […]  Changed on both sides: the shared task's due was kept; your Reminders value was null`. Hold нет. Обратный порядок — см. замечание к шагу 21 |
-| 22 | Obsidian, Terminal | новая задача «Тест 22» со сроком на завтра, дождаться напоминания. Ctrl-C в окне `run`, затем там же `LFCP_BRIDGE_FAULT=lose-next-write-answer lfcp-bridge run`. В Obsidian переименовать задачу в «Тест 22 б», подождать 30 с. Потом Ctrl-C и снова `lfcp-bridge run` — уже без переменной | Переменная включает разовую имитацию сбоя, и только для записей verification-привязки: следующую запись helper сохраняет и отвечает, мост выбрасывает ответ и убивает helper (SIGKILL) — как падение между сохранением и ответом. В `log` по порядку: `warn  fault.armed  Fault injection is on for this run…` (при запуске); `warn  fault.injected  Fault injection: the answer of items.update (opKey …) was dropped after the helper saved it, and the helper was killed` — запомни opKey, это доказательство, что запись ушла; `warn  effect.lost  The answer of a write to Reminders was lost`; helper перезапускается сам (своей строки в `log` нет); после прохода — `warn  intent.unknown_outcome  Whether a write to Reminders happened is not known: decide in \`lfcp-bridge quarantine\``. На iPhone **одно** напоминание, и оно переименовано в «Тест 22 б» **один раз**: запись прошла, повторно не отправлялась, дубля нет. В Obsidian задача «Тест 22 б» — ничего не потеряно. `status` без holds, у привязки `quarantine: 1`. **Разбор карантина:** `lfcp-bridge quarantine` показывает строку `<intent>  <binding>  unknown_outcome  task "Тест 22 б"  reminder … "Тест 22 б"  since …  (update of title)` и две команды. Запись прошла, поэтому выполни `lfcp-bridge quarantine accept <intent>` (скопируй из вывода) → `accepted: title recorded as written…`; в `log` `info  quarantine.resolved  You resolved a quarantine: the write happened, Reminders as it is (title)`. После этого `lfcp-bridge quarantine` → `nothing in quarantine`, в `status` счётчика нет; новых записей в Напоминания нет, напоминание одно. Переименуй задачу в Obsidian в «Тест 22 в» — через проход напоминание тоже «Тест 22 в»: поле снова синхронизируется |
-| 23 | iPhone, Obsidian | новое напоминание «Тест 23» с повтором «Каждый день» в этом списке; дождаться задачи в Obsidian; потом переименовать в Obsidian «Позвонить маме» | «Тест 23» появляется задачей в конце `Verify`; в `log`: `info  link.status_locked  The reminder repeats: its completion and due date are not synchronized while it does`. Переименование «Позвонить маме» доходит до напоминания — мост работает дальше. Если helper застрянет на чтении (так было в R-001 после повторяющегося напоминания): в `log` `error  helper.stalled  The Reminders helper gave up on <op> after 30 s: its outcome is unknown. Restarting the helper.`, helper перезапускается сам, синхронизация продолжается — это ожидаемо. Hold `helper_unavailable` (больше трёх перезапусков за 5 минут) — **не** ожидаемо: запиши шаг |
+| 1 | Obsidian | a new task "Buy milk" due tomorrow, between the section markers | the reminder in "LFCP Verify · Verify", tomorrow, **no time**; `links` shows it `linked` from `lfcp` |
+| 2 | Obsidian | rename it "Buy oat milk" | the reminder is renamed |
+| 3 | iPhone | rename the reminder "Buy bread" | the task is "Buy bread" in Obsidian |
+| 4 | iPhone | add 18:00, an alarm and a note | the due date in Obsidian is unchanged and has no time; the time, alarm and note stay on the iPhone |
+| 5 | iPhone | move the date to the day after tomorrow | the due date in Obsidian follows |
+| 6 | Obsidian | rename the task again | the iPhone shows the new title; **the time, alarm and note from step 4 are in place** |
+| 7 | iPhone | priority high | priority high in Obsidian |
+| 8 | iPhone | mark completed | the task is done with today's date |
+| 9 | Obsidian | reopen the task | the reminder is not completed again |
+| 10 | iPhone | a new reminder "Call mom" in the list | a task at the end of `Verify`, unassigned; `links` shows it from `apple` |
+| 11 | iPhone | type `https://example.com` in the "URL" field of the card, then rename the task in Obsidian | the card's field is not where the bridge keeps its link: your URL stays, the link row in `links` is unchanged, the rename reaches the reminder, and `log` has no `link.user_replaced` |
+| 12 | Obsidian | cancel "Call mom" | the reminder is completed; the task stays cancelled, not done |
+| 13 | iPhone | delete "Buy bread" | the task stays; the journal says "You deleted the reminder…"; it is not recreated. The first unlink in an hour |
+| 14 | both | a new task "Test 1", wait for the reminder, then move it to another list on the iPhone | **expected stop**: in the first 24 hours after approve at most one unlink an hour; `guard_mass_unlink` hold; nothing syncs for the binding until it is answered |
+| 15 | answer | accept the hold | the pass runs; the journal says "You moved the reminder to another list…"; the reminder in the other list is not touched |
+| 16 | both | a new task "Test 2", wait, then delete the task | the hold again (third unlink in an hour); after the answer the reminder stays on the iPhone; the journal says "The task was deleted in the shared section…" |
+| 17 | pause | pause syncing, then rename "Call mom" in Obsidian | the reminder does **not** change |
+| 18 | resume | resume syncing | within a few seconds the reminder is renamed |
+| 19 | Obsidian | create 4 tasks, wait for 4 reminders, delete all 4 tasks at once | the reminders stay; `guard_mass_unlink` (and maybe `guard_count_drop`); nothing syncs until each hold is answered; four `link.task_gone` lines. **The reminders stay: the bridge deletes nothing in Reminders** |
+| 20 | host | stop and start the host | no errors; step 2 works again; the reminders of step 19 are still in the list |
+| 21 | both | a task "Test 21" due tomorrow; pause; clear the date on the iPhone; move the date to the day after tomorrow in Obsidian; resume | both edits land in one pass; the shared task wins (§5.5): the reminder gets the later date, with its time and alarm in place; the journal has `field.apple_overruled`; no hold. See the notes |
+| 22 | fault | a task "Test 22" due tomorrow; with one write answer dropped (fault injection), rename it | one reminder, renamed once, no duplicate; `intent.unknown_outcome` and one item in quarantine; resolve it with `quarantine accept <intent>` (the write happened); then the title syncs again. See the notes |
+| 23 | iPhone, Obsidian | a new reminder "Test 23" repeating daily; wait for the task; rename the other task in Obsidian | the task appears; the journal has `link.status_locked` ("The reminder repeats: its completion and due date are not synchronized while it does"); renames still arrive. A helper stall on a read (`helper.stalled`) with an automatic restart is expected; the hold `helper_unavailable` (more than 3 restarts in 5 minutes) is **not** |
 
-Замечания к шагам 21–23:
+Notes:
 
-- **21, обратный порядок** (дату убрали в Obsidian, на iPhone её поменяли). С фильтром `default` задача без срока и без
-  назначения выходит из фильтра (QB10). Поэтому результат — `link.out_of_filter` («The task left this list's filter…»),
-  а напоминание остаётся с датой iPhone. Это отвязка: в первые 24 часа ожидай `guard_mass_unlink` и прими его. Если
-  задача назначена на тебя, дизайн (§4.5, B12) ждёт конфликт `due_cleared_in_lfcp`: ничего не пишется, дата
-  напоминания остаётся. В этой сборке такой конфликт виден только в `lfcp-bridge dry-run <binding>` (строка
-  `conflict <task> due: due_cleared_in_lfcp`; перед `dry-run` останови `run` через Ctrl-C). В `log` и `status` его нет:
-  это известный пробел, не сбой прогона.
-- **22.** Почему `unknown_outcome`, хотя запись на самом деле прошла: helper не ведёт журнал opKey, поэтому после
-  потерянного ответа `recover(opKey)` не может узнать, сохранена ли запись. Мост этого не угадывает — ни по
-  напоминанию, ни по совпадению полей — и запись не повторяет (B19). Поэтому дубля нет, а намерение уходит в карантин.
-  Пока карантин не разобран, название задачи в Напоминания не пишется (`intent.field_quarantined` в `log`). Решает
-  человек: `accept` — «запись прошла, Напоминания как есть» (если бы напоминание осталось «Тест 22», его название
-  ушло бы в задачу); `redo` — «записать заново из Obsidian» под новым ключом операции. Здесь запись видна на iPhone,
-  поэтому `accept`. `LFCP_BRIDGE_FAULT` действует только в процессе `run`, только на запись verification-привязки и
-  только один раз. На обычные привязки переменная не влияет.
-- **23.** Зависание helper на EventKit и почему каждый вызов ограничен 30 с, разобраны в
-  [PR #23](https://github.com/openlfcp/bridge/pull/23) (коммит `ac7ffad`, «fix(helper): bound every EventKit call…»).
+- **21, reverse order** (the date cleared in Obsidian, changed on the iPhone). With the `default`
+  filter a task with no due date and no assignee leaves the filter (QB10): the result is
+  `link.out_of_filter`, and the reminder keeps the iPhone's date. That is an unlink, so in the first 24
+  hours expect `guard_mass_unlink`. If the task is assigned to you, the design (§4.5, B12) waits for a
+  conflict `due_cleared_in_lfcp`: nothing is written and the reminder's date stays.
+- **22.** Why `unknown_outcome` although the write did happen: the helper keeps no journal of opKeys,
+  so after a lost answer `recover(opKey)` cannot tell whether the write was saved. The bridge never
+  guesses (B19) and never repeats the write, so there is no duplicate and the intent goes to
+  quarantine; until it is resolved the title is not written (`intent.field_quarantined`). A person
+  chooses: `accept` — the write happened, Reminders stays as it is; `redo` — write again from the
+  shared task under a new key. The write is visible on the iPhone here, so `accept`. The fault
+  injection works only in the `run` process, only for a verification binding, and only once.
+- **23.** The helper's EventKit stall and why every call is bounded by 30 s:
+  [PR #23](https://github.com/openlfcp/bridge/pull/23).
 
-Ни на одном шаге мост не должен удалить напоминание, будильник, время или заметку и не должен писать в другие списки.
+At no step may the bridge delete a reminder, an alarm, a time or a note, or write to another list.
 
-## 5. Что прислать
+## Reproducing a step by hand (developers and support)
 
-```sh
-lfcp-bridge status > ~/Desktop/verify-status.txt
-lfcp-bridge log --limit 300 > ~/Desktop/verify-log.txt
-sw_vers -productVersion
-```
+This is not a user procedure: a person who installed the app never opens a terminal. The commands are
+for someone who builds the bridge from source and reproduces a step on their own Mac.
 
-Пришли оба файла, версию macOS и номера шагов, где ожидаемое не произошло; где сможешь — со скриншотом.
-
-Отчёт по шаблону `verification-report.template.json` остаётся протоколом прогона (что прошло, что нет), но
-запись больше не включает: `verify --record` и `writesVerified` убраны в MVP 0.6 (E-051). Обычные привязки пишут,
-только когда гейт по манифестам (A§9.1) пропускает эту сборку на этой macOS; `lfcp-bridge status` показывает
-`cert.state`. Verification-привязки пишут в свои списки, как раньше (A§9.4).
-
-## 6. Уборка
+Prepare: a test shared section `Verify` in Obsidian (shared, and in the roster before `pair`); write
+tasks **between the section markers** (in an empty section the markers are adjacent, and in Live
+Preview the cursor easily lands after the closing marker, so the task stays outside the section while
+the pane says "synced"); set due dates in the Tasks format, `📅 2026-11-13` (the Dataview form
+`[due:: …]` is not understood yet: the task goes out with no due date, and the `default` filter drops
+it).
 
 ```sh
-lfcp-bridge unbind <binding>
+pnpm install --frozen-lockfile && pnpm build
+lfcp-bridge() { node "$PWD/packages/host/dist/cli.js" "$@"; }   # a function, not an alias
+lfcp-bridge doctor --request-access      # TCC dialog → Allow; a second doctor shows ok
 ```
 
-Список «LFCP Verify · Verify» и напоминания в нём остаются: мост ничего не удаляет. Удали их в Напоминаниях вручную.
-Тестовую секцию в Obsidian удали или оставь.
+Pair and bind (the bridge is a service device, B-001):
+
+```sh
+pbpaste | lfcp-bridge pair --label "Mac bridge" --section Verify   # the link from "Add my other device…"
+lfcp-bridge sections
+lfcp-bridge verify --section Verify      # creates "LFCP Verify · Verify" and its marker; prints <binding>
+lfcp-bridge dry-run <binding>            # an empty plan: would: create 0 …
+lfcp-bridge approve <binding>
+lfcp-bridge status                       # active (verification), no holds
+lfcp-bridge run                          # leave it running; use a second window below
+```
+
+Observe in a second window:
+
+```sh
+lfcp-bridge log --limit 30
+lfcp-bridge links [--binding <binding>]
+```
+
+`links` shows each task's link to its reminder: the title when the link appeared (it does not change
+on renames), where it came from (`lfcp` or `apple`), the state and the reminder id. With the packaged
+app, the `lfcp-bridge` in the bundle's `Resources/bin` is a thin client: it asks the running host
+through the support socket (`support.sock`, A§7.3) and needs no database access of its own. A source
+build reads the database directly. Use `links` and `log` to verify a link — not the reminder card: the bridge's `lfcp://task/…` link is in
+`EKReminder.url`, which Reminders does not show (F3).
+
+Guards: after `approve`, the first 24 hours have strict limits (more than one unlink or three new tasks
+from Reminders in an hour stop the binding until accepted; steps 14, 16 and 19 expect that). Accept a
+hold with `lfcp-bridge resume --accept <hold> --binding <binding>`.
+
+Fault injection for step 22: stop `run`, start it with `LFCP_BRIDGE_FAULT=lose-next-write-answer
+lfcp-bridge run`, rename the task, wait 30 s, then stop it and start `run` again without the variable.
+The journal shows, in order, `fault.armed`, `fault.injected` (note the opKey), `effect.lost` and
+`intent.unknown_outcome`. Resolve with `lfcp-bridge quarantine`, then `lfcp-bridge quarantine accept
+<intent>`.
+
+To report a run: `lfcp-bridge status`, `lfcp-bridge log --limit 300` and `sw_vers -productVersion`,
+plus the numbers of the steps where the expected result did not happen. The report follows
+`verification-report.template.json`. `verify --record` and `writesVerified` are gone in 0.6 (E-051):
+normal bindings write only when the manifest gate (A§9.1) allows this build on this macOS, and
+`lfcp-bridge status` shows `cert.state`.
+
+Clean up with `lfcp-bridge unbind <binding>`. The list "LFCP Verify · Verify" and its reminders stay
+(the bridge deletes nothing): delete them in Reminders by hand, and the test section in Obsidian if you
+like.
+
+## Scenario lists and the L3 gap (E-053, T§2)
+
+The automatic scenario IDs live in `scenarios/scenarios-v1-auto.json`; manual H-IDs live only in
+`scenarios/attest-v1-human.json`. Each ID lists the levels where it must report `pass`.
+`scripts/scenarios/verdict.mjs --level <L>` fails the job when a required ID is missing or skipped, when
+the level is unknown, or when the required set is empty (tests: `scripts/test/scenario-verdict.test.ts`).
+
+L3 (the real EventKit store, `.github/workflows/l3.yml`) requires every ID that L2 requires: all 28 IDs
+of `scenarios-v1-auto.json` that carry level L2 also carry L3, and
+`scripts/test/scenario-verdict.test.ts` fails when one does not. Where a scenario injects server behavior
+(a 429, the capacity limit, the migration's pairing), the injection stays on the fake `C`/server side and the
+Reminders side runs on EventKit (`packages/host/test/lifecycle-limits.l3.test.ts`).

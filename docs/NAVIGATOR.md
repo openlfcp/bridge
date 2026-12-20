@@ -98,14 +98,18 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | Document | What |
 |---|---|
 | `docs/devel/release-chain.md` | the release chain (E-052): `release.yml` order, dry-run vs Developer ID, secrets of the environment `release`, the artifact manifest |
+| `docs/devel/test-host.md` | the test host (E-025a.3): the host on the fake Reminders account for other repositories' L2 tests — arguments, the ready line, connect over IPC, SIGTERM, packing and pinning it by commit |
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
-| `docs/devel/testing/helper-live-checklist.md` | the owner's live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
-| `docs/devel/testing/verification-run.md` | the owner's first live run of the bridge (R-023): pair, verify, dry-run, approve, run, the checklist on iPhone and in Obsidian |
+| `docs/devel/testing/e2e-stand.md` | the L6 e2e stand (`e2e.yml`): DMG install, TCC row, launchd, GATE-PREVIEW, `certification-test on`, the L6 report, how to add a scenario |
+| `docs/devel/testing/helper-live-checklist.md` | the live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
+| `docs/devel/testing/verification-run.md` | the 23-step verification scenario (R-023): what CI runs (T§5), what stays with a person (T§6), the expected result of every step, and how to reproduce a step by hand |
+| `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
 
 ## Reference
 
 | Document | What |
 |---|---|
+| `docs/fields.md` | what syncs between a shared section and Reminders, what stays personal, what is not available (PB-12) |
 | `docs/reference/app-ipc-v1.md` | the shell ↔ host channel v1: transport, commands, events, restart and shutdown |
 | `docs/reference/diag-schema-v1.md` | Export diagnostics: what the zip holds (`diag-schema v1`), what is sealed by HMAC, what is never read |
 
@@ -117,17 +121,25 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/guides/replacing-the-mac.md` | one bridge per Apple ID; replacing the Mac (revoke, delete the marker, rename the list, bind); unknown bootstrap outcomes |
 | `docs/guides/signing-the-helper.md` | the release signature of the helper (Developer ID, hardened runtime, notarization) and how the owner gets the notary credentials |
 
+## Support
+
+| Document | What |
+|---|---|
+| `docs/support/runbook.md` | the support runbook (E19, A§7.3): per needs-attention code, what it means, the `lfcp-bridge` commands through `support.sock`, the person's choice, when it is done, the refusals. Its commands are executed by `packages/host/test/support-matrix.test.ts` |
+
 ## Scripts
 
 | Path | What |
 |---|---|
 | `scripts/bundle-host.mjs` | the host as one ESM file for the app (esbuild; better-sqlite3 external, Automerge `/slim` with its wasm inlined, initialized by `cli.ts`) |
 | `scripts/app/build-dev-app.sh`, `scripts/app/smoke.sh` | a development `LFCP Bridge.app` (native slice, ad-hoc; `TEST_HOOKS=1` for the smoke's hooks) and its L5 smoke |
-| `scripts/app/package-app.sh`, `scripts/app/make-dmg.sh`, `scripts/app/node-darwin.sha256` | the release `LFCP Bridge.app` and its DMG (`PACKAGE_DMG=0`: the app only, for `release.yml`): universal, Node pinned by `.node-version` and these SHA-256, better-sqlite3 subtree, signed inside out (ad-hoc or `SIGN_IDENTITY`), Sparkle keys in `Info.plist` |
+| `scripts/app/package-app.sh`, `scripts/app/make-dmg.sh`, `scripts/app/node-darwin.sha256` | the release `LFCP Bridge.app` and its DMG (`PACKAGE_DMG=0`: the app only, for `release.yml`): universal, Node pinned by `.node-version` and these SHA-256, better-sqlite3 subtree, signed inside out (ad-hoc or `SIGN_IDENTITY`), Sparkle embedded and signed (`embed-sparkle.sh`), its keys and `SUAutomaticallyUpdate` (`SU_AUTO_UPDATE`) in `Info.plist` |
+| `scripts/app/update-test.sh`, `scripts/app/appcast.mjs`, `.github/workflows/mixed-versions.yml` | L5 update N → N+1 with Sparkle and a local EdDSA appcast (CI `update` job); the appcast and EdDSA tool; the T§3 gate that must be green before a release turns automatic updates on (fails closed while no `mixed-versions` suite exists) |
 | `scripts/app/check-app.sh`, `scripts/app/check-no-test-hooks.sh` | T§2 L5 on the packaged app where it lies: Info.plist, universal Mach-O loadable on 15.0, signature and entitlements, Node and ABI, no test hooks, `bridge.mjs --self-test` |
 | `scripts/release/artifact-manifest.mjs` | the artifact manifest (A§9.1): `keygen`, `build` after the staple, `cdhashes` before/after, `check` of a bundle against it |
 | `scripts/release/l5-identity.sh`, `scripts/release/l5-identity.mjs` | the L5 job `l5-identity` (CI only): trust this run's key in the job's build, certify it, seed the gate's cache, the T§3 artifact identity checks |
 | `scripts/release/signing-keychain.sh`, `scripts/release/notarize.sh` | `release.yml`'s throwaway keychain (Developer ID from secrets, or a self-signed Dev identity) and notarytool + stapler |
+| `scripts/test-host-pack.mjs` | packs the test host (`packages/host/test-host`) into a directory that runs with `node` alone: the bundle, better-sqlite3, `test-host.json` (`docs/devel/test-host.md`) |
 | `scripts/sdk-ts-pack.mjs` | the SDK pin: packs the eight `@openlfcp/*` packages of the sdk-ts commit in `sdk-ts.lock` into `vendor/sdk-ts/`, byte-identical on every system (`docs/devel/sdk-pin.md`); `--self-test` |
 | `scripts/check-release-deps.mjs` | refuses a release whose SDK is not exact npm versions (`sdk-ts.lock`, `file:`/`link:`, overrides); run by `sign-release.sh` and by `app.yml` on tags, for E-052 |
 | `scripts/bridge-db.mjs` | `status` / `backup` / `migrate --to <N>` of `bridge.sqlite` (up and down; needs STOP and no `run`; backs up to a new file first, never over one); `--self-test` |

@@ -19,14 +19,17 @@
 // - Output: GateDecision; kept in meta `cert_gate` (status, Check, the diagnostics read it there),
 //   a change of state journaled as cert.state with its reason.
 
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { ShellCode } from "../app/serve.js";
 import type { BridgeDatabase } from "../db/database.js";
 import type { Journal } from "../db/journal.js";
-import type { ManifestCache } from "./cache.js";
+import type { CachedArtifactManifest, ManifestCache } from "./cache.js";
 import { type CertState, checkGate, type GateDecision, type GateReason } from "./gate.js";
-import { type Arch, machOArchs, SHELL_PATH } from "./manifest.js";
+import { type Arch, machOArchs, parseSignedManifest, SHELL_PATH } from "./manifest.js";
+
+/** The file in the data directory where the shell keeps the feed item's manifest (Updater.swift). */
+export const FEED_MANIFEST_FILE = "update-manifest.json";
 
 const RELEASES = "https://github.com/openlfcp/bridge/releases";
 export const artifactManifestUrl = (version: string) =>
@@ -149,6 +152,14 @@ export interface WriteGateOptions {
   readonly version: string;
   readonly macOS: string;
   readonly fetch?: FetchText;
+  /**
+   * Where the shell kept the signed artifact manifest of the appcast item Sparkle installed
+   * (A§2.3, A§9.1). When it verifies and is this build's version, it is the identity this build is
+   * expected to have: the installed code is compared with it alone, not with any other kept copy.
+   */
+  readonly feedManifestPath?: string;
+  /** The keys that manifest must verify against (with feedManifestPath). */
+  readonly trustedKeys?: readonly string[];
   readonly arch?: Arch;
   readonly now?: () => number;
 }
@@ -179,8 +190,9 @@ export class WriteGate {
     const shell = o.shell;
     const bundle = o.appBundle;
     const arch = o.arch ?? hostArch();
+    const expected = this.#expected();
     const d = await checkGate({
-      cache: o.cache,
+      cache: expected === undefined ? o.cache : this.#expectedOnly(expected),
       macOS: o.macOS,
       code: {
         identity: async () => {
@@ -211,6 +223,24 @@ export class WriteGate {
       });
     this.#decision = d;
     return d;
+  }
+
+  /** The feed's manifest of this version, if one was kept and verifies. */
+  #expected(): CachedArtifactManifest | undefined {
+    const o = this.#o;
+    if (o.feedManifestPath === undefined) return undefined;
+    try {
+      const m = parseSignedManifest(readFileSync(o.feedManifestPath, "utf8"), o.trustedKeys ?? []);
+      return m.manifest.version === o.version ? m : undefined;
+    } catch {
+      return undefined; // none kept, or not a manifest of this bridge's keys: the cache decides
+    }
+  }
+
+  /** The cache as the gate sees it when the feed named the build: that manifest alone. */
+  #expectedOnly(expected: CachedArtifactManifest) {
+    const cache = this.#o.cache;
+    return { artifacts: () => [expected], certification: () => cache.certification() };
   }
 
   async #refresh(): Promise<void> {

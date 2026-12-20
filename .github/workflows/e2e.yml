@@ -1,0 +1,96 @@
+name: e2e
+
+# T§2 L6 / T§4 (E-054): the Dev-candidate DMG of the release chain installed the way a user does on a
+# fresh macos-15 (arm64) runner — the app copied from the DMG, a TCC row for the shell, started through
+# launchd — then the L6 scenarios through public control only (scripts/e2e/stand.sh). It takes the DMG
+# and artifact-manifest.json from the artifacts of a release.yml run (input `run`, else the latest
+# successful dry run), and ends with the L6 machine report (scripts/e2e/l6.mjs): only `pass` counts,
+# a missing ID, `skipped` or an infra error does not, and nothing here is continue-on-error.
+# Scenarios are added to the stand by ID: SCENARIOS below (docs/devel/testing/e2e-stand.md).
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "release.yml run id whose artifact release-dry-run is installed (default: the latest successful)"
+        required: false
+  push:
+    paths: [".github/workflows/e2e.yml", "scripts/e2e/**", "scripts/scenarios/**", "scenarios/**", "scripts/app/ax*", "scripts/l3/**", "packages/host/test/smoke.l6.test.ts", "packages/host/test/support/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # The scenario IDs run after `certification-test on` (GATE-PREVIEW always runs first). Later parts
+  # of E-054 append theirs; the report always lists every ID required at L6.
+  SCENARIOS: "SMOKE-CONNECT SMOKE-QUESTION-ANSWER"
+  LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
+
+jobs:
+  e2e:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - id: sdk-ts-lock
+        run: |
+          echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
+      # The test LFCP client's server: the reference server at server.lock, as ci.yml builds it.
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/server
+          ref: ${{ steps.sdk-ts-lock.outputs.server }}
+          path: vendor/server-src
+      - id: sdk-rs-lock
+        run: echo "commit=$(jq -er .commit vendor/server-src/sdk-rs.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-rs
+          ref: ${{ steps.sdk-rs-lock.outputs.commit }}
+          path: vendor/sdk-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/server-src
+      - name: Build the server
+        working-directory: vendor/server-src
+        run: cargo build --release --locked -p lfcp-server
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: The Dev-candidate DMG and its manifest (release.yml artifact)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="${{ inputs.run }}"
+          [ -n "$run" ] || run="$(gh run list --workflow release.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          [ -n "$run" ] || { echo "no successful release.yml run"; exit 1; }
+          echo "release run: $run"
+          gh run download "$run" --name release-dry-run --dir "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+      - name: Install, start, scenarios, L6 report
+        run: scripts/e2e/stand.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/e2e" $SCENARIOS
+      # The verdict by the shared rule, from the result files the stand wrote.
+      - name: verdict.mjs (L6)
+        if: always()
+        run: node scripts/scenarios/verdict.mjs --level L6 "$RUNNER_TEMP/e2e/results" || [ $? -eq 1 ]
+      - name: Collect the logs
+        if: always()
+        run: cp -R "$HOME/Library/Logs/org.openlfcp.bridge/." "$RUNNER_TEMP/e2e/logs/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: e2e-l6
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore

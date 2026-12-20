@@ -16,6 +16,9 @@
 // Version 9: the cache of the artifact and certification manifests (A§9.1–9.2, E-051).
 // Version 10: the durable execution of requests and answers of `C`, and a binding's generation and
 // last complete check (A§3.4–3.5).
+// Version 11: needs-attention codes and [Try again] tries (A§7.2–7.3).
+// Version 12: the phases of Remove, Uninstall and Disconnect, and an event's detail (A§6.3).
+// Version 13: the instance flags, `certification_test` (A§9.4, E-050).
 //
 // Beyond §3: STRICT tables, NOT NULL where a row has no meaning without the
 // value, and foreign keys to installations and bindings (PRAGMA
@@ -372,8 +375,21 @@ const V6: Migration = {
                rtrim(substr(key, 15), replace(substr(key, 15), ':', '')) AS p
              FROM meta WHERE substr(key, 1, 14) = 'hold_accepted:' ORDER BY key)`,
     "DELETE FROM meta WHERE substr(key, 1, 14) = 'hold_accepted:'",
+    // E-036 (A§5.3, E17): 0.5's database is at version 5, so the bindings that exist when this
+    // step runs are 0.5's. The first start of 0.6 unbinds exactly these once TCC is granted
+    // (src/app/legacy-unbind.ts); a binding made later is never in the list. An installation
+    // marks a database of 0.5 even when every binding was removed (the list is then empty, the
+    // notice is still due); a fresh database has no installation and stays silent.
+    `INSERT OR IGNORE INTO meta (key, value)
+       SELECT 'legacy05.unbind', json_object('state', 'pending', 'bindings', json(ids))
+       FROM (SELECT json_group_array(id) AS ids FROM bindings WHERE state <> 'removed')
+       WHERE EXISTS (SELECT 1 FROM installations)`,
   ],
-  down: ["DROP INDEX acceptances_pending", "DROP TABLE acceptances"],
+  down: [
+    "DELETE FROM meta WHERE key = 'legacy05.unbind'",
+    "DROP INDEX acceptances_pending",
+    "DROP TABLE acceptances",
+  ],
 };
 
 // Version 7 (A§7.1–7.2): a Restore answer ("Reopen the reminders", "Create new reminders"…)
@@ -519,6 +535,84 @@ const V10: Migration = {
   ],
 };
 
+// Version 11 (A§7.2–7.3, E-043): the needs-attention codes the bridge raises itself (the others
+// follow from holds, quarantine, bootstrap_ops and Safe Mode), with what each stops; and the
+// [Try again] tries of helper_unavailable / helper_stall (binding_id '*' for helper_unavailable,
+// one helper for all), a failed one marked when the hold came back, a recovered one when the
+// helper answered. Down drops both: an older bridge shows the holds only.
+const V11: Migration = {
+  version: 11,
+  name: "needs_attention and try_again",
+  up: [
+    `CREATE TABLE needs_attention (
+      binding_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('items','imports','binding','bridge')),
+      since TEXT NOT NULL,
+      PRIMARY KEY (binding_id, code)
+    ) STRICT, WITHOUT ROWID`,
+    `CREATE TABLE try_again (
+      binding_id TEXT NOT NULL,
+      reason TEXT NOT NULL CHECK (reason IN ('helper_unavailable','helper_stall')),
+      at TEXT NOT NULL,
+      failed_at TEXT,
+      recovered_at TEXT,
+      PRIMARY KEY (binding_id, reason, at)
+    ) STRICT, WITHOUT ROWID`,
+  ],
+  down: ["DROP TABLE try_again", "DROP TABLE needs_attention"],
+};
+
+// Version 12 (A§6.3, E-034): `lifecycle_ops`, the phases of a Turn off or a Remove (per
+// binding), an Uninstall or a Disconnect that go on after a restart — `binding_id` null for the
+// bridge's own steps; at most one open op per binding. Its `phase` is the op's (waiting,
+// unresolved, unbinding, …): a later phase needs no migration. `control_exec.detail` is the event's
+// detail that is not a code (A§6.3: `unresolved_work` counts, `markerRetired:false{reason}`). A
+// Turn off may keep its phase here too; the pause itself is the binding's hold `user_off`. Down
+// drops both; a `user_off` hold stays in binding_holds and an older bridge keeps the binding
+// stopped (no effect under any hold), the safe side.
+const V12: Migration = {
+  version: 12,
+  name: "lifecycle_ops and control_exec detail",
+  up: [
+    `CREATE TABLE lifecycle_ops (
+      id TEXT PRIMARY KEY,
+      op TEXT NOT NULL CHECK (op IN ('turn-off','remove','uninstall','disconnect')),
+      binding_id TEXT REFERENCES bindings(id),
+      generation INTEGER,
+      request_id TEXT,
+      phase TEXT NOT NULL,
+      ack INTEGER NOT NULL DEFAULT 0 CHECK (ack IN (0,1)),
+      detail_json TEXT,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      ended_at TEXT
+    ) STRICT`,
+    "CREATE UNIQUE INDEX lifecycle_ops_open ON lifecycle_ops(binding_id) WHERE ended_at IS NULL",
+    "ALTER TABLE control_exec ADD COLUMN detail TEXT",
+  ],
+  down: [
+    "ALTER TABLE control_exec DROP COLUMN detail",
+    "DROP INDEX lifecycle_ops_open",
+    "DROP TABLE lifecycle_ops",
+  ],
+};
+
+// Version 13 (A§9.4, E-050): the instance's flags, one row per flag. `certification_test` is the
+// certification test mode: new bindings are verification bindings. Down drops the table: an older
+// bridge is out of the mode (bindings made in it stay verification bindings).
+const V13: Migration = {
+  version: 13,
+  name: "certification_test",
+  up: [
+    `CREATE TABLE instance_flags (
+      name TEXT PRIMARY KEY CHECK (name IN ('certification_test')),
+      value INTEGER NOT NULL CHECK (value IN (0,1))
+    ) STRICT, WITHOUT ROWID`,
+  ],
+  down: ["DROP TABLE instance_flags"],
+};
+
 /** Every migration, in order. */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V1,
@@ -531,6 +625,9 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   V8,
   V9,
   V10,
+  V11,
+  V12,
+  V13,
 ]);
 
 /** The schema version this build writes. */

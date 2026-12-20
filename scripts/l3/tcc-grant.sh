@@ -6,6 +6,8 @@
 # `status` (through open) must say fullAccess, or the script fails with what it saw (the rows,
 # tccd's log) in $L3_OUT. One app per argument; E-053 adds apps (the bridge's shell) the same way.
 #   scripts/l3/tcc-grant.sh <app>...
+#   GRANT_ONLY=1 scripts/l3/tcc-grant.sh <app>...   the rows only, no `status` run (the bridge's
+#                                                   shell has none: scripts/app/update-test.sh)
 set -uo pipefail
 OUT="${L3_OUT:-build/l3/out}"
 mkdir -p "$OUT"
@@ -69,6 +71,7 @@ for app in "$@"; do
   bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist") || exit 2
   hex=$(csreq_hex "$app") || { echo "no code requirement for $app" >&2; exit 2; }
   grant "$bid" "$hex" || { echo "grant $bid failed ($?)" >&2; exit 2; }
+  if [ "${GRANT_ONLY:-}" = 1 ]; then echo "$bid: granted"; continue; fi
   a=$(status_of "$app")
   echo "$bid: $a"
   [ "$a" = fullAccess ] || failed=1

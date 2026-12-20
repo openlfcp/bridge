@@ -3,7 +3,7 @@
 // person has resolved them).
 //
 // This module only computes the fields. Their writer moves to E-030c: the runtime client of `C`
-// that publishes `service`/`status`/`bindings/<X>`, the 30-minute heartbeat, the write limit of
+// that publishes `service`/`status`/`bindings/<X>`, the heartbeat (E28), the write limit of
 // one per minute per binding (A§3.5) and the cleanup of the maps. E-030b has no code for them.
 
 import type { BridgeDatabase } from "../db/database.js";
@@ -24,6 +24,10 @@ export function bindingStatus(db: BridgeDatabase, binding: string): BindingStatu
   if (b === undefined) return undefined;
   const n = (sql: string) => (db.prepare(sql).get(binding) as { n: number }).n;
   const unresolved = "id NOT IN (SELECT intent_id FROM intent_resolutions)";
+  // The generation rule of delivery.ts (r3 P2-3): a to_lfcp failure still counts only while some
+  // field's base was last finalized by this intent; a newer intent that finalized all its fields
+  // leaves the failure recorded in the journal, not in the counters.
+  const owns = `EXISTS (SELECT 1 FROM bases WHERE bases.intent_id = intents.id)`;
   const open = "state IN ('prepared','effecting','applied')";
   return Object.freeze({
     generation: b.generation,
@@ -37,12 +41,14 @@ export function bindingStatus(db: BridgeDatabase, binding: string): BindingStatu
       ),
     }),
     refused: n(
-      `SELECT count(*) AS n FROM intents WHERE binding_id = ? AND state = 'refused' AND ${unresolved}`,
+      `SELECT count(*) AS n FROM intents WHERE binding_id = ? AND state = 'refused' AND ${unresolved}
+         AND (direction = 'to_apple' OR ${owns})`,
     ),
     unconfirmed: n(
       `SELECT count(*) AS n FROM intents WHERE binding_id = ? AND ((state = 'quarantined'
          AND state_reason = 'unknown_outcome' AND ${unresolved}) OR (direction = 'to_lfcp'
-         AND state = 'finalized' AND coalesce(batch_status, '') NOT IN ('accepted','noop')))`,
+         AND state = 'finalized' AND coalesce(batch_status, '') NOT IN ('accepted','noop')
+         AND ${owns}))`,
     ),
   });
 }
@@ -59,4 +65,17 @@ export function nextGeneration(db: BridgeDatabase, binding: string): number {
       .prepare("UPDATE bindings SET generation = generation + 1 WHERE id = ? RETURNING generation")
       .get(binding) as { generation: number }
   ).generation;
+}
+
+/**
+ * The open lifecycle op of a binding (A§6.3, A§3 `bindings/<X>.lifecycle`): its op and phase, so a
+ * plugin can tell a Remove's wait from an ordinary pause. `undefined` when no op is open.
+ */
+export function openLifecycle(
+  db: BridgeDatabase,
+  binding: string,
+): { readonly op: string; readonly phase: string } | undefined {
+  return db
+    .prepare("SELECT op, phase FROM lifecycle_ops WHERE binding_id = ? AND ended_at IS NULL")
+    .get(binding) as { op: string; phase: string } | undefined;
 }

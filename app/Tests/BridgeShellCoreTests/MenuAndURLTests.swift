@@ -30,7 +30,12 @@ final class MenuModelTests: XCTestCase {
     s.apply(.status(state: .running, reason: nil, sections: []))
     let enabled = MenuModel.items(s).filter { $0.enabled }.map { $0.title }
     XCTAssertEqual(
-      enabled, ["Pause syncing", "Paste connection link…", "Settings", "Quit LFCP Bridge"])
+      enabled,
+      [
+        "Pause syncing", "Paste connection link…", "Check…", "Export diagnostics…", "Settings",
+        "Check for Updates…",
+        "Disconnect from Obsidian…", "Uninstall…", "Quit LFCP Bridge",
+      ])
   }
 
   func testPausedShowsResumeAndTheStoppedIcon() {
@@ -65,14 +70,14 @@ final class MenuModelTests: XCTestCase {
           SectionStatus(bindingId: "b", title: "Book club", state: "active"),
           SectionStatus(bindingId: "n", title: "New", state: "pending_dry_run"),
         ]))
-    s.apply(.question(questionId: "q1", bindingId: "h", kind: "guard_mass_unlink", resolved: false))
+    s.apply(.question(Question(questionId: "q1", bindingId: "h", kind: "guard_mass_unlink", resolved: false)))
     s.apply(.needsAttention(bindingId: "b", code: "safe_mode"))
     XCTAssertEqual(
       Array(titles(s)[2...5]),
       ["Work · Up to date", "Home · Needs your answer", "Book club · Needs attention", "New · Setting up"])
     XCTAssertEqual(MenuModel.icon(s), .attention)
     XCTAssertEqual(MenuModel.headline(s), "Needs attention")
-    s.apply(.question(questionId: "q1", bindingId: "h", kind: "guard_mass_unlink", resolved: true))
+    s.apply(.question(Question(questionId: "q1", bindingId: "h", kind: "guard_mass_unlink", resolved: true)))
     s.apply(.needsAttention(bindingId: "b", code: nil))
     XCTAssertEqual(MenuModel.icon(s), .normal)
     XCTAssertEqual(MenuModel.headline(s), "Up to date")

@@ -160,6 +160,9 @@ export type Outcome =
   | { readonly kind: "not_due" }
   | { readonly kind: "skipped"; readonly state: string };
 
+/** An import: a new reminder → a new Task (R2-9). */
+const isImport = (i: Intent) => i.direction === "to_lfcp" && i.kind === "create_task";
+
 /** The backoff of a retry: 1 s, doubling, at most 15 min. */
 const retryDelay = (attempts: number) =>
   Math.min(15 * 60_000, 1000 * 2 ** Math.max(0, attempts - 1));
@@ -359,6 +362,15 @@ export class Executor {
    */
   async #exclusive(id: string, f: () => Promise<Outcome>): Promise<Outcome> {
     if (this.#running.has(id)) return { kind: "in_flight" };
+    // A removed binding's intents stay inert (A§6.3 step 4): never sent, recovered or finalized
+    // again, whatever their state — a person reads them with the support CLI.
+    const inert = this.#o.db
+      .prepare(
+        `SELECT i.state FROM intents i JOIN bindings b ON b.id = i.binding_id
+          WHERE i.id = ? AND b.state = 'removed'`,
+      )
+      .get(id) as { state: string } | undefined;
+    if (inert !== undefined) return { kind: "skipped", state: inert.state };
     this.#running.add(id);
     try {
       return await f();
@@ -452,7 +464,11 @@ export class Executor {
       installationActive: b.installation_status === "active",
       bindingState: b.state,
       verificationBinding: b.verification === 1,
-      holds: new Holds(this.#o.db).of(b.id).map((h) => h.reason),
+      // A§7.3: import_ambiguous stops new imports only; every other hold stops the binding.
+      holds: new Holds(this.#o.db)
+        .of(b.id)
+        .map((h) => h.reason)
+        .filter((r) => r !== "import_ambiguous" || isImport(i)),
       transportOk,
       listPresent,
       ownershipChecked: g.ownershipChecked(b.id),

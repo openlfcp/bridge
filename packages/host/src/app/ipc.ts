@@ -6,21 +6,27 @@
 //
 //   shell → host   {"v":1,"id":"7","cmd":"pause"}
 //                  pause · resume · answer{questionId,choice} · export{path} · remove{bindingId,ack?}
-//                  shutdown{reason} · openURL{url}
+//                  depart{op,ack?,anyway?} · shutdown{reason} · openURL{url} · retry{bindingId} · check{autostart?}
+//                  legacyNoticeSeen: the 0.5 notice was closed (E-036)
 //                  codeIdentity{requestId, …}: the answer to codeCheck (A§9.1 (3)–(5), E-051b)
 //   host → shell   {"v":1,"type":"hello","version":"0.5.0","pid":123}          once, first
 //                  {"v":1,"type":"status","state":"running",…}
-//                  {"v":1,"type":"question",…} · {"v":1,"type":"needsAttention",…}
+//                  {"v":1,"type":"question",…,"counts":{…},"items":[…],"options":[…]}
+//                  {"v":1,"type":"needsAttention",…}
+//                  {"v":1,"type":"departure","op":"uninstall","state":"removing"}: an Uninstall or
+//                  Disconnect under way (A§6.3): removing · unresolved{counts} · lifecycle · done; told again at a restart
 //                  {"v":1,"type":"reply","id":"7","ok":true}  /  "ok":false,"error":{"code":…}
 //                  {"v":1,"type":"codeCheck","id":"c1","paths":[…]}: the write gate asks the shell
 //                  {"v":1,"type":"pairing","state":"code","code":"k7qm-…"}: the base connection
 //                  (A§4.1): code · waiting{reason} · connected · failed{reason}
+//                  {"v":1,"type":"legacy05","lists":2}: 0.5's bindings were unbound (E-036, U М1.5)
 //                  {"v":1,"type":"callback","url":"obsidian://openlfcp-bridge?…"}: the shell opens it
 //
 // This file is pure: parsing and encoding only. src/app/serve.ts runs it.
 
 import type { CodeIdentity } from "../artifact/gate.js";
 import { ARCHS, type Arch } from "../artifact/manifest.js";
+import type { QuestionEvent } from "../control/client.js";
 
 export const IPC_VERSION = 1;
 
@@ -28,6 +34,12 @@ export const IPC_VERSION = 1;
 export const MAX_LINE = 64 * 1024;
 
 export const SHUTDOWN_REASONS = ["update", "quit", "logout"] as const;
+/** The departures of `depart` (control/depart-op.ts); here so that this file stays pure. */
+export const DEPART_OPS = ["uninstall", "disconnect"] as const;
+export type DepartOp = (typeof DEPART_OPS)[number];
+/** The phases of a departure the shell sees. */
+export type DepartState = "removing" | "unresolved" | "lifecycle" | "done";
+
 export type ShutdownReason = (typeof SHUTDOWN_REASONS)[number];
 
 export type Command =
@@ -36,8 +48,24 @@ export type Command =
   | { readonly cmd: "answer"; readonly questionId: string; readonly choice: string }
   | { readonly cmd: "export"; readonly path: string }
   | { readonly cmd: "remove"; readonly bindingId: string; readonly ack: boolean }
+  /**
+   * Uninstall… / Disconnect from Obsidian… (A§6.3, control/depart-op.ts): Remove on every section.
+   * `ack`: the one confirmation of unresolved work; `anyway`: «Remove anyway» while it waits for `C`.
+   */
+  | {
+      readonly cmd: "depart";
+      readonly op: DepartOp;
+      readonly ack: boolean;
+      readonly anyway: boolean;
+    }
   | { readonly cmd: "shutdown"; readonly reason: ShutdownReason }
   | { readonly cmd: "openURL"; readonly url: string }
+  /** The menu's [Try again] (E-008, A§7.2): op retry-helper on the binding, the limits of E-043. */
+  | { readonly cmd: "retry"; readonly bindingId: string }
+  /** The person closed the 0.5 notice (E-036, U М1.5): it is not shown again. */
+  | { readonly cmd: "legacyNoticeSeen" }
+  /** The Check window's rows (E-008, A§11): reply.result is a CheckReport (src/app/check.ts). */
+  | { readonly cmd: "check"; readonly autostart?: string }
   | {
       readonly cmd: "codeIdentity";
       readonly requestId: string;
@@ -60,7 +88,7 @@ export type ErrorCode =
   | "unknown_command"
   /** A known cmd with a missing or wrong field. */
   | "bad_arguments"
-  /** Known, not built yet (remove: E-034; answer without a run process that answers). */
+  /** Known, not built yet (answer, retry or remove without a run process that runs them). */
   | "not_implemented"
   /** The host is shutting down: nothing new starts. */
   | "shutting_down"
@@ -93,13 +121,23 @@ export type Event =
       readonly reason?: string;
       readonly sections: readonly SectionStatus[];
     }
-  | {
+  | ({
       readonly type: "question";
-      readonly questionId: string;
-      readonly bindingId: string;
-      readonly kind: string;
       /** The question is gone (answered, or resolved by itself). */
       readonly resolved?: boolean;
+    } & Omit<QuestionEvent, "resolved">)
+  | {
+      readonly type: "departure";
+      readonly op: DepartOp;
+      readonly state: DepartState;
+      readonly counts?: Readonly<Record<string, number>>;
+      /** From `lifecycle` on: the outcome of every section's Remove. */
+      readonly sections?: readonly {
+        readonly binding: string;
+        readonly listTitle: string | null;
+        readonly markerRetired: boolean;
+        readonly reason?: string;
+      }[];
     }
   | {
       readonly type: "needsAttention";
@@ -129,6 +167,15 @@ export type Event =
       readonly reason?: string;
     }
   | {
+      /**
+       * A bridge of 0.5 was found and its `lists` bindings were unbound (E-036, A§5.3): the
+       * markers are gone, the lists stay in Reminders. The shell shows U М1.5 and answers with
+       * legacyNoticeSeen; until then the event comes again at every start.
+       */
+      readonly type: "legacy05";
+      readonly lists: number;
+    }
+  | {
       /** `obsidian://openlfcp-bridge?…` (A§4.1): no secrets; the shell opens it in Obsidian. */
       readonly type: "callback";
       readonly url: string;
@@ -144,7 +191,12 @@ export type Event =
       readonly type: "reply";
       readonly id: string | null;
       readonly ok: false;
-      readonly error: { readonly code: ErrorCode; readonly detail?: string };
+      readonly error: {
+        readonly code: ErrorCode;
+        readonly detail?: string;
+        /** What the failure carries beyond its detail (remove: the `unresolved_work` counts). */
+        readonly data?: Readonly<Record<string, unknown>>;
+      };
     };
 
 export type Parsed =
@@ -208,7 +260,16 @@ export function parseCommand(line: string): Parsed {
   switch (v.cmd) {
     case "pause":
     case "resume":
+    case "legacyNoticeSeen":
       return done({ cmd: v.cmd });
+    case "check":
+      // autostart: the shell's SMAppService.Status (enabled, requiresApproval, …), A§2.3.
+      if (v.autostart === undefined) return done({ cmd: "check" });
+      if (!nonEmpty(v.autostart)) return bad("autostart");
+      return done({ cmd: "check", autostart: v.autostart });
+    case "retry":
+      if (!nonEmpty(v.bindingId)) return bad("bindingId");
+      return done({ cmd: "retry", bindingId: v.bindingId });
     case "answer":
       if (!nonEmpty(v.questionId) || !nonEmpty(v.choice)) return bad("questionId and choice");
       return done({ cmd: "answer", questionId: v.questionId, choice: v.choice });
@@ -219,6 +280,16 @@ export function parseCommand(line: string): Parsed {
       if (!nonEmpty(v.bindingId)) return bad("bindingId");
       if (v.ack !== undefined && typeof v.ack !== "boolean") return bad("ack");
       return done({ cmd: "remove", bindingId: v.bindingId, ack: v.ack === true });
+    case "depart":
+      if (!DEPART_OPS.includes(v.op as DepartOp)) return bad(`op: one of ${DEPART_OPS.join(", ")}`);
+      if (v.ack !== undefined && typeof v.ack !== "boolean") return bad("ack");
+      if (v.anyway !== undefined && typeof v.anyway !== "boolean") return bad("anyway");
+      return done({
+        cmd: "depart",
+        op: v.op as DepartOp,
+        ack: v.ack === true,
+        anyway: v.anyway === true,
+      });
     case "shutdown":
       if (!SHUTDOWN_REASONS.includes(v.reason as ShutdownReason))
         return bad(`reason: one of ${SHUTDOWN_REASONS.join(", ")}`);

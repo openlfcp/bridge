@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCheck } from "../src/app/check.js";
 import { type Event, encodeEvent, LineSplitter, MAX_LINE, parseCommand } from "../src/app/ipc.js";
 import { AppHost, type AppHostOptions, EXIT_DEADLINE, serveApp } from "../src/app/serve.js";
 import { bridgePaths } from "../src/config.js";
@@ -17,7 +18,7 @@ import { openBridgeDatabase } from "../src/db/database.js";
 import { STOP_FILE, stopState } from "../src/db/stop.js";
 import { EXIT, main } from "../src/index.js";
 import { takeRunLock } from "../src/run/cli.js";
-import type { Runtime } from "../src/runtime.js";
+import type { RunningProcess, Runtime } from "../src/runtime.js";
 
 const SECRET_URL = "lfcp-bridge://connect?c=abc#k=very-secret-link-key";
 
@@ -34,6 +35,15 @@ describe("parseCommand", () => {
     const cases: [Record<string, unknown>, unknown][] = [
       [{ cmd: "pause" }, { cmd: "pause" }],
       [{ cmd: "resume" }, { cmd: "resume" }],
+      [{ cmd: "check" }, { cmd: "check" }],
+      [
+        { cmd: "check", autostart: "requiresApproval" },
+        { cmd: "check", autostart: "requiresApproval" },
+      ],
+      [
+        { cmd: "retry", bindingId: "b1" },
+        { cmd: "retry", bindingId: "b1" },
+      ],
       [
         { cmd: "answer", questionId: "q1", choice: "stop_syncing" },
         { cmd: "answer", questionId: "q1", choice: "stop_syncing" },
@@ -49,6 +59,14 @@ describe("parseCommand", () => {
       [
         { cmd: "remove", bindingId: "b1", ack: true },
         { cmd: "remove", bindingId: "b1", ack: true },
+      ],
+      [
+        { cmd: "depart", op: "uninstall" },
+        { cmd: "depart", op: "uninstall", ack: false, anyway: false },
+      ],
+      [
+        { cmd: "depart", op: "disconnect", ack: true, anyway: true },
+        { cmd: "depart", op: "disconnect", ack: true, anyway: true },
       ],
       [
         { cmd: "shutdown", reason: "update" },
@@ -101,8 +119,13 @@ describe("parseCommand", () => {
     const bad: Record<string, unknown>[] = [
       { cmd: "answer", questionId: "q1" },
       { cmd: "export" },
+      { cmd: "retry" },
+      { cmd: "retry", bindingId: 7 },
+      { cmd: "check", autostart: 1 },
       { cmd: "remove", bindingId: "" },
       { cmd: "remove", bindingId: "b", ack: "yes" },
+      { cmd: "depart", op: "reset" },
+      { cmd: "depart", op: "uninstall", anyway: 1 },
       { cmd: "shutdown" },
       { cmd: "shutdown", reason: "pause" },
       { cmd: "openURL", url: "https://example.org/#k=very-secret-link-key" },
@@ -227,9 +250,23 @@ describe("encodeEvent and LineSplitter", () => {
           questionId: "q",
           bindingId: "b",
           kind: "guard_mass_unlink",
+          counts: { unlinked: 12 },
+          items: ["Milk"],
+          options: ["accept", "recreate"],
+          actor: "plugin",
         }),
       ),
-    ).toMatchObject({ v: 1, type: "question", kind: "guard_mass_unlink" });
+    ).toEqual({
+      v: 1,
+      type: "question",
+      questionId: "q",
+      bindingId: "b",
+      kind: "guard_mass_unlink",
+      counts: { unlinked: 12 },
+      items: ["Milk"],
+      options: ["accept", "recreate"],
+      actor: "plugin",
+    });
   });
 
   it("splits chunks into lines, drops blank lines and CR, skips an overlong line once", () => {
@@ -262,6 +299,14 @@ function harness(
     home?: string;
     exportDiagnostics?: (path: string) => void;
     connect?: AppHostOptions["connect"];
+    check?: AppHostOptions["check"];
+    connectTickMs?: number;
+    legacy?: AppHostOptions["legacy"];
+    /** The run process's menu remove (A§6.3). */
+    remove?: (bindingId: string, ack: boolean) => Promise<{ state: string; code?: string }>;
+    /** The run process's departure (A§6.3): the replies, and the listener it is given. */
+    depart?: NonNullable<RunningProcess["depart"]>;
+    onDeparture?: RunningProcess["onDeparture"];
   } = {},
 ) {
   const events: (Event & { v: number })[] = [];
@@ -280,6 +325,9 @@ function harness(
       if (o.startGate) await o.startGate;
       if (starts <= (o.failStart ?? 0)) throw new Error("helper did not start");
       return {
+        ...(o.remove === undefined ? {} : { remove: o.remove }),
+        ...(o.depart === undefined ? {} : { depart: o.depart }),
+        ...(o.onDeparture === undefined ? {} : { onDeparture: o.onDeparture }),
         stop: async (reason) => {
           stops.push(reason ?? "");
           if (o.stopMs) await new Promise((r) => setTimeout(r, o.stopMs));
@@ -293,6 +341,9 @@ function harness(
     ...(o.shutdownWaitMs === undefined ? {} : { shutdownWaitMs: o.shutdownWaitMs }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
+    ...(o.check === undefined ? {} : { check: o.check }),
+    ...(o.connectTickMs === undefined ? {} : { connectTickMs: o.connectTickMs }),
+    ...(o.legacy === undefined ? {} : { legacy: o.legacy }),
   });
   const send = async (cmd: Record<string, unknown>) => {
     host.input(`${line(cmd)}\n`);
@@ -324,6 +375,33 @@ describe("AppHost", () => {
     expect(h.events.at(-1)).toMatchObject({
       sections: [{ bindingId: "b1", title: "LFCP · Work", state: "active" }],
     });
+  });
+
+  it("0.5's bindings (E-036): resume at the start, a tick with the run process, legacyNoticeSeen", async () => {
+    const calls: string[] = [];
+    const h = harness({
+      connectTickMs: 5,
+      legacy: (emit) => ({
+        resume: () => {
+          calls.push("resume");
+          emit({ type: "legacy05", lists: 2 });
+        },
+        tick: async (p) => void calls.push(p === undefined ? "tick:none" : "tick"),
+        seen: () => void calls.push("seen"),
+      }),
+    });
+    await h.host.begin();
+    expect(calls[0]).toBe("resume");
+    expect(h.events.find((e) => e.type === "legacy05")).toEqual({
+      v: 1,
+      type: "legacy05",
+      lists: 2,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toContain("tick");
+    await h.send({ id: "9", cmd: "legacyNoticeSeen" });
+    expect(calls).toContain("seen");
+    expect(h.replies().at(-1)).toEqual({ v: 1, type: "reply", id: "9", ok: true });
   });
 
   it("pause writes STOP and reports paused; resume removes it", async () => {
@@ -524,6 +602,42 @@ describe("AppHost", () => {
     expect(h.exits).toEqual([]);
   });
 
+  it("a shutdown waits for a connector tick in flight, and starts no new one", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let ticks = 0;
+    let settled = false;
+    const h = harness({
+      connectTickMs: 5,
+      connect: () => ({
+        open: async () => {},
+        tick: async () => {
+          if (++ticks === 1) {
+            await gate;
+            settled = true;
+          }
+        },
+        resume: () => {},
+      }),
+    });
+    const begun = h.host.begin();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    let ended = false;
+    void h.host.end("quit").then(() => {
+      ended = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(ended).toBe(false);
+    expect(ticks).toBe(1);
+    release();
+    expect(await h.host.ended).toBe("quit");
+    expect(settled).toBe(true);
+    await begun;
+    expect(ticks).toBe(1);
+  });
+
   it("export writes the zip at an absolute .zip path; the path is never logged (A§11)", async () => {
     const written: string[] = [];
     const h = harness({
@@ -553,16 +667,123 @@ describe("AppHost", () => {
     expect(h.logs.join("\n")).not.toContain("someone");
   });
 
-  it("answer (a run process that does not answer), export (no exporter), remove: not implemented", async () => {
+  it("answer/retry (a run process without them), export, check, remove: not implemented", async () => {
     const h = harness();
     await h.host.begin();
     await h.send({ id: "a", cmd: "answer", questionId: "q", choice: "later" });
+    await h.send({ id: "t", cmd: "retry", bindingId: "b1" });
+    await h.send({ id: "c", cmd: "check" });
     await h.send({ id: "e", cmd: "export", path: "/tmp/x.zip" });
     await h.send({ id: "r", cmd: "remove", bindingId: "b1" });
     expect(h.replies().map((r) => [r.id, !r.ok && r.error.code])).toEqual([
       ["a", "not_implemented"],
+      ["t", "not_implemented"],
+      ["c", "not_implemented"],
       ["e", "not_implemented"],
       ["r", "not_implemented"],
+    ]);
+  });
+
+  it("remove goes to the run process's op remove; unresolved work fails until ack (A§6.3)", async () => {
+    const calls: [string, boolean][] = [];
+    const h = harness({
+      remove: async (b, ack) => {
+        calls.push([b, ack]);
+        return ack ? { state: "executing" } : { state: "rejected", code: "unresolved_work" };
+      },
+    });
+    await h.host.begin();
+    await h.send({ id: "r1", cmd: "remove", bindingId: "b1" });
+    await h.send({ id: "r2", cmd: "remove", bindingId: "b1", ack: true });
+    expect(calls).toEqual([
+      ["b1", false],
+      ["b1", true],
+    ]);
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "r1",
+        ok: false,
+        error: { code: "failed", detail: "unresolved_work" },
+      },
+      { v: 1, type: "reply", id: "r2", ok: true, result: { state: "executing" } },
+    ]);
+  });
+
+  it("depart replies at its admission, tells the phases as departure events, restarts after a disconnect", async () => {
+    let tell: ((e: { op: "disconnect"; state: "removing" | "done" }) => void) | undefined;
+    const h = harness({
+      depart: (op, a) =>
+        a.ack === true
+          ? { state: "removing", op }
+          : { state: "rejected", code: "unresolved_work", detail: '{"effecting":2}' },
+      onDeparture: (l) => {
+        tell = l;
+        return () => {};
+      },
+    });
+    await h.host.begin();
+    await h.send({ id: "d1", cmd: "depart", op: "disconnect" });
+    await h.send({ id: "d2", cmd: "depart", op: "disconnect", ack: true });
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "d1",
+        ok: false,
+        error: { code: "failed", detail: "unresolved_work", data: { effecting: 2 } },
+      },
+      { v: 1, type: "reply", id: "d2", ok: true, result: { op: "disconnect", state: "removing" } },
+    ]);
+    tell?.({ op: "disconnect", state: "removing" });
+    expect(h.starts()).toBe(1);
+    tell?.({ op: "disconnect", state: "done" });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(h.events.filter((e) => e.type === "departure")).toEqual([
+      { v: 1, type: "departure", op: "disconnect", state: "removing" },
+      { v: 1, type: "departure", op: "disconnect", state: "done" },
+    ]);
+    // The base installation is retired: the process starts again; the host runs on, no STOP.
+    expect(h.starts()).toBe(2);
+    expect(h.exits).toEqual([]);
+    expect(existsSync(join(home, STOP_FILE))).toBe(false);
+  });
+
+  it("check replies with every row; injected failures show as each row's error", async () => {
+    const fail = (code: string) => () => ({ state: "error" as const, code });
+    const h = harness({
+      check: () =>
+        runCheck({
+          tcc: fail("tcc_denied"),
+          signature: () => ({ state: "error", code: "nested-cdhash", artifactSliceId: "s1" }),
+          server: fail("server_429"),
+          clock: fail("clock_behind"),
+          manifest: () => ({ state: "error", code: "withdrawn", certTestMode: false }),
+          autostart: () => {
+            throw new Error("SMAppService");
+          },
+          control: fail("commit_failed"),
+        }),
+    });
+    await h.host.begin();
+    await h.send({ id: "k", cmd: "check" });
+    expect(h.replies()).toEqual([
+      {
+        v: 1,
+        type: "reply",
+        id: "k",
+        ok: true,
+        result: {
+          tcc: { state: "error", code: "tcc_denied" },
+          signature: { state: "error", code: "nested-cdhash", artifactSliceId: "s1" },
+          server: { state: "error", code: "server_429" },
+          clock: { state: "error", code: "clock_behind" },
+          manifest: { state: "error", code: "withdrawn", certTestMode: false },
+          autostart: { state: "error", code: "probe_failed" },
+          control: { state: "error", code: "commit_failed" },
+        },
+      },
     ]);
   });
 
@@ -609,6 +830,7 @@ describe("serveApp and main run --app", () => {
     const rt = {
       paths,
       db,
+      config: { bridgeInstanceId: "i-test" },
       startProcess: async () => ({ stop: async (why?: string) => void stops.push(why ?? "") }),
       close: async () => db.close(),
     } as unknown as Runtime;

@@ -22,9 +22,11 @@ export {
   type Delivery,
   type DeliveryOptions,
   deliver,
+  dropRefused,
   type ResendPort,
   resendRefused,
-  retryRejected,
+  retryCandidates,
+  retryRefused,
   settleRetried,
 } from "./delivery.js";
 export { type LiveChange, type LiveReset, LiveTracker } from "./live.js";

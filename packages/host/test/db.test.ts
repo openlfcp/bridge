@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { certificationTest, setCertificationTest } from "../src/db/instance-flags.js";
 import {
   type BridgeDatabase,
   Holds,
@@ -77,6 +78,10 @@ const LATER_TABLES = [
   "artifact_manifest",
   "certification_manifest",
   "control_exec",
+  "needs_attention",
+  "try_again",
+  "lifecycle_ops",
+  "instance_flags",
 ];
 
 const now = "2026-11-10T00:00:00.000Z";
@@ -130,7 +135,8 @@ describe("bridge.sqlite migrations", () => {
         ]);
       }
     }
-  });
+    // Opens and migrates one file database per schema version; exceeds 5 s on a loaded machine.
+  }, 30_000);
 
   it("down to the previous version keeps its data; down to 0 empties; up again is the same schema", () => {
     const d = db();
@@ -469,9 +475,11 @@ describe("migration 6: acceptances (A§7.1, E18; E-040)", () => {
     put.run("hold_accepted:b:x:guard_mass_import", now);
     put.run("hold_accepted_at:b1:guard_mass_unlink", now);
     migrateTo(d, 6);
+    // The seeded 0.5 bindings are recorded for the unbind of the first 0.6 start (E-036).
     expect(d.prepare("SELECT key FROM meta ORDER BY key").all()).toEqual([
       { key: "bridge_instance" },
       { key: "hold_accepted_at:b1:guard_mass_unlink" },
+      { key: "legacy05.unbind" },
     ]);
     const dropped = new Journal(d)
       .list()
@@ -642,5 +650,105 @@ describe("migration 10: control_exec, binding generation and last complete check
     migrateTo(d, 10);
     expect(d.prepare("SELECT generation FROM bindings").get()).toEqual({ generation: 0 });
     expect(d.prepare("SELECT count(*) AS n FROM control_exec").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 11: needs_attention and the Try again counter (A§7.2–7.3; E-043)", () => {
+  it("forward creates both tables with their checks; back drops them, the holds as they were", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 10);
+    seedV1(d);
+    const before = schema(d);
+    expect(migrateTo(d, 11)).toEqual([11]);
+    expect(migrateTo(d, 11)).toEqual([]);
+    d.prepare(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'helper_unavailable', 'binding', ?)",
+    ).run(now);
+    d.prepare(
+      "INSERT INTO try_again (binding_id, reason, at, failed_at) VALUES ('b1', 'helper_stall', ?, ?)",
+    ).run(now, now);
+    const bad = (sql: string) => expect(() => d.prepare(sql).run(now)).toThrow(/CHECK|UNIQUE/);
+    bad(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'x', 'all', ?)",
+    );
+    bad(
+      "INSERT INTO needs_attention (binding_id, code, scope, since) VALUES ('b1', 'helper_unavailable', 'binding', ?)",
+    );
+    bad("INSERT INTO try_again (binding_id, reason, at) VALUES ('b1', 'guard_backlog', ?)");
+    expect(migrateTo(d, 10)).toEqual([10]);
+    expect(tables(d)).not.toContain("needs_attention");
+    expect(tables(d)).not.toContain("try_again");
+    expect(schema(d)).toEqual(before);
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost"]);
+    migrateTo(d, 11);
+    expect(d.prepare("SELECT count(*) AS n FROM needs_attention").get()).toEqual({ n: 0 });
+    expect(d.prepare("SELECT count(*) AS n FROM try_again").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 12: lifecycle_ops, control_exec.detail and the hold user_off (A§6.3; E-034)", () => {
+  const cols = (d: BridgeDatabase, t: string) =>
+    (d.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  it("forward creates the table, its one open op per binding and the detail; back drops them, user_off stays", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 11);
+    seedV1(d);
+    const before = schema(d);
+    expect(migrateTo(d, 12)).toEqual([12]);
+    expect(migrateTo(d, 12)).toEqual([]);
+    expect(cols(d, "control_exec")).toContain("detail");
+    new Holds(d).set("b1", "user_off");
+    const op = (id: string, binding: string | null, o = "remove") =>
+      d
+        .prepare(
+          "INSERT INTO lifecycle_ops (id, op, binding_id, generation, phase, started_at, updated_at) VALUES (?, ?, ?, 0, 'waiting', ?, ?)",
+        )
+        .run(id, o, binding, now, now);
+    op("l1", "b1");
+    // The bridge's own steps of an Uninstall have no binding; there may be more than one.
+    op("l2", null, "uninstall");
+    op("l3", null, "uninstall");
+    expect(() => op("l4", "b1")).toThrow(/UNIQUE/);
+    expect(() => op("l5", "nope")).toThrow(/FOREIGN KEY/);
+    // A Turn off keeps its phase beside Remove and Uninstall; an unknown op does not.
+    op("l6", null, "turn-off");
+    expect(() => op("l8", null, "pause")).toThrow(/CHECK/);
+    d.prepare("UPDATE lifecycle_ops SET ended_at = ? WHERE id = 'l1'").run(now);
+    op("l7", "b1");
+    expect(migrateTo(d, 11)).toEqual([11]);
+    expect(tables(d)).not.toContain("lifecycle_ops");
+    expect(cols(d, "control_exec")).not.toContain("detail");
+    expect(schema(d)).toEqual(before);
+    // An older bridge keeps the binding turned off: no effect runs under any hold.
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost", "user_off"]);
+    expect(new Holds(d).blocked("b1")).toBe(true);
+    migrateTo(d, 12);
+    expect(d.prepare("SELECT count(*) AS n FROM lifecycle_ops").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("migration 13: certification_test (A§9.4; E-050)", () => {
+  it("forward creates the flags table with its checks; back drops it, the rest as it was", () => {
+    const d = db({ migrate: false });
+    migrateTo(d, 12);
+    seedV1(d);
+    migrateTo(d, 13);
+    expect(certificationTest(d)).toBe(false);
+    setCertificationTest(d, true);
+    expect(certificationTest(d)).toBe(true);
+    setCertificationTest(d, false);
+    expect(certificationTest(d)).toBe(false);
+    expect(() =>
+      d.prepare("INSERT INTO instance_flags (name, value) VALUES ('other', 1)").run(),
+    ).toThrow(/CHECK/);
+    expect(() =>
+      d.prepare("INSERT INTO instance_flags (name, value) VALUES ('certification_test', 2)").run(),
+    ).toThrow(/CHECK|constraint/);
+    setCertificationTest(d, true);
+    migrateTo(d, 12);
+    expect(tables(d)).not.toContain("instance_flags");
+    expect(new Holds(d).of("b1").map((h) => h.reason)).toEqual(["ownership_lost"]);
+    migrateTo(d, 13);
+    expect(certificationTest(d)).toBe(false);
   });
 });

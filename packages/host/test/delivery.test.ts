@@ -7,6 +7,8 @@ import type { BatchStatus } from "@openlfcp/client";
 import { type DataUnitId, dataUnitId, generateResourceId, toHex } from "@openlfcp/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type BridgeDatabase, deliver, Holds, Journal, openBridgeDatabase } from "../src/index.js";
+import { retryRefused } from "../src/lfcp/delivery.js";
+import { partlySynced } from "../src/needs-attention.js";
 
 let dir: string;
 let db: BridgeDatabase;
@@ -243,6 +245,32 @@ describe("deliver (§5.9)", () => {
       }),
     ).toBe("unchanged");
     expect(conflicts()).toHaveLength(1);
+  });
+
+  it("a [Try again] stays in effect when the batch reports more evidence before the next pass (A§7.2)", () => {
+    intent("I10", ["title"]);
+    base("title", "I10", "From Apple", "From Apple");
+    const units = [unit(11), unit(12)];
+    const rejection = { code: "PROFILE_INVALID", unitIds: [units[1] as DataUnitId] };
+    expect(deliver(db, status("I10", "rejected", units, [], rejection), { current })).toBe(
+      "refused",
+    );
+    expect(partlySynced(db, "b")).toBe(1);
+    expect(retryRefused(db, "b")).toBe(1);
+    // A late ACK of the other unit, before the pass reads Reminders and plans again.
+    expect(
+      deliver(db, status("I10", "rejected", units, [units[0] as DataUnitId], rejection), {
+        current,
+      }),
+    ).toBe("partial");
+    expect(row("I10")).toMatchObject({ state: "refused", state_reason: "lfcp_partial" });
+    expect(db.prepare("SELECT kind, field FROM conflicts WHERE resolved_at IS NULL").all()).toEqual(
+      [],
+    );
+    // The base stays the retry's: the planner sees the Apple change again.
+    expect(
+      db.prepare("SELECT apple_proj_json, lfcp_proj_json FROM bases WHERE field = 'title'").get(),
+    ).toEqual({ apple_proj_json: '"title@replica"', lfcp_proj_json: '"title@replica"' });
   });
 
   it("#5 pending with more accepted units keeps the evidence", () => {

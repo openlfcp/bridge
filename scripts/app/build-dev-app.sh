@@ -1,10 +1,17 @@
 #!/bin/bash
 # A development "LFCP Bridge.app" for the L5 smoke (PLAN §E-004): the layout of A§2.1 for the
 # machine's own architecture, signed ad-hoc from the inside out with the hardened runtime. The
-# release build (pinned universal Node, both slices, Sparkle, DMG) is E-005's scripts/package-app.
+# release build (pinned universal Node, both slices, DMG) is E-005's scripts/package-app.
 #
 #   scripts/app/build-dev-app.sh <out-dir>              (macOS; after pnpm install --frozen-lockfile)
 #   TEST_HOOKS=1 scripts/app/build-dev-app.sh <out-dir> the shell with the smoke's hooks
+#
+# Environment (all optional): APP_VERSION (default <host version>-dev), BUILD_NUMBER (default 1),
+# SU_FEED_URL and SU_PUBLIC_ED_KEY (Sparkle: without them the build has no updater),
+# SU_AUTO_UPDATE=1 (SUAutomaticallyUpdate true), SIGN_IDENTITY / SIGN_KEYCHAIN (default ad-hoc;
+# scripts/app/update-test.sh signs N and N+1 with one certificate, for a stable requirement).
+#
+#   Contents/Frameworks/Sparkle.framework        scripts/app/embed-sparkle.sh
 #
 #   Contents/MacOS/LFCP Bridge                   app/ (swift build -c release)
 #   Contents/MacOS/lfcp-reminders-helper         helper/scripts/build-app.sh
@@ -21,7 +28,10 @@ APP="$OUT/LFCP Bridge.app"
 C="$APP/Contents"
 WORK="$OUT/work"
 ARCH="$(uname -m)"
-VERSION="$(node -p 'require(process.argv[1]).version' "$ROOT/packages/host/package.json")"
+VERSION="${APP_VERSION:-$(node -p 'require(process.argv[1]).version' "$ROOT/packages/host/package.json")-dev}"
+IDENTITY="${SIGN_IDENTITY:--}"
+# shellcheck source=embed-sparkle.sh
+. "$ROOT/scripts/app/embed-sparkle.sh"
 rm -rf "$APP" "$WORK"
 mkdir -p "$C/MacOS" "$C/Resources/node/bin" "$C/Resources/host/node_modules" \
   "$C/Library/LaunchAgents" "$WORK"
@@ -34,11 +44,19 @@ scratch="$ROOT/app/.build/dev${TEST_HOOKS:+-hooks}"
 (cd "$ROOT/app" && swift build -c release --scratch-path "$scratch" ${flags[@]+"${flags[@]}"})
 bin="$(cd "$ROOT/app" && swift build -c release --scratch-path "$scratch" ${flags[@]+"${flags[@]}"} --show-bin-path)"
 cp "$bin/LFCPBridge" "$C/MacOS/LFCP Bridge"
+embed_sparkle "$bin" "$C"
 
 echo "== Info.plist, agent plist"
 cp "$ROOT/app/Support/Info.plist" "$C/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION-dev" \
-  -c "Set :CFBundleVersion ${BUILD_NUMBER:-1}" "$C/Info.plist"
+P="$C/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" \
+  -c "Set :CFBundleVersion ${BUILD_NUMBER:-1}" "$P"
+if [ -n "${SU_FEED_URL:-}" ]; then /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $SU_FEED_URL" "$P"; fi
+if [ -n "${SU_FEED_URL:-}" ] && [ "${SU_FEED_URL#http://}" != "$SU_FEED_URL" ]; then /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$P"; fi
+if [ -n "${SU_PUBLIC_ED_KEY:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $SU_PUBLIC_ED_KEY" "$P"
+fi
+/usr/libexec/PlistBuddy -c "Add :SUAutomaticallyUpdate bool $([ "${SU_AUTO_UPDATE:-0}" = 1 ] && echo true || echo false)" "$P"
 plutil -lint "$C/Info.plist" >/dev/null
 cp "$ROOT/app/Support/agent.plist" "$C/Library/LaunchAgents/org.openlfcp.bridge.agent.plist"
 plutil -lint "$C/Library/LaunchAgents/org.openlfcp.bridge.agent.plist" >/dev/null
@@ -68,8 +86,11 @@ node_arch="$(node -p process.arch)"
 # lib/binding.js loads prebuilds/<platform>-<arch>.node; only this machine's is needed here.
 cp "$src/prebuilds/darwin-$node_arch.node" "$B/prebuilds/"
 
-echo "== codesign (ad-hoc, hardened runtime, inside out)"
-sign() { codesign --force --sign - --timestamp=none --options runtime "$@"; }
+echo "== codesign (${IDENTITY/#-/ad-hoc}, hardened runtime, inside out)"
+sign_flags=(--force --sign "$IDENTITY" --timestamp=none --options runtime)
+if [ -n "${SIGN_KEYCHAIN:-}" ]; then sign_flags+=(--keychain "$SIGN_KEYCHAIN"); fi
+sign() { codesign "${sign_flags[@]}" "$@"; }
+sign_sparkle "$C"
 sign --identifier org.openlfcp.bridge.better-sqlite3 "$B/prebuilds/darwin-$node_arch.node"
 sign --identifier org.openlfcp.bridge.node --entitlements "$ROOT/app/Support/node.entitlements" \
   "$C/Resources/node/bin/node"

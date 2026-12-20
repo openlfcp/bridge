@@ -11,6 +11,7 @@
   "include": [
     "packages/*/test/**/*.ts",
     "packages/*/test-support/**/*.ts",
+    "packages/*/test-host/**/*.ts",
     "scripts/test/**/*.ts",
     "vitest.config.ts"
   ]

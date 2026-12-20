@@ -9,14 +9,34 @@ import { join } from "node:path";
 import { receiptOf } from "@openlfcp/client";
 import { toHex } from "@openlfcp/core";
 import { deleteTask, principalRef, setDue, setTitle, unassign } from "@openlfcp/shared-objects";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppHost } from "../src/app/serve.js";
+import { pairSectionOp, sectionInstallation } from "../src/control/pair-section.js";
+import { retryHelperOp, tryAgain } from "../src/control/retry-helper.js";
 import { snapshot } from "../src/db/acceptances.js";
+import { setCertificationTest } from "../src/db/instance-flags.js";
 import { STOP_FILE } from "../src/db/stop.js";
 import { BridgeProcess, bumpControl, Holds } from "../src/index.js";
+import { ConnectionBudget } from "../src/lfcp/budget.js";
+import { deliver } from "../src/lfcp/delivery.js";
+import { partlySynced } from "../src/needs-attention.js";
 import { markerUrl } from "../src/ownership.js";
+import { currentLfcp } from "../src/reconcile/handler.js";
+import { sectionView } from "../src/reconcile/section-view.js";
+import { runtimeInstallations } from "../src/run/machine.js";
 import { RECHECK_MS } from "../src/run/process.js";
 import { type Bridge, bridge } from "./support/bridge.js";
+
+// pair-section's approval (E-033.2): the SDK's completePairing, when a test sets it.
+const sdk = vi.hoisted(() => ({ completePairing: undefined as undefined | (() => unknown) }));
+vi.mock("@openlfcp/client", async (actual) => {
+  const real = await actual<typeof import("@openlfcp/client")>();
+  return {
+    ...real,
+    completePairing: (...a: Parameters<typeof real.completePairing>) =>
+      sdk.completePairing === undefined ? real.completePairing(...a) : sdk.completePairing(),
+  };
+});
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
 let b: Bridge;
@@ -30,6 +50,8 @@ afterEach(async () => {
 /** A process on the harness's binding; the list carries this bridge's ownership marker. */
 /** The writes-verified flag of the processes made below (§7.6). */
 const verified = { now: false };
+/** The installation ports of the last processOf. */
+let ports: ConstructorParameters<typeof BridgeProcess>[0]["installations"][number];
 
 function processOf(
   o: {
@@ -39,9 +61,12 @@ function processOf(
     host?: (key: PropertyKey, target: typeof b.host) => unknown;
     stopped?: () => boolean;
     shuttingDown?: () => boolean;
-    onHoldsLifted?: (reasons: ReadonlySet<string>) => void;
+    onHoldsLifted?: ConstructorParameters<typeof BridgeProcess>[0]["onHoldsLifted"];
+    stallsOf?: (binding: string) => number;
     controlEveryMs?: number;
     timers?: ConstructorParameters<typeof BridgeProcess>[0]["timers"];
+    /** The installation is not open at the start: the test adds it (addInstallation). */
+    later?: boolean;
   } = {},
 ) {
   b.db
@@ -51,28 +76,27 @@ function processOf(
     url: markerUrl(INSTANCE, toHex(b.R)),
     completed: true,
   });
+  ports = {
+    id: "i",
+    // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
+    host: new Proxy(b.host, {
+      get(target, key) {
+        if (key === "isLive") return () => true;
+        const over = o.host?.(key, target);
+        if (over !== undefined) return over;
+        const v = Reflect.get(target, key, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }),
+    receipt: (r, op) => receiptOf(b.storage, r, op),
+    access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+    me: principalRef(b.root),
+    createdBy: b.root,
+  };
   p = new BridgeProcess({
     db: b.db,
     transport: b.t,
-    installations: [
-      {
-        id: "i",
-        // lfcp_live (§5.3): the offline host never is; LFCP counts as caught up here.
-        host: new Proxy(b.host, {
-          get(target, key) {
-            if (key === "isLive") return () => true;
-            const over = o.host?.(key, target);
-            if (over !== undefined) return over;
-            const v = Reflect.get(target, key, target);
-            return typeof v === "function" ? v.bind(target) : v;
-          },
-        }),
-        receipt: (r, op) => receiptOf(b.storage, r, op),
-        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
-        me: principalRef(b.root),
-        createdBy: b.root,
-      },
-    ],
+    installations: o.later === true ? [] : [ports],
     instanceId: INSTANCE,
     writesVerified: () => verified.now,
     stopped: o.stopped ?? (() => false),
@@ -82,6 +106,7 @@ function processOf(
     maxDelayMs: 20,
     controlEveryMs: o.controlEveryMs ?? 60_000,
     ...(o.onHoldsLifted === undefined ? {} : { onHoldsLifted: o.onHoldsLifted }),
+    ...(o.stallsOf === undefined ? {} : { stallsOf: o.stallsOf }),
     ...(o.timers === undefined ? {} : { timers: o.timers }),
   });
   return p;
@@ -129,6 +154,67 @@ describe("start and the write gate (B16, §7.6)", () => {
     verified.now = false;
   });
 
+  it("a binding of 0.5 waiting for its unbind is not applied at the start nor by a later pass (E-036)", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    b.db
+      .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy05.unbind', ?)")
+      .run(JSON.stringify({ state: "pending", bindings: ["b"] }));
+    const proc = processOf();
+    await proc.start();
+    expect(reminders()).toEqual([]);
+    expect(runsOf("apply")).toBe(0);
+    expect(await proc.pass("b")).toMatchObject({ kind: "dry", why: "gate" });
+    b.db
+      .prepare("UPDATE meta SET value = ? WHERE key = 'legacy05.unbind'")
+      .run(JSON.stringify({ state: "notice", bindings: ["b"] }));
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+  });
+
+  describe("certification_test on a certified host (A§9.4, E23)", () => {
+    /** One harness binding 'b', a verification one at the start; `ordinary` makes it ordinary beside a verification binding 'v' (another list, never passed). */
+    async function started(flag: boolean) {
+      b = await bridge();
+      await b.task("Buy milk");
+      verified.now = true;
+      setCertificationTest(b.db, flag);
+      const modes: string[] = [];
+      (b.t as unknown as { setWriteMode: (m: string) => Promise<void> }).setWriteMode = async (
+        m,
+      ) => {
+        modes.push(m);
+      };
+      const proc = processOf();
+      await proc.start();
+      const ordinary = () => {
+        b.db
+          .prepare(
+            "INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_ref, verification, state, approved_at, strict_until, created_at) SELECT 'v', installation_id, ?, adapter, transport, 'LV', 1, state, approved_at, strict_until, created_at FROM bindings WHERE id = 'b'",
+          )
+          .run("ab".repeat(32));
+        b.db.prepare("UPDATE bindings SET verification = 0 WHERE id = 'b'").run();
+      };
+      return { proc, modes, ordinary };
+    }
+
+    it("flag on: mode verification, the verification binding writes, the ordinary one is gated", async () => {
+      const { proc, modes, ordinary } = await started(true);
+      expect(modes.at(-1)).toBe("verification");
+      expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+      ordinary();
+      expect(await proc.pass("b")).toMatchObject({ kind: "dry", why: "gate" });
+      verified.now = false;
+    });
+
+    it("flag off: mode verified and the ordinary binding writes", async () => {
+      const { proc, modes, ordinary } = await started(false);
+      expect(modes.at(-1)).toBe("verified");
+      ordinary();
+      expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+      verified.now = false;
+    });
+  });
+
   it("pending_dry_run is never applied, even a verification binding", async () => {
     b = await bridge();
     await b.task("Buy milk");
@@ -143,6 +229,170 @@ describe("start and the write gate (B16, §7.6)", () => {
     await b.task("Buy milk");
     await processOf().start();
     expect(reminders()[0]?.linkUrl).toContain(`&b=${INSTANCE.slice(0, 8)}`);
+  });
+});
+
+describe("an installation opened while the process runs (E-033.2)", () => {
+  it("is subscribed and passed at once, without a restart; a second open is a no-op", async () => {
+    b = await bridge();
+    const task = await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    expect(reminders()).toEqual([]);
+    expect(proc.installation("i")).toBeUndefined();
+
+    expect(await proc.addInstallation(ports)).toBe(true);
+    expect(proc.installation("i")).toBe(ports);
+    await quiet(proc);
+    expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+    expect(await proc.addInstallation(ports)).toBe(false);
+
+    // Its triggers are subscribed: an edit in Apple reaches LFCP, one in LFCP reaches Apple.
+    const r = reminders()[0];
+    if (r === undefined) throw new Error("no reminder");
+    b.person.edit(r.ref, { title: "Buy oat milk" });
+    await new Promise((x) => setTimeout(x, 40));
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Buy oat milk");
+    await b.edit(setTitle(b.now(task.id), "Buy bread"));
+    proc.schedule("b");
+    await new Promise((x) => setTimeout(x, 20));
+    await quiet(proc);
+    expect(reminders()[0]?.title).toBe("Buy bread");
+  });
+
+  it("a section pair-section records is opened by the running process, without a restart", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    const proc = processOf({ later: true });
+    await proc.start();
+    const x = toHex(b.R);
+    // pair-section's journal: D_X asked for X (requestPairing done), the approval comes now.
+    b.db
+      .prepare("INSERT INTO meta (key, value) VALUES ('section.r1', ?)")
+      .run(JSON.stringify({ installation: "section-1", x, operation: "op-1" }));
+    sdk.completePairing = async () => ({
+      kind: "approved",
+      certificate: {},
+      candidates: [{ resource: b.R, status: "ready" }],
+    });
+    const closed: string[] = [];
+    // The machine's handoff (runMachine): the recorded installation's storage, opened by id.
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({
+        ...(sectionInstallation(b.db, x) === id ? { ports: { ...ports, id } } : {}),
+        close: () => closed.push(id),
+      }),
+    });
+    const dir = mkdtempSync(join(tmpdir(), "lfcp-bridge-rt-"));
+    try {
+      const pair = pairSectionOp({
+        db: b.db,
+        installation: "i",
+        installations: dir,
+        budget: new ConnectionBudget(),
+        write: async () => {},
+        written: () => true,
+        published: () => "request-ready",
+        open: async () =>
+          ({
+            close: () => {},
+            flow: {},
+            installation: { signer: { descriptor: { principalId: new Uint8Array(32) } } },
+          }) as never,
+        opened: runtime.open,
+      });
+      expect(proc.installation("section-1")).toBeUndefined();
+      const out = await pair.run({
+        row: { id: "r1", state: "request-ready" } as never,
+        entry: {
+          op: "pair-section",
+          binding: Buffer.from(b.R).toString("base64url"),
+          args: { link: "lfcp://pair?x#secret" },
+          client: { app: "obsidian", protocol: 1 },
+          at: "2026-11-19T09:59:00Z",
+        },
+        effect: () => true,
+      });
+      expect(out).toEqual({ step: "ready" });
+      // The same running process holds it now: its section reads through it (the preview's).
+      const inst = proc.installation("section-1");
+      expect(inst?.id).toBe("section-1");
+      if (inst === undefined) throw new Error("not opened");
+      expect(sectionView(inst.host, b.R)?.tasks.map((t) => t.title)).toEqual(["Buy milk"]);
+      // A second run of the row (a restart of the row, not of the process) opens it once.
+      expect(
+        await pair.run({
+          row: { id: "r1", state: "ready" } as never,
+          entry: {
+            op: "pair-section",
+            binding: Buffer.from(b.R).toString("base64url"),
+            args: {},
+          } as never,
+          effect: () => true,
+        }),
+      ).toEqual({ wait: true });
+      expect(proc.installation("section-1")).toBe(inst);
+      expect(closed).toEqual([]);
+    } finally {
+      sdk.completePairing = undefined;
+      await runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a failed open of its sections leaves it unregistered: the storage is closed, a retry reopens it", async () => {
+    b = await bridge();
+    await b.task("Buy milk");
+    let fail = true;
+    // The failed attempt's host (the harness's one is shared with the retry): its stop is counted.
+    let stopped = 0;
+    const proc = processOf({
+      later: true,
+      // The harness's section is open already: while failing, it reads as not open yet.
+      host: (key, target) =>
+        key === "isOpen"
+          ? (R: Parameters<typeof target.isOpen>[0]) => !fail && target.isOpen(R)
+          : key === "open"
+            ? async (R: Parameters<typeof target.open>[0]) => {
+                if (fail) throw new Error("open failed");
+                return target.open(R);
+              }
+            : key === "stop" && fail
+              ? async () => {
+                  stopped += 1;
+                }
+              : undefined,
+    });
+    await proc.start();
+    const closed: string[] = [];
+    const runtime = runtimeInstallations({
+      process: () => proc,
+      open: async (id) => ({ ports, close: () => closed.push(id) }),
+    });
+    try {
+      await expect(runtime.open("i")).rejects.toThrow(/open failed/);
+      expect(closed).toEqual(["i"]);
+      expect(stopped).toBe(1);
+      expect(proc.installation("i")).toBeUndefined();
+      fail = false;
+      await runtime.open("i");
+      expect(proc.installation("i")).toBe(ports);
+      await quiet(proc);
+      expect(reminders().map((r) => r.title)).toEqual(["Buy milk"]);
+      expect(closed).toEqual(["i"]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("is refused once the process is stopping", async () => {
+    b = await bridge();
+    const proc = processOf({ later: true });
+    await proc.start();
+    await proc.stop();
+    await expect(proc.addInstallation(ports)).rejects.toThrow(/stopping/);
   });
 });
 
@@ -575,6 +825,494 @@ describe("review PR 9b", () => {
     await sleep(60);
     await proc.idle();
     expect(lifted).toContain("helper_unavailable");
+  });
+
+  it("a Try again between two looks at the control state still reaches the supervisor hook", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    // No look at the control state comes within the test: only the try's own delivery counts.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_unavailable");
+    await proc.idle();
+    expect(lifted).toEqual(["helper_unavailable"]);
+    expect(new Holds(b.db).has("b", "helper_unavailable")).toBe(false);
+  });
+
+  it("a Try again names its binding to the hook: only that list's stalls are forgotten", async () => {
+    b = await bridge();
+    const lifts: { binding: string; reason: string }[] = [];
+    const proc = processOf({ onHoldsLifted: (_r, l) => lifts.push(...l) });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall", "b");
+    await proc.idle();
+    expect(lifts).toEqual([{ binding: "b", reason: "helper_stall" }]);
+  });
+
+  it("a Try again is handled once: the next look at the control state passes no more", async () => {
+    b = await bridge();
+    new Holds(b.db).set("b", "helper_stall");
+    const proc = processOf({ controlEveryMs: 50 });
+    await proc.start();
+    await quiet(proc);
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    // A pass after this one would time out on the ownership lookup.
+    const find = b.t.find.bind(b.t);
+    let reads = 0;
+    b.t.find = async () => {
+      reads++;
+      throw new Error("eventkit_timeout");
+    };
+    try {
+      await sleep(150);
+      await proc.idle();
+    } finally {
+      b.t.find = find;
+    }
+    expect(reads).toBe(0);
+  });
+
+  it("a Try again delivers with it a hold support lifted since the last look at the control state", async () => {
+    b = await bridge();
+    const lifted: string[] = [];
+    const holds = new Holds(b.db);
+    holds.set("b", "helper_unavailable");
+    holds.set("b", "helper_stall");
+    // No look at the control state comes within the test.
+    const proc = processOf({ onHoldsLifted: (r) => lifted.push(...r) });
+    await proc.start();
+    holds.accept("b", "helper_unavailable");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    expect(lifted.sort()).toEqual(["helper_stall", "helper_unavailable"]);
+  });
+
+  it("a Try again whose pass fails in the background is journaled, not left unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    // The helper stalls again: the ownership lookup of the try's pass times out.
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("timed out");
+    };
+    proc.holdLifted("helper_stall");
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as {
+      n: number;
+    };
+    expect(failed.n).toBe(1);
+  });
+
+  it("a Try again's follow-up pass queued behind one in flight fails in the journal, not unhandled", async () => {
+    b = await bridge();
+    const proc = processOf({});
+    await proc.start();
+    let reads = 0;
+    let finish: () => void = () => {};
+    const blocked = new Promise<void>((r) => {
+      finish = r;
+    });
+    const find = b.t.find.bind(b.t);
+    b.t.find = async (...args: Parameters<typeof find>) => {
+      reads++;
+      if (reads > 1) throw new Error("timed out");
+      await blocked;
+      return find(...args);
+    };
+    // A pass in flight past the helper_stall gate; the hold is set, then a Try again lifts it.
+    const inFlight = proc.pass("b");
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    proc.holdLifted("helper_stall");
+    finish();
+    await inFlight;
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    expect(reads).toBe(2);
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+  });
+
+  it("a Try again of helper_stall recovers only with a pass whose effects did not stall either", async () => {
+    b = await bridge();
+    let stalls = 0;
+    const proc = processOf({ stallsOf: () => stalls });
+    await proc.start();
+    new Holds(b.db).set("b", "helper_stall");
+    expect(tryAgain(b.db, "b")).toEqual({ kind: "tried" });
+    const recovered = () =>
+      (
+        b.db.prepare("SELECT recovered_at FROM try_again WHERE reason = 'helper_stall'").get() as {
+          recovered_at: string | null;
+        }
+      ).recovered_at;
+    // The plan reads the list; items.create then stalls on it.
+    await b.task("Buy milk");
+    const apply = b.t.apply.bind(b.t);
+    b.t.apply = async (...a: Parameters<typeof apply>) => {
+      stalls++;
+      return apply(...a);
+    };
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).toBeNull();
+    b.t.apply = apply;
+    expect(await proc.pass("b")).toMatchObject({ kind: "applied" });
+    expect(recovered()).not.toBeNull();
+  });
+});
+
+describe("a partly-synced Try again (A§7.2)", () => {
+  /**
+   * A title edit in Apple the server refused: one partly-synced field. `keepOptimistic`: the
+   * replica keeps the refused value (the client's terminal NACK), else it shows LFCP's again.
+   * `complete`: the refused edit completes the reminder instead. `lfcpTitle`: a newer LFCP edit
+   * the replica shows by the time the rejection is reported.
+   */
+  async function refusedTitle(keepOptimistic = false, complete = false, lfcpTitle?: string) {
+    b = await bridge();
+    const task = await b.task("Original title");
+    await b.sync();
+    const reminder = b.reminders().find((r) => r.title === "Original title");
+    if (reminder === undefined) throw new Error("no reminder");
+    b.person.edit(reminder.ref, complete ? { completed: true } : { title: "From Apple" });
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined) throw new Error("no intent");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    if (lfcpTitle !== undefined) await b.edit(setTitle(b.now(task.id), lfcpTitle));
+    else if (!keepOptimistic) await b.edit(setTitle(b.now(task.id), "Original title"));
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({
+      db: b.db,
+      pass: (x, before) => proc.passInBackground(x, before),
+    });
+    const tryAgainNow = () =>
+      op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true });
+    return { task, proc, tryAgainNow };
+  }
+
+  it("Reminders not answering: the refused change stays partly-synced until a pass sends it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    // The pass is skipped: the request stays open and is run again (C's repeatable code).
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // Reminders back: the pass it runs reconsiders the refused change and sends it.
+    b.t.setStatus({ state: "ok" });
+    for (let i = 0; i < 300 && partlySynced(b.db, "b") > 0; i++) await sleep(10);
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a Try again whose pass is skipped starts no effect: a later cancel still stops it", async () => {
+    const { proc } = await refusedTitle();
+    const op = retryHelperOp({ db: b.db, pass: (x, before) => proc.passInBackground(x, before) });
+    let asked = 0;
+    const run = (go: boolean) =>
+      op.run({
+        row: { binding: "b" } as never,
+        entry: {} as never,
+        effect: () => {
+          asked++;
+          return go;
+        },
+      });
+    b.t.setStatus({ state: "unavailable", reason: "helper_crashed" });
+    // A§3.3: the skipped pass reopened nothing, so no effect was marked started.
+    expect(await run(true)).toEqual({ repeat: "helper_unavailable" });
+    expect(asked).toBe(0);
+    await proc.idle();
+    // Cancelled meanwhile: the next pass reads Reminders, asks before reopening, and stops.
+    b.t.setStatus({ state: "ok" });
+    expect(await run(false)).toEqual({ state: "stale", code: "stale_generation" });
+    expect(asked).toBe(1);
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a list snapshot that fails leaves the change partly-synced for the next pass", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The next pass reads the list: the refused change is reconsidered and sent.
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a Try again whose pass never read the list stays open: run again (as after a restart), it applies", async () => {
+    const { task, proc } = await refusedTitle();
+    const run = (pass: (x: string, before: () => void) => unknown) =>
+      retryHelperOp({ db: b.db, pass }).run({
+        row: { binding: "b" } as never,
+        entry: {} as never,
+        effect: () => true,
+      });
+    // The host stops before any pass read the list: the work held in memory is gone. The request
+    // is not final, so control_exec keeps it executing and recovery runs it again.
+    expect(await run(async () => ({ kind: "applied" }))).toEqual({ repeat: "helper_unavailable" });
+    expect(partlySynced(b.db, "b")).toBe(1);
+    expect(await run((x, before) => proc.passInBackground(x, before))).toEqual({
+      state: "applied",
+    });
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a dry pass leaves the refused change partly-synced and its base with the refused intent", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    b.db.prepare("UPDATE bindings SET verification = 0").run();
+    const owner = () =>
+      b.db
+        .prepare(
+          "SELECT intent_id FROM bases WHERE binding_id = 'b' AND task_id = ? AND field = 'title'",
+        )
+        .get(task.id);
+    const refusedOwner = owner();
+    expect(refusedOwner).toMatchObject({ intent_id: expect.any(String) });
+    const dry = runsOf("dry");
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    expect(runsOf("dry")).toBe(dry + 1);
+    expect(owner()).toEqual(refusedOwner);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("an incomplete list read leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => ({
+      ...(await snapshot(...a)),
+      complete: false,
+      items: [],
+    });
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a pass a new guard holds leaves the refused change partly-synced", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const snapshot = b.t.snapshot.bind(b.t);
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      const current = await snapshot(...a);
+      return { ...current, items: current.items.filter((i) => i.title !== "From Apple") };
+    };
+    b.db
+      .prepare(
+        "UPDATE runs SET stats_json = json_set(stats_json, '$.linkedApple', 100) WHERE kind = 'apply'",
+      )
+      .run();
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await proc.idle();
+    b.t.snapshot = snapshot;
+    expect(new Holds(b.db).has("b", "guard_count_drop")).toBe(true);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("a newer LFCP edit made before the rejection wins over the refused change (B14)", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(false, false, "New LFCP title");
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("New LFCP title");
+    expect(b.reminders().map((r) => r.title)).toContain("New LFCP title");
+    expect(partlySynced(b.db, "b")).toBe(0);
+  });
+
+  it("a refused import the replica still shows is sent again", async () => {
+    b = await bridge();
+    await b.sync();
+    b.person.create(b.list.id, "From Apple");
+    const [refused] = (await b.sync()).prepared;
+    if (refused === undefined || refused.kind !== "create_task") throw new Error("no import");
+    const receipt = await receiptOf(b.storage, b.R, refused.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      b.db,
+      {
+        operationId: refused.operationId,
+        status: "rejected",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: [],
+        affectedNodeIds: [],
+        rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+      } as never,
+      { current: currentLfcp(() => b.host.replica(b.R)) },
+    );
+    expect(partlySynced(b.db, "b")).toBe(1);
+    const proc = processOf();
+    await proc.start();
+    await quiet(proc);
+    const op = retryHelperOp({ db: b.db, pass: (x, before) => proc.passInBackground(x, before) });
+    expect(
+      await op.run({ row: { binding: "b" } as never, entry: {} as never, effect: () => true }),
+    ).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(
+      b.db.prepare("SELECT kind, state FROM intents WHERE direction = 'to_lfcp' ORDER BY id").all(),
+    ).toEqual([
+      { kind: "create_task", state: "refused" },
+      { kind: "update_task", state: "finalized" },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
+  });
+
+  it("a refused change the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true);
+    expect(b.now(task.id).title).toBe("From Apple");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.db.prepare("SELECT resolution FROM intent_resolutions").all()).toEqual([
+      { resolution: "retried" },
+    ]);
+  });
+
+  it("a refused completion the replica still shows is sent again", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle(true, true);
+    expect(b.now(task.id).status).toBe("done");
+    const writes = () =>
+      b.db
+        .prepare("SELECT state, batch_status FROM intents WHERE kind = 'update_task' ORDER BY id")
+        .all();
+    expect(writes()).toEqual([{ state: "refused", batch_status: "rejected" }]);
+    expect(await tryAgainNow()).toEqual({ state: "applied" });
+    await quiet(proc);
+    expect(writes()).toEqual([
+      { state: "refused", batch_status: "rejected" },
+      { state: "finalized", batch_status: expect.not.stringMatching(/^(noop|rejected)$/) },
+    ]);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).status).toBe("done");
+  });
+
+  it("a pass a standing hold stops leaves the refused change partly-synced for the pass after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    new Holds(b.db).set("b", "guard_backlog");
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    await quiet(proc);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+    // The hold gone: the next pass reconsiders the refused change and sends it.
+    new Holds(b.db).lift("b", "guard_backlog");
+    await proc.pass("b");
+    await quiet(proc);
+    expect(partlySynced(b.db, "b")).toBe(0);
+    expect(b.now(task.id).title).toBe("From Apple");
+  });
+
+  it("a Try again during a list read waits for a read that starts after it", async () => {
+    const { task, proc, tryAgainNow } = await refusedTitle();
+    const reminder = b.reminders().find((r) => r.title === "From Apple");
+    if (reminder === undefined) throw new Error("no reminder");
+    const snapshot = b.t.snapshot.bind(b.t);
+    let captured = () => {};
+    const read = new Promise<void>((r) => (captured = r));
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    // The first read captures the Apple edit, then waits; every later read times out.
+    b.t.snapshot = async (...a: Parameters<typeof snapshot>) => {
+      if (++reads !== 1) throw new Error("eventkit_timeout");
+      const stale = await snapshot(...a);
+      captured();
+      await gate;
+      return stale;
+    };
+    const inFlight = proc.pass("b");
+    await read;
+    let asked: ReturnType<typeof tryAgainNow> | undefined;
+    try {
+      // The person reverts the edit in Reminders, then asks to try again; the op waits for the
+      // binding's pass, which waits for the read in flight.
+      b.person.edit(reminder.ref, { title: "Original title" });
+      asked = tryAgainNow();
+    } finally {
+      release();
+    }
+    expect(await asked).toEqual({ repeat: "helper_unavailable" });
+    await inFlight;
+    await quiet(proc);
+    b.t.snapshot = snapshot;
+    expect(reads).toBeGreaterThan(1);
+    expect(b.now(task.id).title).toBe("Original title");
+    expect(partlySynced(b.db, "b")).toBe(1);
+  });
+
+  it("an ownership lookup that times out is journaled, not unhandled; the change stays partly-synced", async () => {
+    const { proc, tryAgainNow } = await refusedTitle();
+    const find = b.t.find.bind(b.t);
+    b.t.find = async () => {
+      throw new Error("eventkit_timeout");
+    };
+    expect(await tryAgainNow()).toEqual({ repeat: "helper_unavailable" });
+    await proc.idle();
+    await sleep(0);
+    b.t.find = find;
+    const failed = b.db
+      .prepare("SELECT count(*) AS n FROM journal WHERE key = 'pass.failed'")
+      .get() as { n: number };
+    expect(failed.n).toBe(1);
+    expect(partlySynced(b.db, "b")).toBe(1);
   });
 });
 

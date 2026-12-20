@@ -14,11 +14,13 @@ import type { ShellCode } from "./app/serve.js";
 import { type BootstrapTransport, LIST_PREFIX, VERIFY_PREFIX } from "./bootstrap.js";
 import { type BridgeConfig, type BridgePaths, bridgePaths, loadConfig } from "./config.js";
 import type { QuestionEvent } from "./control/client.js";
+import type { DepartOp, DepartReply, DepartureEvent } from "./control/depart-op.js";
 import { type BridgeDatabase, openBridgeDatabase } from "./db/database.js";
 import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
 import { faultFromEnv } from "./fault.js";
 import { type Launchctl, launchctl } from "./launchd.js";
+import { bridgeBudget } from "./lfcp/budget.js";
 import type { MigrationPorts } from "./migration.js";
 import { installationPorts, machineProcess } from "./run/machine.js";
 import type { InstallationPorts } from "./run/process.js";
@@ -34,15 +36,44 @@ export interface RunningProcess {
   stop(reason?: string): Promise<void>;
   /** Its transport: support commands use it, never a second one (A§7.3). */
   readonly transport?: BootstrapTransport;
+  /** The helper's write mode follows the gate again (after a command's own narrow mode). */
+  writesChanged?(): Promise<void>;
   /** Runs a support command serialized with its passes (BridgeProcess.exclusive). */
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */
   connected?(): boolean | undefined;
+  /** Some server refused the upgrade with HTTP 429 (I18): Check's server_429. */
+  refused429?(): boolean;
   /**
    * The menu's answer to a question (IPC `answer`, E-042): the same control_exec admission as an
    * answer in `C`. The outcome of its row.
    */
   answer?(questionId: string, choice: string): Promise<{ state: string; code?: string }>;
+  /**
+   * The menu's [Try again] (IPC `retry`, E-008): op retry-helper through the same control_exec
+   * admission as one in `C`, with its limits (E-043). The outcome of its row.
+   */
+  retry?(bindingId: string): Promise<{ state: string; code?: string }>;
+  /**
+   * The menu's Remove from Reminders (IPC `remove`, A§6.3): op remove through the same
+   * control_exec admission as one in `C`; `ack` after `rejected{unresolved_work}`. Ends with the
+   * request's outcome and its detail (JSON: the counts, `markerRetired:false{reason}`).
+   */
+  remove?(
+    bindingId: string,
+    ack: boolean,
+  ): Promise<{ state: string; code?: string; detail?: string }>;
+  /**
+   * Uninstall / Disconnect from Obsidian (IPC `depart`, A§6.3): Remove on every section, then the
+   * lifecycle record in every `C`. Replies at the admission; the phases come as `onDeparture`.
+   */
+  depart?(op: DepartOp, a: { ack?: boolean; anyway?: boolean }): DepartReply;
+  /** The departure's phases for the shell's `departure` events; an open one is told again. */
+  onDeparture?(listener: (e: DepartureEvent) => void): () => void;
+  /** The units written to `C` (Check): the latest write, and the error of a later failed one. */
+  controlWrites?():
+    | { readonly at?: number; readonly error?: string; readonly pending?: boolean }
+    | undefined;
   /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
   onQuestion?(listener: (e: QuestionEvent) => void): () => void;
 }
@@ -179,7 +210,7 @@ export async function machineRuntime(env: NodeJS.ProcessEnv = process.env): Prom
       }
       return undefined;
     },
-    openInstallations: () => installationPorts(db),
+    openInstallations: () => installationPorts(db, { budget: bridgeBudget }),
     startProcess: async (shuttingDown, app) => {
       const fault = faultFromEnv(env);
       // LFCP_BRIDGE_APP: set by the shell of LFCP Bridge.app to its bundle (A§2.1).

@@ -1,12 +1,15 @@
 #!/bin/bash
 # T§2 L5 on a packaged LFCP Bridge.app (scripts/app/package-app.sh), run where it was copied to —
 # a path with a space, a PATH without node, no node_modules of the repository:
-#   Info.plist (bundle id, LSMinimumSystemVersion 15.0, Sparkle keys), every Mach-O universal and
+#   Info.plist (bundle id, LSMinimumSystemVersion 15.0, Sparkle keys), Sparkle.framework, every Mach-O universal and
 #   loadable on 15.0, the signature (--strict --deep, hardened runtime, entitlements), the pinned
 #   Node and its ABI, no test hooks, then `bridge.mjs --self-test` (runtime, sqlite, Automerge,
 #   helper `ping`) on this machine's slice, and on Apple silicon the x86_64 slice under Rosetta.
 #
 #   scripts/app/check-app.sh <app>      exit 0 only when every check passes
+#
+# EXPECT_AUTO_UPDATE=1: the build was made after the mixed-versions test (T§3) was green, so
+# SUAutomaticallyUpdate must be true; otherwise (the default) it must be false (PLAN §E-056).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP="${1:?usage: check-app.sh <app>}"
@@ -45,7 +48,8 @@ fi
 echo "== Info.plist"
 for kv in "CFBundleIdentifier=org.openlfcp.bridge" "CFBundleExecutable=LFCP Bridge" \
   "LSMinimumSystemVersion=$MIN_MACOS" "LSUIElement=true" "SUEnableAutomaticChecks=true" \
-  "SUAutomaticallyUpdate=true" "SUScheduledCheckInterval=86400"; do
+  "SUAutomaticallyUpdate=$([ "${EXPECT_AUTO_UPDATE:-0}" = 1 ] && echo true || echo false)" \
+  "SUScheduledCheckInterval=86400"; do
   k="${kv%%=*}" want="${kv#*=}" got="$(plist "${kv%%=*}")"
   if [ "$got" = "$want" ]; then ok "Info.plist $k = $got"; else bad "Info.plist $k = '$got' (want '$want')"; fi
 done
@@ -61,6 +65,8 @@ for want in "MacOS/LFCP Bridge" "MacOS/lfcp-reminders-helper" "Resources/node/bi
   "Resources/host/node_modules/better-sqlite3/build/Release/better_sqlite3.node"; do
   [ -f "$C/$want" ] || bad "missing $want"
 done
+[ -d "$C/Frameworks/Sparkle.framework" ] || bad "missing Frameworks/Sparkle.framework"
+[ -e "$C/Frameworks/Sparkle.framework/Versions/B/XPCServices" ] && bad "Sparkle's XPC services are in the bundle"
 [ -x "$C/Resources/bin/lfcp-bridge" ] || bad "missing or not executable: Resources/bin/lfcp-bridge"
 for f in "${machos[@]}"; do
   rel="${f#"$C/"}"

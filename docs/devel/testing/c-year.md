@@ -8,14 +8,18 @@ budget of A§3.5.
 
 `packages/host/test/support/c-year.ts`, seeded, on a simulated clock:
 
-- the bridge (a service device with the base approval): the host's own `ControlClient` — `service`,
-  `status` with the 30-minute heartbeat, `bindings/<X>`, `events`, `questions.resolved`, the 7-day
-  cleanup; a preview at each turn-on (a section is turned on at the start and again once a month, a new
-  generation) and the questions, through the same port;
+- the bridge (a service device with the base approval): the host's own `ControlClient`, ticking every
+  30 simulated minutes — `service`, `status` with the heartbeat by E28 (on every unit, alone once
+  3 hours pass without one), `bindings/<X>`, `events`, `questions.resolved`, the 7-day cleanup; a
+  preview at each turn-on (a section is turned on at the start and again once a month, a new
+  generation) and the questions, written through it (`ControlClient.write`), so the heartbeat goes
+  with them too;
 - the root (the plugin): an answer to each question, a Snapshot of `C` once a week.
 
 8 sections, 20 transitions a day per binding (a complete check: `lastCompleteCheckAt` moves), 2
-questions a week per binding.
+questions a week per binding. `counts.heartbeats` in the figures is the bridge's units of the heartbeat
+alone (status's `heartbeatAt` and bindings' progress, nothing else); the job summary shows it with the
+units.
 
 ## What it measures
 
@@ -38,25 +42,28 @@ receives them as the sync client would, in a storage of their own, before it ope
 then loads the latest Snapshot and replays only the units beyond it. The run fails if the Snapshot did
 not load.
 
+The cold connection and admission gates for 0.6 are 15 s and 7.5 s (the owner's E29, which keeps
+Q-32's 15 s): after E28 the year measured 4.6 MiB of history, 3.3–5.1 s cold and 1.5–2.3 s admission
+on the ARM runners, while macos-15-intel spread 5.7–11.0 s and 2.4–5.0 s over three nights on the same
+history. 10 s and 5 s stay the A§3.5 targets after 0.6.
+
 The peak memory budget for 0.6 is 350 MiB with the cold client's heap limited as above (the owner's
 Q-16/Q-17). The 200 MiB whole-process figure of A§3.5 is the goal for later phases. The bridge's own
 replay of every unit it holds (a restart with no profile state) is in the figures for reference.
 
 Over budget fails the run: a release blocker (A§3.5, T§3). Every measure above fails it, the nightly
 job included; there is no report-only mode. Admission, the cold connection and its memory depend on
-sdk-ts (validating `ServiceControl` at admission), so until the bridge pins an sdk-ts that meets them
-on a one-year history, the nightly year fails. The history-bytes, cold-connection and admission budgets
-pass on a recorded year (12,553,416 B, 8.4 s, 2.8 s); the peak memory of the cold client (435,982,336 B
-measured against the 350 MiB budget, which stays) is the one known failure, until the sdk-ts follow-up
-that lowers it lands and is re-pinned.
+sdk-ts (validating `ServiceControl` at admission). Since E28 the nightly year passes every measure on
+the three runners with the gates above.
 
 The answer to the history budget is less writing, never fewer
-`control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and a
-binding's progress fields (`lastCompleteCheckAt`, `pending`) ride on the next unit it writes anyway, or on
-the heartbeat 30 minutes after the last unit.
+`control_exec` rows: the `ControlClient` writes only the fields that changed, and the heartbeat and the
+bindings' progress fields (`lastCompleteCheckAt`, `pending`) ride on every unit it writes, or make one
+unit of their own only once 3 hours pass without one (E28). Before E28 the heartbeat came alone every
+30 idle minutes: 16,721 of the bridge's 20,096 units in the nightly year of 2026-12-06.
 
 The cold client runs in its own process with a 30-minute timeout (`COLD_TIMEOUT_MS`), far above the
-10 s budget: a slow cold connection still gives its figures before the budget check fails the run, and
+15 s gate: a slow cold connection still gives its figures before the budget check fails the run, and
 the error says how the process ended (killed at the timeout, killed by a signal, or its exit code and stderr).
 The client itself stops waiting one minute before the kill and reports how far it got: the time of each
 phase (chain, DEKs, start), the units admitted and the time spent admitting them, the state of `C`, the

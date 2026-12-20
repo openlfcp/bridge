@@ -40,6 +40,8 @@ export interface ExecRow {
   readonly effectIds: readonly string[];
   readonly state: ExecState;
   readonly code: string | null;
+  /** `events.detail` that is not a code (A§6.3: `unresolved_work` counts, `markerRetired`). */
+  readonly detail: string | null;
   readonly lateCancel: boolean;
   readonly cancelSeenAt: string | null;
   readonly effectStartedAt: string | null;
@@ -80,8 +82,12 @@ export interface AdmitOptions {
 export type Admitted = { readonly fresh: boolean; readonly row: ExecRow };
 
 export interface ControlExecOptions {
-  /** Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction. */
-  readonly dropUnapprovedDevice?: (row: ExecRow) => void;
+  /**
+   * Drops the unapproved D_X of a pair-section cancelled before consume, in its transaction.
+   * `true` when dropped; `false`: D_X is approved and recorded already (consumed) — nothing
+   * dropped, the row goes on to `ready` (A§4.4).
+   */
+  readonly dropUnapprovedDevice?: (row: ExecRow) => boolean;
 }
 
 /** `events.detail` of an applied request cancelled after its first effect (A§3.3). */
@@ -93,11 +99,17 @@ export function eventOf(row: ExecRow): { state: EventState; code?: string; detai
   return {
     state,
     ...(row.code !== null ? { code: row.code } : {}),
-    ...(row.state === "applied" && row.lateCancel ? { detail: LATE_CANCEL_DETAIL } : {}),
+    ...(row.detail !== null
+      ? { detail: row.detail }
+      : row.state === "applied" && row.lateCancel
+        ? { detail: LATE_CANCEL_DETAIL }
+        : {}),
   };
 }
 
 const OPS: ReadonlySet<string> = new Set(SERVICE_CONTROL_V1_OPS);
+/** The ops that name a section with no binding row yet. */
+const ROWLESS_OPS: ReadonlySet<string> = new Set(["pair-section", "preview", "turn-on"]);
 const iso = () => new Date().toISOString();
 
 interface Raw {
@@ -112,6 +124,7 @@ interface Raw {
   effect_ids_json: string;
   state: ExecState;
   code: string | null;
+  detail: string | null;
   late_cancel: number;
   cancel_seen_at: string | null;
   effect_started_at: string | null;
@@ -132,6 +145,7 @@ const row = (r: Raw): ExecRow =>
     effectIds: Object.freeze(JSON.parse(r.effect_ids_json) as string[]),
     state: r.state,
     code: r.code,
+    detail: r.detail ?? null,
     lateCancel: r.late_cancel === 1,
     cancelSeenAt: r.cancel_seen_at,
     effectStartedAt: r.effect_started_at,
@@ -220,10 +234,11 @@ export class ControlExec {
         .prepare("SELECT generation, state FROM bindings WHERE id = ?")
         .get(i.binding) as { generation: number; state: string } | undefined;
       // A request for another generation, or for a binding no longer there, is stale (A§3.4).
-      // pair-section names the section it creates (A§4.3): no local row yet is no staleness.
+      // pair-section names the section it creates (A§4.3), preview the section it plans for
+      // (A§6.1): no local row yet is no staleness.
       if (
         b === undefined
-          ? !(i.kind === "request" && i.op === "pair-section")
+          ? !(i.kind === "request" && ROWLESS_OPS.has(i.op))
           : b.state === "removed" || (i.generation ?? b.generation) !== b.generation
       )
         return { state: "stale" as const, code: "stale_generation" };
@@ -258,6 +273,8 @@ export class ControlExec {
       if (finalState(r.state)) return "ignored";
       const pairing = r.op === "pair-section";
       if (pairing && r.state === "ready") return "noncancellable";
+      // Recorded but not yet `ready` (the consume is done): the journal stays, no cancel.
+      if (pairing && this.o.dropUnapprovedDevice?.(r) === false) return "noncancellable";
       if (r.effectStartedAt !== null && !pairing) {
         this.db
           .prepare(
@@ -271,7 +288,6 @@ export class ControlExec {
            WHERE id = ? AND state = 'prepared'`,
       );
       for (const e of r.effectIds) supersede.run(e);
-      if (pairing) this.o.dropUnapprovedDevice?.(r);
       this.db
         .prepare(
           `UPDATE control_exec SET state = 'cancelled', cancel_seen_at = coalesce(cancel_seen_at, ?),
@@ -304,8 +320,17 @@ export class ControlExec {
     })();
   }
 
-  /** Moves a row forward (A§3.3); a final state ends it. Throws on a step back or a bad code. */
-  advance(id: string, to: Exclude<ExecState, "accepted">, code?: string, now = iso()): ExecRow {
+  /**
+   * Moves a row forward (A§3.3); a final state ends it, with its `detail` if any. Throws on a step
+   * back or a bad code.
+   */
+  advance(
+    id: string,
+    to: Exclude<ExecState, "accepted">,
+    code?: string,
+    now = iso(),
+    detail?: string,
+  ): ExecRow {
     return this.db.transaction(() => {
       const r = this.get(id);
       if (r === undefined) throw new Error(`no control_exec ${id}`);
@@ -313,8 +338,10 @@ export class ControlExec {
       if (!canAdvance(from, to, r.op)) throw new Error(`control_exec ${id}: ${from} → ${to}`);
       checkCode(to, code);
       this.db
-        .prepare("UPDATE control_exec SET state = ?, code = ?, ended_at = ? WHERE id = ?")
-        .run(to, code ?? null, isFinal(to) ? now : null, id);
+        .prepare(
+          "UPDATE control_exec SET state = ?, code = ?, detail = coalesce(?, detail), ended_at = ? WHERE id = ?",
+        )
+        .run(to, code ?? null, detail ?? null, isFinal(to) ? now : null, id);
       return this.get(id) as ExecRow;
     })();
   }

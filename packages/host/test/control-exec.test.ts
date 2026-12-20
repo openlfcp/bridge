@@ -295,6 +295,7 @@ describe("the cancel table (A§3.3), one test per row", () => {
       dropUnapprovedDevice: (r) => {
         expect(r.id).toBe("p1");
         d.prepare("DELETE FROM installations WHERE id = 'dX'").run();
+        return true;
       },
     });
     x.admit(pairReq("p1"), { plan: () => [] });
@@ -311,7 +312,12 @@ describe("the cancel table (A§3.3), one test per row", () => {
 
   it("pair-section after consume: no cancel; it goes on to its outcome, not lateCancel", () => {
     let dropped = 0;
-    const x = new ControlExec(d, { dropUnapprovedDevice: () => dropped++ });
+    const x = new ControlExec(d, {
+      dropUnapprovedDevice: () => {
+        dropped++;
+        return true;
+      },
+    });
     x.admit(pairReq("p1"));
     x.beforeEffect("p1", false);
     device("dX");

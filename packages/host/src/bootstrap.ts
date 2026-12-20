@@ -34,11 +34,28 @@ import { inspectMarkers, markerUrl } from "./ownership.js";
 export const LIST_PREFIX = "LFCP · ";
 export const VERIFY_PREFIX = "LFCP Verify · ";
 
+/**
+ * The generation a new binding of section X takes (A§6.3 «reconnect after Remove»): one past the
+ * last binding X had, removed ones included, so the plugin tells the new binding from the one it
+ * revoked; 0 for a section never bound.
+ */
+export function nextGeneration(db: BridgeDatabase, resourceId: string): number {
+  const r = db
+    .prepare("SELECT max(generation) AS g FROM bindings WHERE lower(resource_id) = lower(?)")
+    .get(resourceId) as { g: number | null };
+  return r.g === null ? 0 : r.g + 1;
+}
+
 export interface BindRequest {
   readonly installationId: string;
   readonly resourceId: string;
   /** The section title: the list is "LFCP · <section>" (verification: "LFCP Verify · <section>"). */
   readonly section: string;
+  /**
+   * The exact list title, e.g. the free name a preview chose ("LFCP · Work 2", A§6.1). It must
+   * start with the prefix the default title would have; without it the title is the default.
+   */
+  readonly listName?: string;
   readonly filter?: "default" | "mine" | "all";
   readonly verification?: boolean;
 }
@@ -53,6 +70,8 @@ export type BindRefusal =
   | "already_bound"
   | "marker_exists"
   | "not_unknown"
+  /** The write gate no longer certifies this OS (A§6.2, §9.1). */
+  | "uncertified"
   /** permits() of PR 7 refused the effect; detail lists its denials. */
   | "denied";
 
@@ -91,6 +110,8 @@ export interface BootstrapDeps {
   readonly instanceId: string;
   /** STOP is present (checked before every effect). */
   readonly stopped: () => boolean;
+  /** The write gate certifies this OS now (A§6.2): asked before every effect; absent — always. */
+  readonly certified?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -139,22 +160,46 @@ export class Bootstrap {
   // ---------- public ----------
 
   async bind(req: BindRequest): Promise<BindOutcome> {
+    const made = this.prepare(req);
+    return made.state === "prepared" ? this.resume(made.bindingId) : made;
+  }
+
+  /**
+   * The binding row of `req` at step scan, no effect yet: `resume` carries it out (Turn on
+   * publishes the binding as turning-on in between, A§6.1). The section's bootstrap under way is
+   * taken as it is; a bound section or a list name without the prefix is refused.
+   */
+  prepare(
+    req: BindRequest,
+  ):
+    | { readonly state: "prepared"; readonly bindingId: string }
+    | Extract<BindOutcome, { state: "refused" }> {
     const existing = this.#d.db
       .prepare(
         "SELECT * FROM bindings WHERE resource_id = ? AND adapter = 'apple-reminders' AND state <> 'removed'",
       )
       .get(req.resourceId) as BindingRow | undefined;
     if (existing !== undefined) {
-      if (existing.state === "bootstrapping") return this.resume(existing.id);
+      if (existing.state === "bootstrapping") return { state: "prepared", bindingId: existing.id };
       return { state: "refused", reason: "already_bound", bindingId: existing.id };
     }
+    const prefix = req.verification ? VERIFY_PREFIX : LIST_PREFIX;
+    if (
+      req.listName !== undefined &&
+      (!req.listName.startsWith(prefix) || req.listName.trim().length <= prefix.trim().length)
+    )
+      return {
+        state: "refused",
+        reason: "forbidden_list",
+        detail: `the list name must start with "${prefix}"`,
+      };
     const id = `b_${randomUUID().slice(0, 8)}`;
-    const title = `${req.verification ? VERIFY_PREFIX : LIST_PREFIX}${req.section}`;
+    const title = req.listName ?? `${prefix}${req.section}`;
     this.#d.db
       .prepare(
         `INSERT INTO bindings (id, installation_id, resource_id, adapter, transport, target_title, filter_mode,
-           verification, state, bootstrap_step, created_at)
-         VALUES (?, ?, ?, 'apple-reminders', ?, ?, ?, ?, 'bootstrapping', 'scan', ?)`,
+           verification, generation, state, bootstrap_step, created_at)
+         VALUES (?, ?, ?, 'apple-reminders', ?, ?, ?, ?, ?, 'bootstrapping', 'scan', ?)`,
       )
       .run(
         id,
@@ -164,9 +209,10 @@ export class Bootstrap {
         title,
         req.filter ?? "default",
         req.verification ? 1 : 0,
+        nextGeneration(this.#d.db, req.resourceId),
         this.#iso(),
       );
-    return this.resume(id);
+    return { state: "prepared", bindingId: id };
   }
 
   /** Continues a bootstrap from its durable step (after a crash, or after a person resolved). */
@@ -309,9 +355,15 @@ export class Bootstrap {
    * ownership not checked) the binding is still removed and the marker stays — `denied` says why.
    * When permitted, the helper's narrow write mode is switched on first (each command opens a
    * transport with writes off, review PR 9 r2 P2-1); a retire the transport refuses is a partial
-   * unbind too — `failed` names its code.
+   * unbind too — `failed` names its code. `opKey` is the caller's persisted key; `sending` runs
+   * before the write is sent; `sent`: an earlier call sent it and its outcome was never recorded.
+   * A lost or refused answer is never resent (B19): recover says done, else `failed` names
+   * `not_started` or `unknown_outcome` and the marker is left for a person.
    */
-  async unbind(bindingId: string): Promise<{
+  async unbind(
+    bindingId: string,
+    o: { readonly opKey?: string; readonly sending?: () => void; readonly sent?: boolean } = {},
+  ): Promise<{
     readonly retired: boolean;
     readonly refused?: readonly Denial[];
     readonly denied?: readonly Denial[];
@@ -323,21 +375,28 @@ export class Bootstrap {
     if (blocking.length > 0) return { retired: false, refused: blocking };
     let retired = false;
     let failed: string | undefined;
-    if (denials.length === 0 && b.target_ref !== null) {
+    const opKey = o.opKey ?? `unbind:${bindingId}:${randomUUID().slice(0, 8)}`;
+    if (o.sent === true) [retired, failed] = await this.#recoverRetire(opKey);
+    else if (denials.length === 0 && b.target_ref !== null) {
       const url = markerUrl(this.#d.instanceId, b.resource_id);
       const found = await this.#d.transport.find({ url }, [b.target_ref as ListRef]);
       const marker = found.items[0];
       if (marker !== undefined) {
         await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
-        const r = await this.#d.transport.apply({
-          opKey: `unbind:${bindingId}:${randomUUID().slice(0, 8)}`,
-          kind: "marker_retire",
-          ref: marker.ref,
-          markerUrl: url,
-          expect: { rev: marker.rev },
-        });
-        retired = r.ok;
-        if (!r.ok) failed = r.code;
+        o.sending?.();
+        try {
+          const r = await this.#d.transport.apply({
+            opKey,
+            kind: "marker_retire",
+            ref: marker.ref,
+            markerUrl: url,
+            expect: { rev: marker.rev },
+          });
+          retired = r.ok;
+          if (!r.ok) failed = r.code;
+        } catch {
+          [retired, failed] = await this.#recoverRetire(opKey);
+        }
       }
     }
     this.#d.db.prepare("UPDATE bindings SET state = 'removed' WHERE id = ?").run(bindingId);
@@ -347,7 +406,7 @@ export class Bootstrap {
         text: "Binding removed; the list and its reminders stay.",
         retired,
         denied: denials,
-        ...(failed === undefined ? {} : { failed }),
+        ...(failed === undefined ? {} : { failed, opKey }),
       },
     });
     return {
@@ -422,6 +481,8 @@ export class Bootstrap {
   async #gate(b: BindingRow, effect: "list_create" | "marker_create"): Promise<void> {
     const denials = permits(await this.#context(this.#binding(b.id), "bootstrap", effect));
     if (denials.length > 0) throw refusalOf(denials);
+    if (b.verification !== 1 && this.#d.certified?.() === false)
+      throw new Refused("uncertified", "the write gate does not certify this macOS");
     await this.#d.transport.setWriteMode?.(b.verification === 1 ? "verification" : "bootstrap");
   }
 
@@ -527,6 +588,17 @@ export class Bootstrap {
     }
     this.#doneMarker(b.id, r.ref);
     return undefined;
+  }
+
+  /** A marker_retire whose answer is lost: only recover=done counts as retired (B19). */
+  async #recoverRetire(opKey: string): Promise<[boolean, string | undefined]> {
+    try {
+      const r = await this.#d.transport.recover(opKey);
+      if (r.state === "done") return [true, undefined];
+      return [false, r.state === "not_started" ? "not_started" : "unknown_outcome"];
+    } catch {
+      return [false, "unknown_outcome"];
+    }
   }
 
   /** "done" (proven), "retry" (not started), "unknown" (unknown_outcome recorded). */

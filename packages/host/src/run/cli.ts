@@ -26,6 +26,7 @@ import type { Plan } from "@openlfcp/bridge-reminders/adapter";
 import { deviceIdentity, OperationJournal, pairedResources } from "@openlfcp/client";
 import { fromHex, resourceId, toHex } from "@openlfcp/core";
 import { openNodeInstallation, PAIR_EXIT, pair } from "@openlfcp/storage-node";
+import { STRICT_MS } from "../control/turn-on-op.js";
 import { EXIT, type ExitCode } from "../exit.js";
 import { Pass } from "../reconcile/pass.js";
 import type { Runtime } from "../runtime.js";
@@ -42,7 +43,6 @@ export interface RunCliEnvironment {
 }
 
 const APPROVE_WITHIN_MS = 60 * 60_000;
-const STRICT_MS = 24 * 60 * 60_000;
 
 // ------------------------------------------------------------------ run
 

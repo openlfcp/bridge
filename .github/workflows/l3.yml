@@ -6,16 +6,24 @@ name: L3
 # scripts/l3/tcc-grant.sh). The tests are every packages/*/test/**/*.l3.test.ts; with REQUIRE_L3
 # a missing setup fails them instead of skipping (no L3 id is skipped, T§4).
 #
-# E-041c: macos-15 and the R3-1b scenarios (packages/host/test/restore.l3.test.ts). E-053 adds
-# the runners to the matrix (macos-15-intel, macos-26), the scenario list and its report.
+# E-041c: macos-15 and the R3-1b scenarios (packages/host/test/restore.l3.test.ts).
+# E-053: the three runners, the 23 steps (scenarios.l3.test.ts) and the scenario report. A test that
+# stands for an ID of scenarios/scenarios-v1-auto.json writes {id, status, evidence}
+# (support/scenario.ts); the verdict step (scripts/scenarios/verdict.mjs) fails the job unless every
+# ID the list requires at L3 is `pass`: a missing or skipped ID fails it, a green test run does not
+# count (T§4 item 4).
+# E-033.3: preview → Turn on (packages/host/test/turn-on.l3.test.ts); its "LFCP · L3 …" lists are
+# removed with the verification lists. It runs on macos-15-intel and macos-26 too.
+# E-034.3: Remove without TCC (packages/host/test/remove.l3.test.ts) through a copy of the helper
+# under another bundle id that has no Reminders access (scripts/l3/no-tcc-helper.sh).
 on:
   workflow_dispatch:
   # Its own files changed: the L3 setup is checked where it changes (workflow_dispatch reaches only
   # a workflow already on main).
   push:
-    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**"]
+    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
   pull_request:
-    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**"]
+    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
   schedule:
     # Nightly (T§2: L3 at night).
     - cron: "17 3 * * *"
@@ -28,13 +36,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15]
+        runner: [macos-15, macos-15-intel, macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       L3_OUT: ${{ github.workspace }}/build/l3/out
       L3_HELPER_APP: ${{ github.workspace }}/helper/build/LFCP Reminders Helper.app
       L3_PERSON_APP: ${{ github.workspace }}/build/l3/LFCP L3 Person.app
+      L3_HELPER_NO_TCC_APP: ${{ github.workspace }}/build/l3/LFCP Reminders Helper No TCC.app
       REQUIRE_L3: "1"
     steps:
       - uses: actions/checkout@v5
@@ -65,9 +74,15 @@ jobs:
         run: scripts/l3/build-person.sh
       - name: Reminders access for both apps (user TCC.db rows; each must report fullAccess)
         run: scripts/l3/tcc-grant.sh "$L3_HELPER_APP" "$L3_PERSON_APP"
+      - name: A helper copy without Reminders access (no TCC.db row)
+        run: scripts/l3/no-tcc-helper.sh "$L3_HELPER_APP" "$L3_HELPER_NO_TCC_APP"
       - name: L3 tests
         run: pnpm exec vitest run .l3.test.ts --reporter=default --reporter=junit --outputFile.junit="$L3_OUT/junit.xml"
-      - name: Remove the verification lists
+      # The verdict is the job's: the report is {scenariosVersion, level, verdict, results}.
+      - name: Scenario verdict (every scenarios-v1-auto ID at L3 must be pass)
+        if: always()
+        run: node scripts/scenarios/verdict.mjs --level L3 "$L3_OUT/scenarios" --report "$L3_OUT/scenarios-report.json"
+      - name: Remove the verification and turn-on lists
         if: always()
         run: |
           [ -d "$L3_PERSON_APP" ] || exit 0

@@ -14,7 +14,16 @@
 // | export{path}     | the diagnostics zip (src/diag/export.ts) at path: absolute, .zip         |
 // | answer{questionId,choice} | the run process's answer (E-042): the same control_exec      |
 // |                  | admission as an answer in `C`; ok with its state, or failed{code}       |
-// | remove           | not_implemented until E-034                                             |
+// | retry{bindingId} | the menu's [Try again] (E-008): op retry-helper through the same         |
+// |                  | control_exec, with its limits (E-043); replied as answer                 |
+// | check            | the Check window (src/app/check.ts): ok with result, one row per check   |
+// | remove{bindingId,ack} | Remove from Reminders (A§6.3): op remove through the same          |
+// |                  | control_exec, replied at its outcome (past the wait): failed{unresolved_ |
+// |                  | work, data: counts} until a repeat with ack; ok{state, detail?: marker}  |
+// | depart{op,ack,anyway} | Uninstall / Disconnect from Obsidian (control/depart-op.ts): replied at  |
+// |                  | its admission, ok{op, state} or failed{unresolved_work, data: counts};    |
+// |                  | its phases come as `departure` events (told again after a restart); a     |
+// |                  | finished disconnect restarts the run process without the base installation|
 // | codeIdentity     | the answer to a codeCheck event (the write gate, A§9.1): taken at once,  |
 // |                  | never behind the queue (a start or a support command may be waiting on it)|
 //
@@ -32,6 +41,7 @@ import type { CodeIdentity } from "../artifact/gate.js";
 import { resume, stop, stopState } from "../db/stop.js";
 import { EXIT } from "../exit.js";
 import type { RunningProcess } from "../runtime.js";
+import type { CheckReport } from "./check.js";
 import {
   type Command,
   type ErrorCode,
@@ -68,6 +78,16 @@ export interface Connector {
   tick(tccGranted: boolean): Promise<void>;
   /** At the start: what was under way is shown again. */
   resume(): void;
+  /** At the shutdown: queued work never starts; what runs settles. */
+  quiesce?(): void;
+}
+
+/** The unbind of 0.5's bindings (src/app/legacy-unbind.ts, LegacyUnbind). */
+export interface LegacyHook {
+  tick(process: RunProcess | undefined): Promise<void>;
+  /** At the start: a notice not yet confirmed is shown again. */
+  resume(): void;
+  seen(): void;
 }
 
 export const CONNECT_TICK_MS = 5000;
@@ -109,12 +129,29 @@ export interface AppHostOptions {
    */
   readonly connect?: (emit: (e: Event) => void, restart: () => Promise<void>) => Connector;
   readonly connectTickMs?: number;
+  /** 0.5's bindings, given the events' writer (E-036); without it nothing is unbound. */
+  readonly legacy?: (emit: (e: Event) => void) => LegacyHook;
+  /** The Check window's rows (src/app/check.ts); without it check is not_implemented. */
+  readonly check?: (process: RunProcess | undefined, autostart?: string) => Promise<CheckReport>;
 }
 
 /** A safe detail for a failed command: the error's code, never its message (paths, values). */
 function failure(e: unknown): string {
   const code = (e as { code?: unknown }).code;
   return typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : "error";
+}
+
+/** An outcome's `events.detail` (JSON of an object) as the reply carries it; else nothing. */
+function detailOf(detail: string | undefined): Record<string, unknown> | undefined {
+  if (detail === undefined) return undefined;
+  try {
+    const v: unknown = JSON.parse(detail);
+    return typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class AppHost {
@@ -129,11 +166,16 @@ export class AppHost {
   #queue: Promise<void> = Promise.resolve();
   /** The support command running now: the shutdown waits for it, within its deadline. */
   #active: Promise<void> | undefined;
+  /** A connector-triggered restart holds the queue: a shutdown never waits behind it. */
+  #restarting = false;
   #ending: EndReason | undefined;
   #codeSeq = 0;
   readonly #codeWaits = new Map<string, (r: CodeIdentity | Error) => void>();
   readonly #connect: Connector | undefined;
+  readonly #legacy: LegacyHook | undefined;
   #connectTimer: ReturnType<typeof setInterval> | undefined;
+  /** The connector's work in flight (open, tick): the shutdown waits for it (A§6.3). */
+  readonly #connecting = new Set<Promise<unknown>>();
   #ended!: (r: EndReason) => void;
   /** Resolves when the host has shut down in time (the process exits with 0 then). */
   readonly ended: Promise<EndReason>;
@@ -144,6 +186,7 @@ export class AppHost {
       (e) => this.#emit(e),
       () => this.#restartProcess(),
     );
+    this.#legacy = o.legacy?.((e) => this.#emit(e));
     this.ended = new Promise((r) => {
       this.#ended = r;
     });
@@ -160,7 +203,7 @@ export class AppHost {
         }
         // A support command may hold the queue for long: a shutdown never waits behind it — its
         // reply, the stop of effects and the deadline start at once (review #35-3).
-        if (this.#active !== undefined) {
+        if (this.#active !== undefined || this.#restarting) {
           const parsed = parseCommand(line);
           if (parsed.ok && parsed.envelope.command.cmd === "shutdown") {
             this.#ok(parsed.envelope.id);
@@ -178,8 +221,9 @@ export class AppHost {
   async begin(): Promise<void> {
     this.#emit({ type: "hello", version: this.#o.version, pid: this.#o.pid });
     this.#status();
-    if (this.#connect !== undefined) {
-      this.#connect.resume();
+    this.#legacy?.resume();
+    this.#connect?.resume();
+    if (this.#connect !== undefined || this.#legacy !== undefined) {
       this.#connectTimer = setInterval(
         () => void this.#connectTick(),
         this.#o.connectTickMs ?? CONNECT_TICK_MS,
@@ -190,16 +234,48 @@ export class AppHost {
   }
 
   #connectTick(): Promise<void> {
-    if (this.#connect === undefined || this.#ending !== undefined) return Promise.resolve();
+    if (this.#ending !== undefined) return Promise.resolve();
     const granted = this.#process?.transport?.status().state === "ok";
-    return this.#connect.tick(granted).catch((e: unknown) => {
-      this.#o.log(`app: connect failed: ${failure(e)}`);
-    });
+    const legacy = this.#legacy;
+    if (legacy !== undefined)
+      void this.#track(
+        legacy.tick(this.#process).catch((e: unknown) => {
+          this.#o.log(`app: unbind of 0.5 bindings failed: ${failure(e)}`);
+        }),
+      );
+    if (this.#connect === undefined) return Promise.resolve();
+    return this.#track(
+      this.#connect.tick(granted).catch((e: unknown) => {
+        this.#o.log(`app: connect failed: ${failure(e)}`);
+      }),
+    );
+  }
+
+  /** Remembers a connector job until it settles; the shutdown awaits the set. */
+  #track<T>(job: Promise<T>): Promise<T> {
+    const done = job.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#connecting.add(done);
+    void done.then(() => this.#connecting.delete(done));
+    return job;
   }
 
   /** The run process stopped and started again, in the queue (a new base installation). */
   #restartProcess(): Promise<void> {
+    this.#restarting = true;
     return this.#enqueue(async () => {
+      try {
+        await this.#restartInQueue();
+      } finally {
+        this.#restarting = false;
+      }
+    });
+  }
+
+  async #restartInQueue(): Promise<void> {
+    {
       await this.#starting;
       if (this.#ending !== undefined) return;
       const p = this.#process;
@@ -214,8 +290,9 @@ export class AppHost {
       this.#stopping = stopping;
       await stopping;
       if (this.#stopping === stopping) this.#stopping = undefined;
+      if (this.#ending !== undefined) return;
       await this.#startProcess();
-    });
+    }
   }
 
   /** The shell's code checks: a codeCheck event, answered by codeIdentity (or the deadline). */
@@ -336,6 +413,11 @@ export class AppHost {
         }
         this.#process = p;
         p.onQuestion?.((q) => this.#emit({ type: "question", ...q }));
+        p.onDeparture?.((e) => {
+          this.#emit({ type: "departure", ...e });
+          // The base installation is retired: the process opens the active ones only.
+          if (e.op === "disconnect" && e.state === "done") void this.#restartProcess();
+        });
         this.#o.log("app: run process started");
         this.#settle();
       } catch (e) {
@@ -372,12 +454,21 @@ export class AppHost {
     }
   }
 
-  #fail(id: string | null, code: ErrorCode, detail?: string): void {
+  #fail(
+    id: string | null,
+    code: ErrorCode,
+    detail?: string,
+    data?: Readonly<Record<string, unknown>>,
+  ): void {
     this.#emit({
       type: "reply",
       id,
       ok: false,
-      error: { code, ...(detail === undefined ? {} : { detail }) },
+      error: {
+        code,
+        ...(detail === undefined ? {} : { detail }),
+        ...(data === undefined ? {} : { data }),
+      },
     });
   }
 
@@ -413,7 +504,9 @@ export class AppHost {
         const connect = this.#connect !== undefined && c.url.startsWith("lfcp-bridge://connect");
         this.#o.log(`app: openURL received${connect ? " (connect)" : ""}`);
         // Not awaited: the request goes to the server (BaseConnect serializes its own steps).
-        if (connect) void this.#connect?.open(c.url).catch(() => undefined);
+        if (connect && this.#connect !== undefined) {
+          void this.#track(this.#connect.open(c.url)).catch(() => undefined);
+        }
         this.#ok(id, { handled: connect });
         return;
       }
@@ -431,28 +524,58 @@ export class AppHost {
         this.#o.log("app: diagnostics exported");
         this.#ok(id, { path: c.path });
         return;
+      case "legacyNoticeSeen":
+        this.#legacy?.seen();
+        this.#ok(id);
+        return;
       case "codeIdentity":
         // Taken before the queue (the constructor); a late one is only acknowledged.
         this.#ok(id);
         return;
-      case "answer": {
+      case "answer":
+      case "retry":
+      case "remove": {
         const p = this.#process;
-        if (p?.answer === undefined) {
+        const run =
+          c.cmd === "answer"
+            ? p?.answer?.bind(p, c.questionId, c.choice)
+            : c.cmd === "retry"
+              ? p?.retry?.bind(p, c.bindingId)
+              : p?.remove?.bind(p, c.bindingId, c.ack);
+        if (run === undefined) {
           this.#fail(id, "not_implemented", c.cmd);
           return;
         }
         // Not behind the queue's wait: the admission is synchronous in the run process.
-        p.answer(c.questionId, c.choice).then(
-          (r) =>
-            r.state === "rejected" || r.state === "stale" || r.state === "failed"
-              ? this.#fail(id, "failed", r.code ?? r.state)
-              : this.#ok(id, { state: r.state }),
+        run().then(
+          (r: { state: string; code?: string; detail?: string }) => {
+            // The outcome's detail (remove): the counts of unresolved work, a marker that stayed.
+            const data = detailOf(r.detail);
+            if (r.state === "rejected" || r.state === "stale" || r.state === "failed")
+              this.#fail(id, "failed", r.code ?? r.state, data);
+            else this.#ok(id, { state: r.state, ...(data === undefined ? {} : { detail: data }) });
+          },
           (e) => this.#fail(id, "failed", failure(e)),
         );
         return;
       }
-      case "remove":
-        this.#fail(id, "not_implemented", c.cmd);
+      case "depart": {
+        const r = this.#process?.depart?.(c.op, { ack: c.ack, anyway: c.anyway });
+        if (r === undefined) this.#fail(id, "not_implemented", c.cmd);
+        else if (r.state === "rejected")
+          this.#fail(id, "failed", r.code ?? r.state, detailOf(r.detail));
+        else this.#ok(id, { op: r.op ?? c.op, state: r.state });
+        return;
+      }
+      case "check":
+        if (this.#o.check === undefined) {
+          this.#fail(id, "not_implemented", c.cmd);
+          return;
+        }
+        this.#o.check(this.#process, c.autostart).then(
+          (report) => this.#ok(id, { ...report }),
+          (e) => this.#fail(id, "failed", failure(e)),
+        );
         return;
       case "shutdown":
         this.#ok(id);
@@ -465,6 +588,7 @@ export class AppHost {
     if (this.#ending !== undefined) return;
     this.#ending = why;
     if (this.#connectTimer !== undefined) clearInterval(this.#connectTimer);
+    this.#connect?.quiesce?.();
     this.#state = "stopping";
     this.#reason = why;
     this.#status();
@@ -488,6 +612,10 @@ export class AppHost {
       }
       // Without a run process nothing above waited for it; it never rejects.
       await this.#active;
+      // The connector's open and tick in flight finish before bridge.sqlite closes and run.lock
+      // is released; none starts now (#connectTick and openURL refuse once #ending is set). A
+      // job may start another one's tracking only before #ending, so the set only shrinks here.
+      while (this.#connecting.size > 0) await Promise.all([...this.#connecting]);
       clearTimeout(deadline);
       this.#ended(why);
     })();
@@ -521,6 +649,8 @@ export async function serveApp(o: {
   readonly exit?: (code: number) => void;
   readonly exportDiagnostics?: AppHostOptions["exportDiagnostics"];
   readonly connect?: AppHostOptions["connect"];
+  readonly legacy?: AppHostOptions["legacy"];
+  readonly check?: AppHostOptions["check"];
   /** support.sock (src/app/support.ts) and its commands. */
   readonly support?: {
     readonly path: string;
@@ -547,6 +677,8 @@ export async function serveApp(o: {
     ...(o.support === undefined ? {} : { support: o.support.run }),
     ...(o.exportDiagnostics === undefined ? {} : { exportDiagnostics: o.exportDiagnostics }),
     ...(o.connect === undefined ? {} : { connect: o.connect }),
+    ...(o.legacy === undefined ? {} : { legacy: o.legacy }),
+    ...(o.check === undefined ? {} : { check: o.check }),
   });
   // Not fatal: the menu works without it; support sees the log line.
   const server =

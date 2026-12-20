@@ -12,8 +12,15 @@ final class IPCTests: XCTestCase {
       (.pause, ["cmd": "pause"]),
       (.resume, ["cmd": "resume"]),
       (.answer(questionId: "q1", choice: "later"), ["cmd": "answer", "questionId": "q1", "choice": "later"]),
+      (.retry(bindingId: "b1"), ["cmd": "retry", "bindingId": "b1"]),
+      (.legacyNoticeSeen, ["cmd": "legacyNoticeSeen"]),
+      (.check(autostart: nil), ["cmd": "check"]),
+      (.check(autostart: .requiresApproval), ["cmd": "check", "autostart": "requiresApproval"]),
       (.export(path: "/Users/x/Desktop/d.zip"), ["cmd": "export", "path": "/Users/x/Desktop/d.zip"]),
       (.remove(bindingId: "b1", ack: true), ["cmd": "remove", "bindingId": "b1", "ack": true]),
+      (.depart(op: .uninstall, ack: false, anyway: false), ["cmd": "depart", "op": "uninstall"]),
+      (.depart(op: .disconnect, ack: true, anyway: false), ["cmd": "depart", "op": "disconnect", "ack": true]),
+      (.depart(op: .uninstall, ack: false, anyway: true), ["cmd": "depart", "op": "uninstall", "anyway": true]),
       (.shutdown(.update), ["cmd": "shutdown", "reason": "update"]),
       (.shutdown(.quit), ["cmd": "shutdown", "reason": "quit"]),
       (.shutdown(.logout), ["cmd": "shutdown", "reason": "logout"]),
@@ -25,6 +32,41 @@ final class IPCTests: XCTestCase {
       let expected = fields.merging(["v": 1, "id": "7"]) { a, _ in a }
       XCTAssertEqual(NSDictionary(dictionary: decode(line)), NSDictionary(dictionary: expected), line)
     }
+  }
+
+  func testDepartureEventsAndTheUnresolvedWorkRefusal() {
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"uninstall","state":"lifecycle"}"#),
+      .departure(op: .uninstall, state: .lifecycle))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"disconnect","state":"done"}"#),
+      .departure(op: .disconnect, state: .done))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"unresolved","counts":{"effecting":1}}"#),
+      .departure(op: .uninstall, state: .unresolved, counts: ["effecting": 1]))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"departure","op":"uninstall","state":"done","sections":["#
+          + #"{"binding":"b1","listTitle":"LFCP · Home","markerRetired":false,"reason":"no_marker"},"#
+          + #"{"binding":"b2","listTitle":null,"markerRetired":true}]}"#),
+      .departure(
+        op: .uninstall, state: .done,
+        sections: [
+          DepartureSection(
+            binding: "b1", listTitle: "LFCP · Home", markerRetired: false, reason: "no_marker"),
+          DepartureSection(binding: "b2", listTitle: nil, markerRetired: true),
+        ]))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"departure","op":"later","state":"done"}"#),
+      .unknown(type: "departure"))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"reply","id":"4","ok":false,"error":{"code":"failed","detail":"unresolved_work","data":{"a":1,"b":1}}}"#),
+      .unresolvedWork(id: "4", counts: ["a": 1, "b": 1]))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"5","ok":false,"error":{"code":"failed","detail":"x"}}"#),
+      .reply(id: "5", ok: false, errorCode: "failed"))
   }
 
   func testCodeIdentityLines() {
@@ -63,7 +105,15 @@ final class IPCTests: XCTestCase {
       .status(state: .unavailable, reason: "start_failed", sections: []))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"question","questionId":"q","bindingId":"b","kind":"guard_mass_unlink"}"#),
-      .question(questionId: "q", bindingId: "b", kind: "guard_mass_unlink", resolved: false))
+      .question(Question(questionId: "q", bindingId: "b", kind: "guard_mass_unlink")))
+    XCTAssertEqual(
+      HostEvent.parse(
+        #"{"v":1,"type":"question","questionId":"q","bindingId":"b","kind":"guard_mass_unlink","counts":{"unlinked":12},"items":["Milk"],"options":["accept","recreate"],"actor":"Anna","resolved":true}"#
+      ),
+      .question(
+        Question(
+          questionId: "q", bindingId: "b", kind: "guard_mass_unlink", counts: ["unlinked": 12],
+          items: ["Milk"], options: ["accept", "recreate"], actor: "Anna", resolved: true)))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"needsAttention","bindingId":"b","code":"safe_mode"}"#),
       .needsAttention(bindingId: "b", code: "safe_mode"))
@@ -80,11 +130,46 @@ final class IPCTests: XCTestCase {
       HostEvent.parse(#"{"v":1,"type":"callback","url":"obsidian://openlfcp-bridge?event=app-ready"}"#),
       .callback(url: "obsidian://openlfcp-bridge?event=app-ready"))
     XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"legacy05","lists":2}"#), .legacy05(lists: 2))
+    XCTAssertNil(HostEvent.parse(#"{"v":1,"type":"legacy05"}"#))
+    XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"reply","id":"3","ok":true,"result":{"handled":false}}"#),
       .reply(id: "3", ok: true, errorCode: nil))
     XCTAssertEqual(
       HostEvent.parse(#"{"v":1,"type":"reply","id":null,"ok":false,"error":{"code":"bad_line"}}"#),
       .reply(id: nil, ok: false, errorCode: "bad_line"))
+  }
+
+  func testCheckReplyRowsWithTheirErrors() {
+    let line =
+      #"{"v":1,"type":"reply","id":"k","ok":true,"result":{"#
+      + #""tcc":{"state":"error","code":"tcc_denied"},"#
+      + #""signature":{"state":"error","code":"nested-cdhash","artifactSliceId":"s1"},"#
+      + #""server":{"state":"error","code":"server_429"},"#
+      + #""clock":{"state":"error","code":"clock_behind"},"#
+      + #""manifest":{"state":"error","code":"withdrawn","certState":"withdrawn","certTestMode":false},"#
+      + #""autostart":{"state":"unknown","code":"not_checked"},"#
+      + #""control":{"state":"ok","at":1765886400000}}}"#
+    XCTAssertEqual(
+      HostEvent.parse(line),
+      .check(
+        id: "k",
+        report: CheckReport(rows: [
+          "tcc": CheckRow(state: .error, code: "tcc_denied"),
+          "signature": CheckRow(state: .error, code: "nested-cdhash", artifactSliceId: "s1"),
+          "server": CheckRow(state: .error, code: "server_429"),
+          "clock": CheckRow(state: .error, code: "clock_behind"),
+          "manifest": CheckRow(state: .error, code: "withdrawn", certState: "withdrawn", certTestMode: false),
+          "autostart": CheckRow(state: .unknown, code: "not_checked"),
+          "control": CheckRow(state: .ok, at: 1_765_886_400_000),
+        ])))
+    // A reply without every row is a plain reply; a refused check too.
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"k","ok":true,"result":{"tcc":{"state":"ok"}}}"#),
+      .reply(id: "k", ok: true, errorCode: nil))
+    XCTAssertEqual(
+      HostEvent.parse(#"{"v":1,"type":"reply","id":"k","ok":false,"error":{"code":"not_implemented"}}"#),
+      .reply(id: "k", ok: false, errorCode: "not_implemented"))
   }
 
   func testNewerAndBrokenLines() {
