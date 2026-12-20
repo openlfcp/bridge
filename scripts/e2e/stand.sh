@@ -25,6 +25,7 @@ ARCH="$(uname -m)"
 RESULTS="$WORK/results"
 L6="$ROOT/scripts/e2e/l6.mjs"
 export E2E_CLI="$APP/Contents/Resources/bin/lfcp-bridge" E2E_APP="$APP" E2E_DATA="$DATA"
+export E2E_MACOS="$(sw_vers -productVersion)" E2E_RUNNER="${RUNNER_NAME:-}"
 
 fail() {
   echo "E2E FAIL: $*"
