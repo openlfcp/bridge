@@ -512,7 +512,7 @@ export function resendRefused(
         if (intent.kind === "create_task") {
           db.prepare(
             `UPDATE links SET state = 'unlinked', state_reason = 'import_released',
-               rem_external_id = NULL, rem_id_cache = NULL, updated_at = ?
+               updated_at = ?
              WHERE binding_id = ? AND task_id = ? AND state IN ('linked','pending_lfcp_create')`,
           ).run(at, binding, intent.task_id);
           db.prepare("DELETE FROM bases WHERE binding_id = ? AND task_id = ?").run(
@@ -529,6 +529,19 @@ export function resendRefused(
             .get(binding, intent.task_id, field, intent.id);
           if (held === undefined) continue;
           const v = current(intent.task_id, field);
+          // A newer LFCP edit made before the rejection: `retryRefused` put the bases on the
+          // write's own basis, so that edit stays a change and wins the conflict (B14).
+          const written = db
+            .prepare("SELECT basis_json FROM intents WHERE id = ?")
+            .get(intent.id) as { basis_json: string } | undefined;
+          const pL = (JSON.parse(written?.basis_json ?? "{}") as { pL?: Record<string, unknown> })
+            .pL;
+          if (
+            pL !== undefined &&
+            Object.hasOwn(pL, field) &&
+            !sameProjection(field as Field, pL[field] ?? null, v.proj)
+          )
+            continue;
           db.prepare(
             `UPDATE bases SET lfcp_proj_json = ?, lfcp_shadow_json = ?, apple_proj_json = ?, updated_at = ?
                WHERE binding_id = ? AND task_id = ? AND field = ?`,
