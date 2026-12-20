@@ -5,9 +5,11 @@
 // puts our link on the reminder, a person's URL is never touched; the
 // import limit (r2 §7.2) and import_ambiguous (R2-9 (4)) stop imports.
 
-import { receiptOf } from "@openlfcp/client";
+import { type BatchStatus, receiptOf } from "@openlfcp/client";
+import { dataUnitId, fromHex } from "@openlfcp/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { Holds, type Intent } from "../src/index.js";
+import { bindingStatus, currentLfcp, deliver, Holds, type Intent } from "../src/index.js";
+import { retryHelperOp } from "../src/run/retry-op.js";
 import { type Bridge, bridge } from "./support/bridge.js";
 
 let b: Bridge;
@@ -328,5 +330,96 @@ describe("review PR 11", () => {
     await b.sync();
     expect(tasksTitled("Finalized")).toHaveLength(1);
     expect(b.db.prepare("SELECT count(*) AS n FROM links").get()).toEqual({ n: 1 });
+  });
+});
+
+describe("a refused import, Try again (svc-17)", () => {
+  it("drops the refused Task from the replica and creates it again; refused until delivered", async () => {
+    b = await bridge();
+    await b.sync();
+    b.person.create(b.list.id, "Imported");
+    const first = await b.sync();
+    const i1 = first.prepared.find((i) => i.kind === "create_task") as Intent;
+    const id = i1.taskId;
+    expect(b.now(id)?.title).toBe("Imported");
+    // The server's terminal NACK of the import.
+    const receipt = await receiptOf(b.storage, b.R, i1.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    await b.storage.commit(
+      receipt.unitIds.map((unitId) => ({
+        op: "update-outbound" as const,
+        itemId: unitId as never,
+        blocked: { reason: "rejected" as const, detail: "AUTHORIZATION_FAILED" },
+      })),
+    );
+    const current = currentLfcp(() => b.host.replica(b.R));
+    expect(
+      deliver(
+        b.db,
+        {
+          operationId: i1.operationId,
+          status: "rejected",
+          unitIds: receipt.unitIds,
+          acceptedUnitIds: [],
+          affectedNodeIds: [id],
+          rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+        } as BatchStatus,
+        { current },
+      ),
+    ).toBe("refused");
+    expect(bindingStatus(b.db, "b")?.refused).toBe(1);
+
+    let again: Awaited<ReturnType<typeof b.sync>> | undefined;
+    let rolledBack = false;
+    const op = retryHelperOp(
+      b.db,
+      async () => {
+        rolledBack = b.host.replica(b.R)?.task(id) === undefined;
+        again = await b.sync();
+      },
+      () => ({
+        drop: (units) =>
+          b.host.dropRejected(
+            b.R,
+            units.map((u) => dataUnitId(fromHex(u))),
+          ),
+        current,
+      }),
+    );
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    expect(
+      await op.run({
+        row: { binding: "b", effectIds } as never,
+        entry: {} as never,
+        effect: () => true,
+      }),
+    ).toEqual({ state: "applied" });
+    // The replica was rolled back before the pass; the pass creates the same Task afresh.
+    expect(rolledBack).toBe(true);
+    const resend = (again?.prepared ?? []).find((i) => i.kind === "create_task") as Intent;
+    expect(resend.id).not.toBe(i1.id);
+    expect(resend.taskId).toBe(id);
+    expect(b.now(id)?.title).toBe("Imported");
+    expect(
+      b.linkOf(b.reminders().find((r) => r.title === "Imported")?.ref.id as string),
+    ).toMatchObject({
+      task_id: id,
+      state: "linked",
+    });
+    expect(bindingStatus(b.db, "b")?.refused).toBe(1);
+    const receipt2 = await receiptOf(b.storage, b.R, resend.operationId);
+    if (receipt2 === undefined) throw new Error("no receipt");
+    deliver(
+      b.db,
+      {
+        operationId: resend.operationId,
+        status: "accepted",
+        unitIds: receipt2.unitIds,
+        acceptedUnitIds: receipt2.unitIds,
+        affectedNodeIds: [id],
+      } as BatchStatus,
+      { current },
+    );
+    expect(bindingStatus(b.db, "b")?.refused).toBe(0);
   });
 });

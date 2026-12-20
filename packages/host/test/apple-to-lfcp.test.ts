@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { type AppleItem, type ListInfo, type ListRef, localDate } from "@openlfcp/bridge-reminders";
 import { FakePerson, FakeStore, FakeTransport } from "@openlfcp/bridge-reminders/fake";
 import { type BatchStatus, receiptOf } from "@openlfcp/client";
-import { generateObjectId, type ResourceId, toHex } from "@openlfcp/core";
+import { dataUnitId, fromHex, generateObjectId, type ResourceId, toHex } from "@openlfcp/core";
 import { createTask, setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -460,9 +460,9 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
       entry: {} as never,
       effect: () => true,
     });
-    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
-      { intent_id: i1.id, resolution: "try_again" },
-    ]);
+    // The resend is not delivered yet: the item stays partly-synced (both refusals count).
+    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([]);
+    expect(bindingStatus(db, "b")?.refused).toBe(2);
     // The replacement's accepted receipt reaches delivery; only the unrelated refusal counts.
     const replacement = (
       again ??
@@ -483,6 +483,9 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
       } as BatchStatus,
       { current: currentLfcp(() => host.replica(R)) },
     );
+    expect(db.prepare("SELECT intent_id, resolution FROM intent_resolutions").all()).toEqual([
+      { intent_id: i1.id, resolution: "try_again" },
+    ]);
     expect(bindingStatus(db, "b")?.refused).toBe(1);
     db.prepare("DELETE FROM intents WHERE id = 'OTHER'").run();
     expect(bindingStatus(db, "b")?.refused).toBe(0);
@@ -545,6 +548,122 @@ describe("Try again on a partly-synced binding (A§7.2)", () => {
     expect(
       db.prepare("SELECT id FROM conflicts WHERE resolved_at IS NULL ORDER BY id").all(),
     ).toEqual([{ id: "later" }, { id: "other" }]);
+  });
+});
+
+describe("Try again resends a refused change deliverably (svc-17)", () => {
+  /** A terminal NACK of the intent's whole batch: its outbound items blocked, the status delivered. */
+  async function refuse(i: Intent, task: string) {
+    const receipt = await receiptOf(storage, R, i.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    const blocked = await storage.commit(
+      receipt.unitIds.map((unitId) => ({
+        op: "update-outbound" as const,
+        itemId: unitId as never,
+        blocked: { reason: "rejected" as const, detail: "AUTHORIZATION_FAILED" },
+      })),
+    );
+    expect(blocked.ok).toBe(true);
+    const status = {
+      operationId: i.operationId,
+      status: "rejected",
+      unitIds: receipt.unitIds,
+      acceptedUnitIds: [],
+      affectedNodeIds: [task],
+      rejection: { code: "AUTHORIZATION_FAILED", unitIds: receipt.unitIds },
+    } as BatchStatus;
+    expect(deliver(db, status, { current: currentLfcp(() => host.replica(R)) })).toBe("refused");
+  }
+  async function accept(i: Intent, task: string) {
+    const receipt = await receiptOf(storage, R, i.operationId);
+    if (receipt === undefined) throw new Error("no receipt");
+    deliver(
+      db,
+      {
+        operationId: i.operationId,
+        status: "accepted",
+        unitIds: receipt.unitIds,
+        acceptedUnitIds: receipt.unitIds,
+        affectedNodeIds: [task],
+      } as BatchStatus,
+      { current: currentLfcp(() => host.replica(R)) },
+    );
+  }
+  /** Try again as the request path runs it: drop, bases on the server's state, then a pass. */
+  async function tryAgain() {
+    const seen: { replica?: Task | undefined; again?: Awaited<ReturnType<typeof sync>> } = {};
+    const op = retryHelperOp(
+      db,
+      async () => {
+        seen.again = await sync();
+      },
+      () => ({
+        drop: (units) =>
+          host.dropRejected(
+            R,
+            units.map((u) => dataUnitId(fromHex(u))),
+          ),
+        current: currentLfcp(() => host.replica(R)),
+      }),
+    );
+    const effectIds = op.plan?.({} as never, "b", "answer") ?? [];
+    expect(effectIds.length).toBeGreaterThan(0);
+    const res = await op.run({
+      row: { binding: "b", effectIds } as never,
+      entry: {} as never,
+      effect: () => true,
+    });
+    expect(res).toEqual({ state: "applied" });
+    return seen.again as Awaited<ReturnType<typeof sync>>;
+  }
+  const resolved = () => db.prepare("SELECT intent_id FROM intent_resolutions").all();
+
+  it("an update: dropped from the replica, resent on the server's basis, partly-synced until delivered", async () => {
+    const task = await linked("A");
+    person().edit(reminderRef(), { title: "B" });
+    const i1 = (await sync()).prepared[0] as Intent;
+    expect(lfcpNow(task.id).title).toBe("B");
+    await refuse(i1, task.id);
+    // No new edit: the resend is still planned, from the person's value against the server's.
+    const again = await tryAgain();
+    expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
+    const resend = again.prepared[0] as Intent;
+    expect((resend.basis as { pL: Record<string, unknown> }).pL.title).toBe("A");
+    expect(lfcpNow(task.id).title).toBe("B");
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    expect(resolved()).toEqual([]);
+    await accept(resend, task.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
+    expect(resolved()).toEqual([{ intent_id: i1.id }]);
+    expect(base(task.id, "title")).toMatchObject({
+      lfcp_proj_json: j("B"),
+      apple_proj_json: j("B"),
+    });
+  });
+
+  it("a completion: the refused status is resent on the server's basis", async () => {
+    const task = await linked("A");
+    person().edit(reminderRef(), { completed: true });
+    const i1 = (await sync()).prepared[0] as Intent;
+    expect(lfcpNow(task.id).status).toBe("done");
+    await refuse(i1, task.id);
+    const again = await tryAgain();
+    expect(again.prepared.map((i) => [i.direction, i.kind])).toEqual([["to_lfcp", "update_task"]]);
+    expect(lfcpNow(task.id).status).toBe("done");
+    expect(bindingStatus(db, "b")?.refused).toBe(1);
+    await accept(again.prepared[0] as Intent, task.id);
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
+  });
+
+  it("Try again that plans nothing (the person's value is the server's) ends the refusal", async () => {
+    const task = await linked("A");
+    person().edit(reminderRef(), { title: "B" });
+    const i1 = (await sync()).prepared[0] as Intent;
+    await refuse(i1, task.id);
+    person().edit(reminderRef(), { title: "A" });
+    const again = await tryAgain();
+    expect(again.prepared).toEqual([]);
+    expect(bindingStatus(db, "b")?.refused).toBe(0);
   });
 });
 
