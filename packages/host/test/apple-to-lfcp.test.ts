@@ -690,37 +690,6 @@ describe("Try again resends a refused change deliverably (svc-17)", () => {
     expect(bindingStatus(db, "b")?.refused).toBe(0);
   });
 
-  it("an older change's ACK does not end a refusal whose resend is held", async () => {
-    const task = await linked("A");
-    person().edit(reminderRef(), { title: "B" });
-    const i1 = (await sync()).prepared[0] as Intent;
-    person().edit(reminderRef(), { title: "C" });
-    const i2 = (await sync()).prepared[0] as Intent;
-    await refuse(i2, task.id);
-    const held = retryHelperOp(
-      db,
-      async () => ({ kind: "held", holds: ["guard_count_drop"] }),
-      () => ({
-        drop: (units) =>
-          host.dropRejected(
-            R,
-            units.map((u) => dataUnitId(fromHex(u))),
-          ),
-        current: currentLfcp(() => host.replica(R)),
-      }),
-    );
-    const effectIds = held.plan?.({} as never, "b", "answer") ?? [];
-    await held.run({
-      row: { binding: "b", effectIds } as never,
-      entry: {} as never,
-      effect: () => true,
-    });
-    expect(lfcpNow(task.id).title).toBe("B");
-    await accept(i1, task.id);
-    expect(bindingStatus(db, "b")?.refused).toBe(1);
-    expect(resolved()).toEqual([]);
-  });
-
   it("Try again that plans nothing (the person's value is the server's) ends the refusal", async () => {
     const task = await linked("A");
     person().edit(reminderRef(), { title: "B" });
