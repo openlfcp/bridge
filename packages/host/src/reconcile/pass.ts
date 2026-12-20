@@ -100,6 +100,7 @@ interface BindingRow {
 interface LinkDbRow {
   task_id: string;
   state: LinkState;
+  state_reason: string | null;
   origin: "lfcp" | "apple";
   rem_url: string | null;
   rem_external_id: string | null;
@@ -197,7 +198,7 @@ export class Pass {
     const links = (
       db
         .prepare(
-          `SELECT task_id, state, origin, rem_url, rem_external_id, rem_id_cache, url_state, status_locked,
+          `SELECT task_id, state, state_reason, origin, rem_url, rem_external_id, rem_id_cache, url_state, status_locked,
                   ignored_external_ids_json FROM links WHERE binding_id = ?`,
         )
         .all(b.id) as LinkDbRow[]
@@ -205,6 +206,7 @@ export class Pass {
       (l): LinkRow => ({
         taskId: l.task_id,
         state: l.state,
+        ...(l.state_reason === null ? {} : { stateReason: l.state_reason }),
         origin: l.origin,
         ...(l.rem_url === null ? {} : { remUrl: l.rem_url }),
         ...(l.rem_external_id === null ? {} : { remExternalId: l.rem_external_id }),
