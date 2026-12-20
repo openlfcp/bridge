@@ -11,7 +11,7 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
 2. copies the app to `/Applications`, adds the Reminders TCC row for the shell
    (`scripts/l3/tcc-grant.sh`), starts it once, then starts it again through launchd (`kickstart`);
 3. runs GATE-PREVIEW, which is mandatory and first: with no verification mode and no manifest entry
-   the app is in preview, Turn on is unavailable (`cert.state` is not certified), the helper is off;
+   the app is in preview, Turn on is unavailable (`cert.state` is not certified), the helper's writes are off (its process still runs to read);
 4. runs `lfcp-bridge certification-test on`, then the scenarios named on the command line;
 5. writes `l6-report.json`: `{manifestSha256, artifactSliceId, arch, macOS, osBuild,
    scenariosVersion, mode: "certification-test", verdict, results:[{id,status,evidence}]}`, one row
