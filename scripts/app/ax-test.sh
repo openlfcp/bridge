@@ -20,7 +20,6 @@ BID=org.openlfcp.bridge
 LOGS="$HOME/Library/Logs/org.openlfcp.bridge"
 HOOKS="$LOGS/test-hooks"
 UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-SDB="/Library/Application Support/com.apple.TCC/TCC.db"
 AX="$WORK/lfcp-ax"
 
 fail() {
@@ -37,13 +36,7 @@ echo "== setup"
 sw_vers
 [ ! -e "$APP" ] && [ ! -e "$LOGS" ] || fail "the test needs a fresh runner"
 xcrun swiftc -O -o "$AX" "$ROOT/scripts/app/ax/main.swift"
-# The Accessibility row of the runner's responsible process (S-5: hosted-compute-agent), in the
-# system TCC.db, without restarting tccd; the driver must then be trusted.
-sudo sqlite3 "$SDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
-  auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,
-  indirect_object_code_identity,flags,last_modified) VALUES ('kTCCServiceAccessibility',
-  '/opt/hca/hosted-compute-agent',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,CAST(strftime('%s','now') AS INTEGER));"
-"$AX" trusted || fail "the driver is not trusted for Accessibility"
+"$ROOT/scripts/app/ax-grant.sh" "$AX" || fail "the driver is not trusted for Accessibility"
 ok "driver trusted for Accessibility"
 ditto "$SRC" "$APP"
 mkdir -p "$HOOKS"
