@@ -1,18 +1,28 @@
 #!/bin/bash
 # GATE-PREVIEW (T§4 step 2): no verification mode and no manifest entry → the app is in preview:
-# Turn on is unavailable (cert.state is not certified), the helper's writes are off, nothing is bound.
-# Public control only: `lfcp-bridge status` and the process list. E2E_CLI is the installed CLI.
+# Turn on is unavailable, verification is off, the helper's writes are off. Public control only:
+# `lfcp-bridge status`. E2E_CLI is the installed CLI.
+# The observations are read from a completed gate decision (cert.state with its reason), awaited up to
+# 120 s; "not checked yet" or a failing status is a failure, not a pass. Turn on and the helper's
+# write mode follow the gate: writes are on only when cert.state is certified (A§9.2), and with
+# certification-test off (the stand turns it on after this scenario) and no binding (the only way
+# to a verification write mode) the helper's write mode is off (A§9.4).
 set -euo pipefail
-status="$("$E2E_CLI" status)"
+status=""
+state=""
+for _ in $(seq 1 60); do
+  if status="$("$E2E_CLI" status 2>&1)"; then
+    state="$(sed -n 's/^cert\.state: //p' <<<"$status")"
+    case "$state" in "" | "not checked yet"*) ;; *) break ;; esac
+  fi
+  state=""
+  sleep 2
+done
 echo "$status"
-state="$(sed -n 's/^cert\.state: //p' <<<"$status")"
-[ -n "$state" ] || { echo "no cert.state line"; exit 1; }
+[ -n "$state" ] || { echo "no completed gate decision within 120 s: cannot observe the preview"; exit 1; }
 case "$state" in
-  certified*) echo "cert.state is certified: not a preview"; exit 1 ;;
-  *"(preview)"*) ;;
-  *) echo "cert.state is not marked preview: $state"; exit 1 ;;
+  uncertified\ \(preview\):*\(no-certification-manifest,* | uncertified\ \(preview\):*\(uncertified,*) ;;
+  *) echo "cert.state is not the no-record preview (uncertified, no certification-manifest entry): $state"; exit 1 ;;
 esac
-grep -qx 'no bindings' <<<"$status" || { echo "the app has bindings"; exit 1; }
-# The helper process runs in preview (it reads); "off" is its write mode, which the write gate keeps
-# off while cert.state is not certified, checked above. A binding would be the only way to write.
-echo "preview: cert.state $state; no bindings; the helper's writes are off"
+grep -qx 'no bindings' <<<"$status" || { echo "the app has bindings: verification is not off"; exit 1; }
+echo "preview: cert.state $state; no bindings; Turn on is unavailable and the helper's writes are off"
