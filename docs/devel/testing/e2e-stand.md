@@ -50,3 +50,14 @@ this stand: every lifecycle action there comes from Obsidian, so only the obsidi
 harness (`native.yml`, `specs/l6-bridge.e2e.mjs`, TESTING.md §4 step 3) can run them, with the release
 plugin; it drives the bridge's menu through the same AX driver and emits their per-ID results, which
 `verdict.mjs --level L6` merges with this stand's report.
+
+Start that run from the obsidian repository, on main, with a release.yml run id of this repository
+(its artifact `release-dry-run` is installed):
+
+```sh
+gh workflow run native.yml -R openlfcp/obsidian --ref main -f bridge_run=<release.yml run id> -f os=macos-15
+```
+
+Last green run: https://github.com/openlfcp/obsidian/actions/runs/50845229220 (macos-15, Obsidian 1.14.4,
+bridge_run 50842559706 from bridge main 1283e3d, 2026-12-21): SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON,
+SMOKE-TURN-OFF-ON and SMOKE-REMOVE are `pass` in its L6 report.
