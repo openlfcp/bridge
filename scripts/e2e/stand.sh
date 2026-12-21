@@ -108,7 +108,7 @@ echo "== certification-test on"
 "$E2E_CLI" certification-test on || fail "certification-test on"
 if [ $# -gt 0 ]; then node "$L6" run "$RESULTS" "$@" || rc=1; fi
 
-echo "== the L6 report"
+echo "== the L6 report (SMOKE-UPDATE's evidence is fixture builds, marked so in the report; the rest is the DMG's build)"
 report_rc=0
 node "$L6" report "$RESULTS" "$WORK/l6-report.json" --artifact-manifest "$DIST/artifact-manifest.json" \
   --arch "$ARCH" --macos "$(sw_vers -productVersion)" --os-build "$(sw_vers -buildVersion)" || report_rc=$?
