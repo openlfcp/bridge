@@ -111,7 +111,10 @@ async function open(makeX: boolean) {
   return { P, principal, hostP, rootC, X, ask, run, event, shown, menuShows, close };
 }
 
-async function scenario(makeX: boolean, body: (s: Awaited<ReturnType<typeof open>>) => Promise<void>) {
+async function scenario(
+  makeX: boolean,
+  body: (s: Awaited<ReturnType<typeof open>>) => Promise<void>,
+) {
   const s = await open(makeX);
   try {
     await body(s);
@@ -129,7 +132,7 @@ async function scenario(makeX: boolean, body: (s: Awaited<ReturnType<typeof open
 
 describe.skipIf(skip !== undefined)("L6 smoke, a section's lifecycle", { timeout: 900_000 }, () => {
   it("SMOKE-SECTION: a section is made and paired, the menu lists it", () =>
-    scenario(true, async ({ P, principal, hostP, X, ask, event, rootC, menuShows }) => {
+    scenario(true, async ({ P, principal, hostP, X, ask, event, rootC }) => {
       const S = generateObjectId();
       let last: string | null = null;
       const commitX = async (intent: Record<string, unknown>) =>
@@ -141,7 +144,12 @@ describe.skipIf(skip !== undefined)("L6 smoke, a section's lifecycle", { timeout
             check: () => true,
           }),
         ).not.toMatchObject({ kind: "rejected" });
-      await commitX({ intent: "section.create", sectionId: S, title: "Home", createdBy: principal });
+      await commitX({
+        intent: "section.create",
+        sectionId: S,
+        title: "Home",
+        createdBy: principal,
+      });
       for (const [title, due] of [
         ["Water the plants", "2026-12-20"],
         ["Fix the shelf", "2026-12-31"],

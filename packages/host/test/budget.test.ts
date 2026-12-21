@@ -230,7 +230,7 @@ describe("ConnectionBudget", () => {
 
   it("refuses an identity flow still waiting for room once its network is closed", async () => {
     const c = clock();
-    let wake = () => undefined as void;
+    let wake: () => void = () => undefined;
     const b = new ConnectionBudget({
       now: c.now,
       random: () => 0,
