@@ -30,6 +30,9 @@ HS="$HOOKS/helper-status.json"
 UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 PORT=8765
 FEED="$WORK/feed"
+# shellcheck source=update-fixture.sh
+. "$ROOT/scripts/app/update-fixture.sh"
+trap update_fixture_cleanup EXIT
 
 fail() {
   echo "UPDATE FAIL: $*"
@@ -80,49 +83,7 @@ done
 rm -rf "$WORK/n" "$WORK/n1" "$FEED" "$WORK/keychain.log"
 mkdir -p "$FEED"
 
-echo "== signing identity, appcast key"
-sha1="$("$ROOT/scripts/release/signing-keychain.sh" dev "$WORK/dev.keychain-db")"
-export SIGN_IDENTITY="$sha1" SIGN_KEYCHAIN="$WORK/dev.keychain-db"
-PUB="$(node "$ROOT/scripts/app/appcast.mjs" keygen "$WORK/ed25519.pem")"
-# The builds trust this run's manifest key (this checkout's keys.ts, restored on exit; CI only).
-AM="$ROOT/scripts/release/artifact-manifest.mjs"
-KEYS="$ROOT/packages/host/src/artifact/keys.ts"
-cp "$KEYS" "$WORK/keys.ts"
-trap 'cp "$WORK/keys.ts" "$KEYS"; security delete-keychain "$WORK/dev.keychain-db" 2>/dev/null || true; [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null || true' EXIT
-MPUB="$("$AM" keygen "$WORK/manifest-key.pem")"
-node "$ROOT/scripts/release/l5-identity.mjs" trust-key "$MPUB"
-
-echo "== build N (build 1) and N+1 (build 2): hooks, automatic updates, the local feed"
-export TEST_HOOKS=1 SU_AUTO_UPDATE=1 SU_FEED_URL="http://127.0.0.1:$PORT/appcast.xml" SU_PUBLIC_ED_KEY="$PUB"
-APP_VERSION=0.0.1 BUILD_NUMBER=1 "$ROOT/scripts/app/build-dev-app.sh" "$WORK/n" >/dev/null
-APP_VERSION=0.0.2 BUILD_NUMBER=2 "$ROOT/scripts/app/build-dev-app.sh" "$WORK/n1" >/dev/null
-unset TEST_HOOKS SU_AUTO_UPDATE SU_FEED_URL SU_PUBLIC_ED_KEY
-dr_n="$(codesign -d -r- "$WORK/n/LFCP Bridge.app" 2>&1 | sed -n 's/^designated => //p')"
-dr_n1="$(codesign -d -r- "$WORK/n1/LFCP Bridge.app" 2>&1 | sed -n 's/^designated => //p')"
-[ -n "$dr_n" ] && [ "$dr_n" = "$dr_n1" ] || fail "the requirements differ: '$dr_n' / '$dr_n1'"
-ok "N and N+1 share the designated requirement: $dr_n"
-node --input-type=module - "$ROOT" "$WORK/manifest-key.pem" "$WORK/artifact-manifest.json" <<'JS'
-import { createPrivateKey } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-const [root, keyFile, out] = process.argv.slice(2);
-const m = await import(`${root}/packages/host/dist/artifact/manifest.js`);
-const fixture = JSON.parse(
-  readFileSync(`${root}/packages/host/test/fixtures/artifact-manifest/artifact-manifest.json`, "utf8"),
-);
-const hostVersion = /export const VERSION = "([^"]+)"/.exec(
-  readFileSync(`${root}/packages/host/src/commands.ts`, "utf8"),
-)[1];
-const manifest = { ...fixture.manifest, version: hostVersion, build: "2" };
-writeFileSync(out, m.signManifest(manifest, createPrivateKey(readFileSync(keyFile))));
-JS
-ditto -c -k --keepParent "$WORK/n1/LFCP Bridge.app" "$FEED/LFCP-Bridge-0.0.2.zip"
-node "$ROOT/scripts/app/appcast.mjs" item "$FEED/LFCP-Bridge-0.0.2.zip" \
-  "http://127.0.0.1:$PORT/LFCP-Bridge-0.0.2.zip" 2 0.0.2 "$WORK/ed25519.pem" \
-  "$WORK/artifact-manifest.json" > "$FEED/appcast.xml"
-ok "the appcast item carries a signed manifest of another build"
-python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$FEED" >"$WORK/feed.log" 2>&1 &
-SERVER=$!
-
+UPDATE_HOOKS=1 update_fixture
 echo "== install N, grant Reminders to its requirement"
 ditto "$WORK/n/LFCP Bridge.app" "$APP"
 GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP"
