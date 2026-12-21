@@ -47,11 +47,24 @@ function bindingStates(): Map<string, string> {
   }
   return m;
 }
-/** How many support.command entries of `command` the journal has authored «support CLI» (TESTING §3). */
-function authored(command: string): number {
+/** How many support.command entries of `command` with exit code `exit` the journal has authored «support CLI» (TESTING §3). */
+function authored(command: string, exit: number): number {
   const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
-  const q = `SELECT count(*) FROM journal WHERE key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.author') = 'support CLI'`;
+  const q = `SELECT count(*) FROM journal WHERE key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`;
   return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+}
+/** One CLI call that must leave exactly one new «support CLI» entry of `command` with its own exit code. */
+function audited(command: string, ...args: string[]) {
+  const key = (code: number) => authored(command, code);
+  const before = new Map<number, number>();
+  const probe = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  for (const c of probe) before.set(c, key(c));
+  const r = cli(...args);
+  const code = r.code ?? -1;
+  const grown = probe.filter((c) => key(c) > (before.get(c) as number));
+  expect(grown).toEqual([code]);
+  expect(key(code)).toBe((before.get(code) as number) + 1);
+  return r;
 }
 
 /** The code window's text up to the prefix (the driver polls 20 s a call). */
@@ -316,12 +329,11 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           },
           240_000,
         );
-        const r = cli("quarantine", "accept", intent);
+        const r = audited("quarantine accept", "quarantine", "accept", intent);
         expect(r.out).toMatch(/accepted: the create happened — linked to "Lost answer"/);
         expect(r.code).toBe(0);
         expect(cli("quarantine", "list").out).not.toContain(intent);
         expect(cli("links").out).toMatch(new RegExp(`${task}  linked `));
-        expect(authored("quarantine accept")).toBeGreaterThan(0);
       } catch (e) {
         console.log(cli("status").out, cli("quarantine", "list").out);
         throw e;
@@ -351,11 +363,11 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         );
         // The binding exists before its marker answer is lost, and the helper restarts after the
         // loss: not_unknown and incomplete mean "not yet".
-        let retry = cli("bind", "--retry-marker", b);
+        let retry = audited("bind", "bind", "--retry-marker", b);
         await waitFor(
           "the marker outcome unknown",
           () => {
-            retry = cli("bind", "--retry-marker", b);
+            retry = audited("bind", "bind", "--retry-marker", b);
             return retry.out.includes("marker_exists");
           },
           120_000,
@@ -364,10 +376,9 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(retry.out).toContain("marker_exists");
         const marker = /the marker (\S+) first/.exec(retry.out)?.[1];
         expect(marker).toBeDefined();
-        const resolve = cli("bind", "--resolve-marker", b, marker as string);
+        const resolve = audited("bind", "bind", "--resolve-marker", b, marker as string);
         expect(resolve.code).toBe(0);
         await waitFor("the binding active", () => bindingStates().get(b) === "active", 180_000);
-        expect(authored("bind")).toBeGreaterThan(0);
       } catch (e) {
         console.log(cli("status").out);
         throw e;
@@ -412,7 +423,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
     it("SMOKE-QUARANTINE-IGNORE: quarantine ignore sets the copy aside and the Task is linked again", async () => {
       const { w, task, cand } = await duplicated("Ignore");
       try {
-        const r = cli("quarantine", "ignore", cand, task);
+        const r = audited("quarantine ignore", "quarantine", "ignore", cand, task);
         expect(r.out).toMatch(/^ignored: "Original copy" is not the Task's/);
         expect(r.code).toBe(0);
         await waitFor(
@@ -420,7 +431,6 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           () => cli("links").out.includes(`${task}  linked `),
           180_000,
         );
-        expect(authored("quarantine ignore")).toBeGreaterThan(0);
       } finally {
         await w.stop();
       }
@@ -430,11 +440,10 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       const { w, task, cand } = await duplicated("Refusal");
       try {
         expect(cli("certification-test", "fault", "candidate-without-external-id").code).toBe(0);
-        const r = cli("quarantine", "ignore", cand, task);
+        const r = audited("quarantine ignore", "quarantine", "ignore", cand, task);
         expect(r.code).not.toBe(0);
         expect(r.out).toContain("cannot be ignored (no external id)");
         expect(cli("quarantine", "list").out).toContain(`${task}  `);
-        expect(authored("quarantine ignore")).toBeGreaterThan(0);
       } finally {
         await w.stop();
       }
