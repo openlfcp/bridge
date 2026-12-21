@@ -106,6 +106,19 @@ rc=0
 node "$L6" run "$RESULTS" GATE-PREVIEW || rc=1
 echo "== certification-test on"
 "$E2E_CLI" certification-test on || fail "certification-test on"
+# E-054d-3a: the fault switch reaches the host under launchd without env vars, and its journal entry is
+# authored by the support CLI (TESTING §3). Each kind is armed once; the next arm replaces the last.
+echo "== certification-test fault"
+for kind in lose-next-write-answer lose-next-marker-answer candidate-without-external-id; do
+  "$E2E_CLI" certification-test fault "$kind" || fail "certification-test fault $kind"
+  armed="$(sqlite3 -readonly "$DATA/bridge.sqlite" \
+    "SELECT count(*) FROM journal WHERE key = 'fault.armed' AND json_extract(params_json, '$.fault') = '$kind' AND json_extract(params_json, '$.author') = 'support CLI'")"
+  [ "$armed" -ge 1 ] || fail "the journal has no fault.armed for $kind authored by support CLI"
+  echo "armed $kind: journal author support CLI"
+done
+"$E2E_CLI" certification-test off || fail "certification-test off"
+if "$E2E_CLI" certification-test fault lose-next-write-answer; then fail "the fault was armed with certification-test off"; fi
+"$E2E_CLI" certification-test on || fail "certification-test on"
 if [ $# -gt 0 ]; then node "$L6" run "$RESULTS" "$@" || rc=1; fi
 
 echo "== the L6 report (SMOKE-UPDATE's evidence is fixture builds, marked so in the report; the rest is the DMG's build)"

@@ -68,7 +68,14 @@ import { Journal } from "../db/journal.js";
 import { stop, stopState } from "../db/stop.js";
 import { errorCode } from "../diag/errors.js";
 import { Runs } from "../executor/safe-mode.js";
-import { type LOSE_NEXT_WRITE_ANSWER, loseNextWriteAnswer, verificationWrite } from "../fault.js";
+import {
+  FaultBoard,
+  type LinkFaultKind,
+  LOSE_NEXT_MARKER_ANSWER,
+  LOSE_NEXT_WRITE_ANSWER,
+  loseNextWriteAnswer,
+  verificationWrite,
+} from "../fault.js";
 import { AccessTracker, metaAccessStore } from "../lfcp/access.js";
 import { bridgeBudget, type ConnectionBudget } from "../lfcp/budget.js";
 import { SectionHost, type SectionHostOptions } from "../lfcp/section-host.js";
@@ -668,7 +675,7 @@ export async function machineProcess(o: {
   readonly config: BridgeConfig;
   readonly paths: BridgePaths;
   /** The verification run's fault injection (LFCP_BRIDGE_FAULT, src/fault.ts); off by default. */
-  readonly fault?: typeof LOSE_NEXT_WRITE_ANSWER;
+  readonly fault?: LinkFaultKind;
   /**
    * Under LFCP Bridge.app (A§2.1–2.2): the app bundle, whose Contents/MacOS/lfcp-reminders-helper
    * is spawned `direct`, so that Reminders access is the app's (launchd → shell → node → helper).
@@ -712,11 +719,13 @@ export async function machineProcess(o: {
   });
   let helperStarts = 0;
   // LFCP_BRIDGE_FAULT (verification run, step 22): one shot for the whole run.
-  const fault =
-    o.fault === undefined
-      ? undefined
-      : { shot: { armed: true }, applies: verificationWrite(db), journal };
-  if (o.fault !== undefined) journal.append("warn", "fault.armed", { params: { fault: o.fault } });
+  // The board is also armed by the support CLI in certification test mode (src/fault.ts).
+  const faults = new FaultBoard();
+  const applies = verificationWrite(db);
+  if (o.fault !== undefined) {
+    faults.arm(o.fault);
+    journal.append("warn", "fault.armed", { params: { fault: o.fault } });
+  }
   const stalls = new ListStalls();
   const supervisor = new HelperSupervisor({
     pidFile: paths.helperPid,
@@ -733,7 +742,19 @@ export async function machineProcess(o: {
       const link = await HelperProcess.start(options);
       // The transport's link: with the verification run's fault, its next verification write
       // loses its answer (src/fault.ts). The supervisor pings and closes the helper itself.
-      current = fault === undefined ? link : loseNextWriteAnswer(link, fault);
+      current = loseNextWriteAnswer(
+        loseNextWriteAnswer(link, {
+          shot: faults.shot(LOSE_NEXT_WRITE_ANSWER),
+          applies,
+          journal,
+        }),
+        {
+          shot: faults.shot(LOSE_NEXT_MARKER_ANSWER),
+          applies: () => true,
+          journal,
+          fault: LOSE_NEXT_MARKER_ANSWER,
+        },
+      );
       const supervised = {
         pid: link.ready.pid,
         ping: async () => {
@@ -934,6 +955,7 @@ export async function machineProcess(o: {
     process: running,
     gate,
     transport: running.transport,
+    faults,
     exclusive: (fn) => running.exclusive(fn),
     writesChanged: () => running.writesChanged(),
     connected: () => running.connected(),

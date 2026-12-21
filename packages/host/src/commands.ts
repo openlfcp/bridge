@@ -37,6 +37,12 @@ import { type Check, doctor, worst } from "./doctor.js";
 import { Runs } from "./executor/safe-mode.js";
 import { EXIT, type ExitCode } from "./exit.js";
 import {
+  CANDIDATE_WITHOUT_EXTERNAL_ID,
+  FAULT_KINDS,
+  type FaultKind,
+  withoutExternalIds,
+} from "./fault.js";
+import {
   installLaunchAgent,
   type LaunchAgent05,
   type Launchctl,
@@ -138,7 +144,7 @@ export const COMMANDS: readonly CommandInfo[] = Object.freeze([
   },
   {
     name: "certification-test",
-    summary: "on|off: the certification test mode (E-050)",
+    summary: "on|off|fault <kind>: the certification test mode (E-050)",
     pr: "E-006",
     ready: true,
   },
@@ -483,18 +489,23 @@ async function supportCommand(
     // Only decisions on an unknown outcome (A§7.3): binding a section is the plugin's.
     code = usage(io, BIND_USAGE);
   } else {
+    const decides = name === "quarantine" && (sub === "link" || sub === "ignore");
     const support: Runtime = {
       ...rt,
       journal,
       // doctor's helper is the app itself: the helper runs from its bundle (A§2.1).
       ...(appBundle === undefined ? {} : { config: { ...rt.config, helperPath: appBundle } }),
       serverConnected: () => p?.connected?.(),
+      ...(p?.faults === undefined ? {} : { faults: p.faults }),
       async openTransport() {
         if (p?.transport === undefined)
           throw new Error(
             "Reminders is not open: the run process is not running (lfcp-bridge doctor)",
           );
-        return p.transport;
+        // The armed fault of the third kind: this decision sees its candidates without externalId.
+        return decides && p.faults?.take(CANDIDATE_WITHOUT_EXTERNAL_ID)
+          ? withoutExternalIds(p.transport)
+          : p.transport;
       },
     };
     try {
@@ -543,6 +554,29 @@ function bindResult(r: BindOutcome, env: CliEnvironment): ExitCode {
           ? EXIT.USAGE
           : EXIT.NEEDS_PERSON;
   }
+}
+
+/**
+ * `certification-test fault <kind>` (TESTING §3, support smoke): arms a one-shot fault on the
+ * running host. Only in certification test mode (A§9.4), and only inside the host's support queue.
+ */
+function armFault(rt: Runtime, kind: string | undefined, env: CliEnvironment): ExitCode {
+  if (kind === undefined || !(FAULT_KINDS as readonly string[]).includes(kind))
+    return usage(env, `lfcp-bridge certification-test fault ${FAULT_KINDS.join("|")}`);
+  if (!certificationTest(rt.db)) {
+    env.err(
+      "fault refused: the certification test mode is off (lfcp-bridge certification-test on)",
+    );
+    return EXIT.NEEDS_PERSON;
+  }
+  if (rt.faults === undefined) {
+    env.err("fault refused: it needs the running host (the bundle's lfcp-bridge)");
+    return EXIT.NEEDS_PERSON;
+  }
+  rt.faults.arm(kind as FaultKind, true);
+  rt.journal.append("warn", "fault.armed", { params: { fault: kind } });
+  env.out(`fault armed: ${kind} (one shot)`);
+  return EXIT.OK;
 }
 
 const QUARANTINE_USAGE = `lfcp-bridge quarantine [list] [--binding <binding>]
@@ -865,11 +899,14 @@ async function run(
       if (positional[0] !== "reset") return usage(env, "lfcp-bridge safe-mode reset");
       return safeModeReset(rt, env);
     case "certification-test":
+      if (positional[0] === "fault") return armFault(rt, positional[1], env);
       if (positional[0] !== "on" && positional[0] !== "off")
-        return usage(env, "lfcp-bridge certification-test on|off");
+        return usage(env, "lfcp-bridge certification-test on|off|fault <kind>");
       // A§9.4: the instance's flag; bindings made in the mode stay verification bindings after off.
       setCertificationTest(rt.db, positional[0] === "on");
       bumpControl(rt.db);
+      // A fault armed through the CLI belongs to one stretch of the mode: off drops it, on starts clean.
+      rt.faults?.clearCliFault();
       env.out(
         positional[0] === "on"
           ? "certification test mode: on (new bindings are verification bindings)"

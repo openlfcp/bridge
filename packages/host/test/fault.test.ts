@@ -9,11 +9,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppleOp } from "@openlfcp/bridge-reminders";
-import { EventKitTransport, HelperProcess } from "@openlfcp/bridge-transport-eventkit";
+import type { HelperLink } from "@openlfcp/bridge-transport-eventkit";
+import {
+  EventKitTransport,
+  HelperLostError,
+  HelperProcess,
+} from "@openlfcp/bridge-transport-eventkit";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  FaultBoard,
   type FaultShot,
   faultFromEnv,
+  LOSE_NEXT_MARKER_ANSWER,
   LOSE_NEXT_WRITE_ANSWER,
   loseNextWriteAnswer,
   verificationWrite,
@@ -178,4 +185,59 @@ describe("LFCP_BRIDGE_FAULT=lose-next-write-answer (verification run, step 22)",
     expect(applies("items.create", { list: "LN" })).toBe(false);
     expect(applies("items.create", { list: "LV" })).toBe(true);
   }, 15_000);
+});
+
+describe("the board the support CLI arms (certification-test fault)", () => {
+  it("one shot: the shot of the armed kind fires once and empties the board", () => {
+    const board = new FaultBoard();
+    expect(board.shot(LOSE_NEXT_WRITE_ANSWER).armed).toBe(false);
+    board.arm(LOSE_NEXT_MARKER_ANSWER);
+    expect(board.shot(LOSE_NEXT_WRITE_ANSWER).armed).toBe(false);
+    const shot = board.shot(LOSE_NEXT_MARKER_ANSWER);
+    expect(shot.armed).toBe(true);
+    shot.armed = false;
+    expect([shot.armed, board.armed]).toEqual([false, undefined]);
+  });
+
+  it("lose-next-marker-answer: the marker write is answered, then lost; nothing else is touched", async () => {
+    const board = new FaultBoard();
+    const journal = new Journal(db);
+    const calls: string[] = [];
+    const killed: number[] = [];
+    const link = {
+      ready: { pid: 4242 },
+      onEvent: () => () => {},
+      onExit: () => () => {},
+      close: async () => {},
+      request: async (op: string) => {
+        calls.push(op);
+        return { ok: true };
+      },
+    } as unknown as HelperLink;
+    const wrapped = loseNextWriteAnswer(link, {
+      shot: board.shot(LOSE_NEXT_MARKER_ANSWER),
+      applies: () => true,
+      journal,
+      fault: LOSE_NEXT_MARKER_ANSWER,
+      kill: (pid) => killed.push(pid),
+    });
+    // Not armed: the marker write passes.
+    await wrapped.request("markers.create", { opKey: "M0" });
+    board.arm(LOSE_NEXT_MARKER_ANSWER);
+    // Armed: a reminder write passes, the marker write is lost after the helper took it.
+    await wrapped.request("items.create", { opKey: "I1", list: "LV" });
+    expect(board.armed).toBe(LOSE_NEXT_MARKER_ANSWER);
+    await expect(wrapped.request("markers.create", { opKey: "M1" })).rejects.toBeInstanceOf(
+      HelperLostError,
+    );
+    expect(calls).toEqual(["markers.create", "items.create", "markers.create"]);
+    expect(killed).toEqual([4242]);
+    expect(board.armed).toBeUndefined();
+    const injected = journal.list().find((e) => e.key === "fault.injected");
+    expect(injected?.params).toMatchObject({
+      fault: LOSE_NEXT_MARKER_ANSWER,
+      op: "markers.create",
+      opKey: "M1",
+    });
+  });
 });

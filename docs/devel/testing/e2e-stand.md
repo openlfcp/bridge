@@ -12,7 +12,9 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
    (`scripts/l3/tcc-grant.sh`), starts it once, then starts it again through launchd (`kickstart`);
 3. runs GATE-PREVIEW, which is mandatory and first: with no verification mode and no manifest entry
    the app is in preview, Turn on is unavailable (`cert.state` is not certified), the helper's writes are off (its process still runs to read);
-4. runs `lfcp-bridge certification-test on`, then the scenarios named on the command line;
+4. runs `lfcp-bridge certification-test on`, checks the fault switch (`certification-test fault <kind>`
+   for each kind arms without env vars, the journal's `fault.armed` is authored "support CLI", and the
+   command is refused with the mode off), then the scenarios named on the command line;
 5. writes `l6-report.json`: `{manifestSha256, artifactSliceId, arch, macOS, osBuild,
    scenariosVersion, mode: "certification-test", verdict, results:[{id,status,evidence}]}`, one row
    per ID that `scenarios/scenarios-v1-auto.json` requires at L6. Only `pass` counts: a missing ID,
