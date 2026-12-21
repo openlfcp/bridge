@@ -18,7 +18,7 @@ import type { DepartOp, DepartReply, DepartureEvent } from "./control/depart-op.
 import { type BridgeDatabase, openBridgeDatabase } from "./db/database.js";
 import { Holds } from "./db/holds.js";
 import { Journal } from "./db/journal.js";
-import { faultFromEnv } from "./fault.js";
+import { type FaultBoard, faultFromEnv } from "./fault.js";
 import { type Launchctl, launchctl } from "./launchd.js";
 import { bridgeBudget } from "./lfcp/budget.js";
 import type { MigrationPorts } from "./migration.js";
@@ -38,6 +38,8 @@ export interface RunningProcess {
   readonly transport?: BootstrapTransport;
   /** The helper's write mode follows the gate again (after a command's own narrow mode). */
   writesChanged?(): Promise<void>;
+  /** The one-shot faults the support CLI arms in certification test mode (src/fault.ts). */
+  readonly faults?: FaultBoard;
   /** Runs a support command serialized with its passes (BridgeProcess.exclusive). */
   exclusive?<T>(fn: () => Promise<T>): Promise<T>;
   /** Every installation connected to its server; undefined without installations. */
@@ -87,6 +89,8 @@ export interface Runtime {
   /** The started transport (helper write mode off; the bootstrap switches it). */
   openTransport(): Promise<BootstrapTransport>;
   resolveSection(name: string): Promise<ResolvedSection | undefined>;
+  /** The faults the support CLI arms (only inside a support command, src/fault.ts). */
+  readonly faults?: FaultBoard;
   /** The run process's server connection (doctor's "server"); undefined when not known here. */
   readonly serverConnected?: () => boolean | undefined;
   readonly launchctl: Launchctl;

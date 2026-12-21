@@ -11,6 +11,7 @@ import { supportClient } from "../../src/app/client.js";
 import { SUPPORT_SOCKET } from "../../src/app/support.js";
 import type { BootstrapTransport } from "../../src/bootstrap.js";
 import { bridgePaths, loadConfig } from "../../src/config.js";
+import type { FaultBoard } from "../../src/fault.js";
 import { EXIT, Holds, Journal, main } from "../../src/index.js";
 import type { RunningProcess, Runtime } from "../../src/runtime.js";
 import type { Bridge } from "./bridge.js";
@@ -75,6 +76,8 @@ export async function supportHost(
   transport: BootstrapTransport,
   o: {
     readonly connected?: () => boolean | undefined;
+    /** The run process's fault board (`certification-test fault`). */
+    readonly faults?: FaultBoard;
     readonly process?: () => Promise<RunningProcess>;
   } = {},
 ): Promise<SupportHost> {
@@ -92,6 +95,7 @@ export async function supportHost(
         transport,
         exclusive: <T>(fn: () => Promise<T>) => fn(),
         connected: o.connected ?? (() => undefined),
+        ...(o.faults === undefined ? {} : { faults: o.faults }),
       })),
     // The test owns the database.
     close: async () => {},

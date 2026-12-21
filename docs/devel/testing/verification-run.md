@@ -170,6 +170,12 @@ The journal shows, in order, `fault.armed`, `fault.injected` (note the opKey), `
 `intent.unknown_outcome`. Resolve with `lfcp-bridge quarantine`, then `lfcp-bridge quarantine accept
 <intent>`.
 
+In the app (no env var), with certification test mode on: `lfcp-bridge certification-test fault <kind>`,
+one shot, journalled by the support CLI, refused with the mode off. Kinds: `lose-next-write-answer`
+(create/update: `unknown_outcome`), `lose-next-marker-answer` (the marker write: `bootstrap.marker.unknown`),
+`candidate-without-external-id` (the next `quarantine link|ignore` sees its candidates without
+externalId and refuses, A§7.3).
+
 To report a run: `lfcp-bridge status`, `lfcp-bridge log --limit 300` and `sw_vers -productVersion`,
 plus the numbers of the steps where the expected result did not happen. The report follows
 `verification-report.template.json`. `verify --record` and `writesVerified` are gone in 0.6 (E-051):

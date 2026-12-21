@@ -16,6 +16,7 @@ import { Holds } from "../src/db/holds.js";
 import { certificationTest } from "../src/db/instance-flags.js";
 import { Journal } from "../src/db/journal.js";
 import { Runs } from "../src/executor/safe-mode.js";
+import { FAULT_KINDS, FaultBoard } from "../src/fault.js";
 import { EXIT, main } from "../src/index.js";
 import type { Runtime } from "../src/runtime.js";
 
@@ -57,6 +58,7 @@ async function app(server: { up: boolean | undefined }, helperPath = home) {
     state: { get: () => undefined, put: () => {}, delete: () => {}, keys: () => [] },
     scope: { listTitlePrefixes: ["LFCP · "], listIds: [] },
   });
+  const faults = new FaultBoard();
   const rt = {
     paths,
     db,
@@ -68,6 +70,7 @@ async function app(server: { up: boolean | undefined }, helperPath = home) {
     },
     startProcess: async () => ({
       stop: async () => {},
+      faults,
       transport: t,
       exclusive: <T>(fn: () => Promise<T>) => fn(),
       connected: () => server.up,
@@ -88,6 +91,7 @@ async function app(server: { up: boolean | undefined }, helperPath = home) {
   for (let i = 0; i < 200 && !existsSync(path); i++) await new Promise((r) => setTimeout(r, 5));
   return {
     db,
+    faults,
     path,
     input,
     written,
@@ -214,8 +218,41 @@ describe("certification-test (A§9.4, E-050)", () => {
     const off = await client(a.path, ["certification-test", "off"]);
     expect([off.code, flag()]).toEqual([EXIT.OK, false]);
     expect((await client(a.path, ["certification-test"])).err).toEqual([
-      "usage: lfcp-bridge certification-test on|off",
+      "usage: lfcp-bridge certification-test on|off|fault <kind>",
     ]);
+    await a.end();
+  });
+});
+
+describe("certification-test fault (TESTING §3, support smoke)", () => {
+  it("is refused while the mode is off: nothing is armed", async () => {
+    const a = await app({ up: true });
+    for (const kind of FAULT_KINDS) {
+      const r = await client(a.path, ["certification-test", "fault", kind]);
+      expect([r.code, r.err.join()]).toEqual([
+        EXIT.NEEDS_PERSON,
+        expect.stringContaining("is off"),
+      ]);
+    }
+    expect(a.faults.armed).toBeUndefined();
+    expect(keys(a.db, "fault.armed")).toEqual([]);
+    await a.end();
+  });
+
+  it("arms each kind once the mode is on, journalled by the support CLI; an unknown kind is usage", async () => {
+    const a = await app({ up: true });
+    await client(a.path, ["certification-test", "on"]);
+    for (const kind of FAULT_KINDS) {
+      const r = await client(a.path, ["certification-test", "fault", kind]);
+      expect([r.code, r.out]).toEqual([EXIT.OK, [`fault armed: ${kind} (one shot)`]]);
+      expect(a.faults.armed).toBe(kind);
+    }
+    expect(keys(a.db, "fault.armed").map((p) => p.fault)).toEqual([...FAULT_KINDS]);
+    expect(keys(a.db, "fault.armed").map((p) => p.author)).toEqual(
+      FAULT_KINDS.map(() => "support CLI"),
+    );
+    const bad = await client(a.path, ["certification-test", "fault", "nope"]);
+    expect([bad.code, bad.err[0]]).toEqual([EXIT.USAGE, expect.stringContaining("usage:")]);
     await a.end();
   });
 });

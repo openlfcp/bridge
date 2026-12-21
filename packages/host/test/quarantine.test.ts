@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { AppleItem } from "@openlfcp/bridge-reminders";
 import { setTitle, type Task } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
+import { CANDIDATE_WITHOUT_EXTERNAL_ID, FaultBoard } from "../src/fault.js";
 import { EXIT, Holds, Journal } from "../src/index.js";
 import type { Runtime } from "../src/runtime.js";
 import { type Bridge, bridge } from "./support/bridge.js";
@@ -209,6 +210,39 @@ describe("quarantine: an ambiguous match (§5.4)", () => {
       expect.stringContaining("not a candidate"),
     ]);
     expect((await call("quarantine", "ignore", "x", "no-such-task")).code).toBe(EXIT.NOT_FOUND);
+  });
+});
+
+describe("quarantine: a candidate without externalId (A§7.3 matrix, certification-test fault)", () => {
+  const arm = async () => {
+    const faults = new FaultBoard();
+    host = await supportHost(runtime(), b.t, { faults });
+    faults.arm(CANDIDATE_WITHOUT_EXTERNAL_ID);
+    return faults;
+  };
+
+  it("link refuses as in 0.5 when the other candidate has none; one shot: the next link works", async () => {
+    const { task, original } = await ambiguous();
+    const faults = await arm();
+    const r = await call("quarantine", "link", original, task.id);
+    expect([r.code, r.err]).toEqual([
+      EXIT.NEEDS_PERSON,
+      expect.stringContaining("cannot be ignored (no external id)"),
+    ]);
+    expect(faults.armed).toBeUndefined();
+    expect(b.link(task.id)?.state).toBe("quarantine");
+    expect((await call("quarantine", "link", original, task.id)).code).toBe(EXIT.OK);
+  });
+
+  it("ignore refuses as in 0.5 when the candidate has none", async () => {
+    const { task, copy } = await ambiguous();
+    await arm();
+    const r = await call("quarantine", "ignore", copy, task.id);
+    expect([r.code, r.err]).toEqual([
+      EXIT.NEEDS_PERSON,
+      expect.stringContaining("cannot be ignored (no external id)"),
+    ]);
+    expect(b.link(task.id)?.state).toBe("quarantine");
   });
 });
 

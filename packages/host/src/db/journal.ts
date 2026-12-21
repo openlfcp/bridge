@@ -90,7 +90,7 @@ export const JOURNAL_TEXT: Readonly<Record<string, (p: JournalParams) => string>
   "helper.unmatched": () =>
     "The Reminders helper said something that answers no request (logged for diagnosis)",
   "fault.armed": (p) =>
-    `Fault injection is on for this run (${String(p.fault ?? "")}): the next write of a verification binding will lose its answer`,
+    `Fault injection is armed (${String(p.fault ?? "")}): it fires once, on the next matching write or support command`,
   "fault.injected": (p) =>
     `Fault injection: the answer of ${String(p.op ?? "")} (opKey ${String(p.opKey ?? "")}) was dropped after the helper ${p.answered ? "saved it" : "refused it"}, and the helper was killed`,
   "helper.stall_hold": (p) =>
