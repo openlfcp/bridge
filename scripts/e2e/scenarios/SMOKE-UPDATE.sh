@@ -1,0 +1,71 @@
+#!/bin/bash
+# SMOKE-UPDATE (L6, E-054.4.1; A§7.3, T§4 step 3): the installed app updated N → N+1 through Sparkle's
+# own windows, by public control only (the status item's «Check for Updates…» and Sparkle's buttons,
+# pressed through Accessibility; the installed lfcp-bridge CLI). No hooks: N and N+1 are Dev builds
+# without them (the candidate setup is scripts/app/update-fixture.sh, shared with the L5 test), signed
+# with one certificate and with a local feed in Info.plist. It runs LAST: the DMG's app of the stand is
+# removed (with its data) and N is installed in its place, so scenarios of later parts go before it.
+# Needs the stand's E2E_* environment (E2E_WORK, E2E_AX, E2E_CLI, E2E_APP, E2E_DATA).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+WORK="$E2E_WORK/update"
+APP="$E2E_APP"
+BID=org.openlfcp.bridge
+PORT=8765
+FEED="$WORK/feed"
+UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
+fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; exit 1; }
+ok() { echo "SMOKE-UPDATE ok: $*"; }
+build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
+requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
+tcc_row() { sqlite3 "$UDB" "SELECT auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = '$BID'"; }
+answers() { "$E2E_CLI" status >/dev/null 2>&1; }
+# shellcheck source=../../app/update-fixture.sh
+. "$ROOT/scripts/app/update-fixture.sh"
+trap update_fixture_cleanup EXIT
+rm -rf "$WORK"
+mkdir -p "$WORK" "$FEED"
+
+update_fixture
+
+echo "== replace the stand's app with N (build 1), same TCC grant"
+launchctl bootout "$LABEL" 2>/dev/null || true
+pkill -TERM -f "$APP/Contents/MacOS/" || true
+for _ in $(seq 1 60); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 1; done
+rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID"
+ditto "$WORK/n/LFCP Bridge.app" "$APP"
+GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP"
+ROW="$(tcc_row)"
+[ -n "$ROW" ] || fail "no TCC row for $BID"
+[ "$(build)" = 1 ] || fail "N is not build 1"
+open "$APP"
+for _ in $(seq 1 120); do answers && break; sleep 1; done
+answers || fail "N's host does not answer"
+PID_N="$(pgrep -x "LFCP Bridge" | head -n 1)"
+ok "N (build 1, pid $PID_N) runs"
+
+echo "== Check for Updates… and Sparkle's buttons"
+"$E2E_AX" menu "$BID" "Check for Updates…" >/dev/null
+# Sparkle 2's standard window offers «Install Update», then «Install and Relaunch» once downloaded.
+# A button that is not there (yet, or this build asks no second question) is not a failure.
+for _ in $(seq 1 30); do
+  [ "$(build)" = 2 ] && break
+  "$E2E_AX" press "$BID" "Install Update" 2>/dev/null || "$E2E_AX" press "$BID" "Install and Relaunch" 2>/dev/null || true
+  sleep 3
+done
+[ "$(build)" = 2 ] || fail "/Applications still holds build $(build)"
+pid=""
+for _ in $(seq 1 120); do
+  pid="$(pgrep -x "LFCP Bridge" | head -n 1 || true)"
+  [ -n "$pid" ] && [ "$pid" != "$PID_N" ] && answers && break
+  sleep 1
+done
+answers && [ -n "$pid" ] && [ "$pid" != "$PID_N" ] || fail "N+1 does not run and answer"
+ok "build 2 installed and relaunched (pid $PID_N → $pid)"
+
+echo "== same signature, same TCC row, bundle verifies"
+[ "$(requirement)" = "$DR" ] || fail "the designated requirement changed: $(requirement)"
+[ "$(tcc_row)" = "$ROW" ] || fail "the TCC row changed"
+codesign --verify --strict --deep "$APP" || fail "N+1 does not verify"
+ok "requirement and Reminders row unchanged"
