@@ -27,7 +27,7 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
 
 `scripts/e2e/l6.mjs run <dir> <ID>...` is the runner (an ID with no script is `missing`, a script
 that cannot start is `infra-error`); `l6.mjs report` writes the report and exits 0 only on a full
-pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER and SMOKE-UPDATE are implemented, so the job's own gate is that every ID the
+pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER and SMOKE-UPDATE are implemented here, so the job's own gate is that every ID the
 stand was asked to run passed, and the report shows the rest as `missing`: not certified. The
 `verdict.mjs --level L6` step only prints the full verdict until the later parts of E-054 land;
 then it becomes the job's gate.
@@ -44,3 +44,20 @@ SMOKE-UPDATE (E-054.4.1) is the one scenario that replaces the installed app: it
 and N+1 (`scripts/app/update-fixture.sh`, shared with the L5 `update-test.sh`; one certificate, a local
 EdDSA-signed feed in Info.plist, no hooks), installs N over the stand's app, and updates it through the
 menu's «Check for Updates…» and Sparkle's own buttons. It must stay last in `SCENARIOS`.
+
+SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON, SMOKE-TURN-OFF-ON and SMOKE-REMOVE (E-054.4.2) have no script on
+this stand: every lifecycle action there comes from Obsidian, so only the obsidian repository's native
+harness (`native.yml`, `specs/l6-bridge.e2e.mjs`, TESTING.md §4 step 3) can run them, with the release
+plugin; it drives the bridge's menu through the same AX driver and emits their per-ID results, which
+`verdict.mjs --level L6` merges with this stand's report.
+
+Start that run from the obsidian repository, on main, with a release.yml run id of this repository
+(its artifact `release-dry-run` is installed):
+
+```sh
+gh workflow run native.yml -R openlfcp/obsidian --ref main -f bridge_run=<release.yml run id> -f os=macos-15
+```
+
+Last green run: https://github.com/openlfcp/obsidian/actions/runs/50845229220 (macos-15, Obsidian 1.14.4,
+bridge_run 50842559706 from bridge main 1283e3d, 2026-12-21): SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON,
+SMOKE-TURN-OFF-ON and SMOKE-REMOVE are `pass` in its L6 report.
