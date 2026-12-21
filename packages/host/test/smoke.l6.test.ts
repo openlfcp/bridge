@@ -53,6 +53,13 @@ function count(where: string): number {
   const q = `SELECT count(*) FROM journal WHERE ${where}`;
   return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
 }
+/** The ids of the journal entries matching `where`, oldest first. */
+function ids(where: string): number[] {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT id FROM journal WHERE ${where} ORDER BY id`;
+  const out = execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
+  return out === "" ? [] : out.split("\n").map(Number);
+}
 /** How many support.command entries of `command` with exit code `exit` the journal has authored «support CLI» (TESTING §3). */
 function authored(command: string, exit: number): number {
   return count(
@@ -513,27 +520,40 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           },
           240_000,
         );
-        const known = count("key = 'support.command'");
+        const known = ids("key = 'support.command'").length;
         // A new Task keeps passes running while both decisions go in at once.
         const more = w.addTask("Serial two");
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
           cliAsync("quarantine", "accept", intent),
         ]);
-        await more;
+        const second = await more;
         // One of them decided; the other found nothing in quarantine.
         expect(results.filter((r) => r.code === 0)).toHaveLength(1);
-        expect(count("key = 'support.command'")).toBe(known + 2);
         expect(cli("quarantine", "list").out).not.toContain(intent);
+        // The queue ran the decisions one after the other: the winner's resolution comes before
+        // both of their journal entries, and the pass for the new Task still ran (fails otherwise).
+        const resolved = ids(
+          `key = 'quarantine.resolved' AND json_extract(params_json, '$.intent') = '${intent}'`,
+        );
+        expect(resolved).toHaveLength(1);
+        const commands = ids("key = 'support.command'").slice(known);
+        expect(commands).toHaveLength(2);
+        expect(resolved[0]).toBeLessThan(commands[0] as number);
+        await waitFor(
+          "the pass for the second Task",
+          () => cli("links").out.includes(`${second}  linked `),
+          180_000,
+        );
         await waitFor(
           "the Task linked",
           () => cli("links").out.includes(`${task}  linked `),
           180_000,
         );
         // One executor: the Task has exactly one reminder.
-        const list = (((await person("lists")).lists ?? []) as { id: string; title: string }[]).find(
-          (l) => l.title.includes("Serialized"),
-        );
+        const list = (
+          ((await person("lists")).lists ?? []) as { id: string; title: string }[]
+        ).find((l) => l.title.includes("Serialized"));
         const all = ((await person("reminders", list?.id as string)).reminders ?? []) as {
           title: string;
         }[];
