@@ -349,7 +349,16 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           },
           240_000,
         );
-        const retry = cli("bind", "--retry-marker", b);
+        // The binding exists before its marker answer is lost: not_unknown means "not yet".
+        let retry = cli("bind", "--retry-marker", b);
+        await waitFor(
+          "the marker outcome unknown",
+          () => {
+            retry = cli("bind", "--retry-marker", b);
+            return !retry.out.includes("not_unknown");
+          },
+          120_000,
+        );
         expect(retry.code).not.toBe(0);
         expect(retry.out).toContain("marker_exists");
         const marker = /the marker (\S+) first/.exec(retry.out)?.[1];
