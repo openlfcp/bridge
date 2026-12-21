@@ -44,6 +44,8 @@ for _ in $(seq 1 120); do answers && break; sleep 1; done
 answers || fail "N's host does not answer"
 PID_N="$(pgrep -x "LFCP Bridge" | head -n 1)"
 ok "N (build 1, pid $PID_N) runs"
+# The wiped data dir dropped the stand's instance flag; the L6 report declares the mode (T§4 steps 2-4).
+"$E2E_CLI" certification-test on || fail "certification-test on"
 
 echo "== Check for Updates… and Sparkle's buttons"
 "$E2E_AX" menu "$BID" "Check for Updates…" >/dev/null
