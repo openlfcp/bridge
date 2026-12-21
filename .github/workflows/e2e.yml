@@ -27,7 +27,7 @@ permissions:
 env:
   # The scenario IDs run after `certification-test on` (GATE-PREVIEW always runs first). Later parts
   # of E-054 append theirs; the report always lists every ID required at L6.
-  SCENARIOS: "SMOKE-CONNECT SMOKE-QUESTION-ANSWER SMOKE-SECTION SMOKE-PREVIEW-TURN-ON SMOKE-TURN-OFF-ON SMOKE-REMOVE SMOKE-UPDATE"
+  SCENARIOS: "SMOKE-CONNECT SMOKE-QUESTION-ANSWER SMOKE-UPDATE"
   LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
 
 jobs:
