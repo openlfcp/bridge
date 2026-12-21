@@ -15,7 +15,8 @@
 //                              a new reminder in the list, with the due date if given: {"id": …}
 //   edit <id> key=value…       title=…, notes=…, priority=<0-9>, due=YYYY-MM-DD (the time of day stays),
 //                              time=HH:MM (a time on the due), alarm=<seconds before> (a relative
-//                              alarm), recur=daily|none
+//                              alarm), recur=daily|none, url=<link URL> (the reminder's URL field)
+//   reminders <calendar id>    the reminders of the list: {"reminders": [{"id": …, "title": …, "url": … or null}]}
 //   create-list <title>        a new list (the title starts with "LFCP Verify · "): {"id": …}
 //   move <id> <calendar id>    moves the reminder to another "LFCP Verify · " list, as dragging it
 //                              there in Reminders does: {"id": …}
@@ -98,6 +99,7 @@ func edit(_ r: EKReminder, _ pairs: ArraySlice<String>) {
       (c.hour, c.minute) = (n[0], n[1])
       r.dueDateComponents = c
     case "alarm": r.addAlarm(EKAlarm(relativeOffset: -(Double(value) ?? 3600)))
+    case "url": r.url = URL(string: value)
     case "recur":
       for rule in r.recurrenceRules ?? [] { r.removeRecurrenceRule(rule) }
       if value == "daily" {
@@ -172,6 +174,18 @@ do {
     }
     try store.removeCalendar(c, commit: true)
     emit(["ok": true])
+  case "reminders":
+    let cal = verificationList(arg)
+    var found: [EKReminder] = []
+    let done = DispatchSemaphore(value: 0)
+    store.fetchReminders(matching: store.predicateForReminders(in: [cal])) {
+      found = $0 ?? []
+      done.signal()
+    }
+    done.wait()
+    emit(["ok": true, "reminders": found.map { r -> [String: Any] in
+      ["id": r.calendarItemIdentifier, "title": r.title ?? "", "url": r.url?.absoluteString ?? NSNull()]
+    }])
   case "lists":
     let found = store.calendars(for: .reminder).filter { $0.title.hasPrefix(prefix) }
     emit(["ok": true, "lists": found.map { ["id": $0.calendarIdentifier, "title": $0.title] }])

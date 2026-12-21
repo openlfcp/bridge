@@ -9,7 +9,7 @@
 //                          pressed in the menu and the question is resolved in C.
 // P's installation, C and the server outlive the process (E2E_WORK/plugin, the stand's server).
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addToRoster, autoApproveSection, createPairingSession } from "@openlfcp/client";
@@ -33,6 +33,40 @@ const ax = (...a: string[]) =>
 let n = Date.now() % 1e12;
 const uuid7 = () => `0196f2a0-0000-7000-8000-${String(++n).padStart(12, "0")}`;
 
+/** The installed CLI: exit code and everything it said. */
+function cli(...args: string[]) {
+  const r = spawnSync(process.env.E2E_CLI as string, args, { encoding: "utf8", timeout: 120_000 });
+  return { code: r.status, out: `${r.stdout}${r.stderr}`.trim() };
+}
+/** The bindings `status` lists: id → state. */
+function bindingStates(): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const l of cli("status").out.split("\n")) {
+    const x = /^(\S+) {2}(\S+) {2}"/.exec(l);
+    if (x?.[1] !== undefined && x[2] !== undefined) m.set(x[1], x[2]);
+  }
+  return m;
+}
+/** How many support.command entries of `command` with exit code `exit` the journal has authored «support CLI» (TESTING §3). */
+function authored(command: string, exit: number): number {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT count(*) FROM journal WHERE key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`;
+  return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+}
+/** One CLI call that must leave exactly one new «support CLI» entry of `command` with its own exit code. */
+function audited(command: string, ...args: string[]) {
+  const key = (code: number) => authored(command, code);
+  const before = new Map<number, number>();
+  const probe = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  for (const c of probe) before.set(c, key(c));
+  const r = cli(...args);
+  const code = r.code ?? -1;
+  const grown = probe.filter((c) => key(c) > (before.get(c) as number));
+  expect(grown).toEqual([code]);
+  expect(key(code)).toBe((before.get(code) as number) + 1);
+  return r;
+}
+
 /** The code window's text up to the prefix (the driver polls 20 s a call). */
 async function windowText(prefix: string, tries = 6): Promise<string> {
   for (let i = 1; ; i++) {
@@ -41,6 +75,135 @@ async function windowText(prefix: string, tries = 6): Promise<string> {
     } catch (e) {
       if (i >= tries) throw e;
     }
+  }
+}
+
+/**
+ * A section X of the test LFCP client P, paired with the installed bridge, previewed and turned on
+ * (a verification binding) as SMOKE-QUESTION-ANSWER does it; `tasks` are in it from the start.
+ * `beforeTurnOn` runs just before Turn on (a fault armed through the CLI); with `on: false` the
+ * caller sees what Turn on left. `stop` ends P's host and closes P.
+ */
+async function bound(o: {
+  section: string;
+  tasks: readonly (readonly [string, string])[];
+  beforeTurnOn?: () => void;
+  on?: boolean;
+}) {
+  const P = await openNodeInstallation(join(plugin, "root"));
+  const principal = P.installation.signer.descriptor.principalId;
+  const C = fromHex(readFileSync(join(plugin, "c.txt"), "utf8")) as ResourceId;
+  const hostP = new SectionHost({
+    url,
+    installation: P.installation,
+    storage: P.storage,
+    secrets: P.secrets,
+    tickMs: 100,
+  });
+  const rootC = await hostP.openControl(C, "root");
+  const stop = async () => {
+    await hostP.stop();
+    P.close();
+  };
+  try {
+    hostP.start();
+    await waitFor("P has C", () => rootC.state() !== undefined);
+    // The cert.state the installed bridge published after `certification-test on`, per runner.
+    await waitFor("C.service.cert", () => rootC.state()?.service?.cert !== undefined);
+    const published = JSON.stringify(rootC.state()?.service?.cert);
+    console.log(
+      `PUBLISHED-CERT ${process.env.E2E_RUNNER ?? ""} macOS ${process.env.E2E_MACOS ?? ""}: ${published}`,
+    );
+    // X, a section with its Tasks the default filter includes (unassigned, due).
+    const { C: X } = await hostC(P, url, SECTIONS_PROFILE_ID);
+    await hostP.open(X);
+    const S = generateObjectId();
+    let last: string | null = null;
+    const commitX = async (intent: Record<string, unknown>) =>
+      expect(
+        await hostP.commitGuarded({
+          resource: X,
+          intents: [intent as never],
+          operationId: `x:${uuid7()}`,
+          check: () => true,
+        }),
+      ).not.toMatchObject({ kind: "rejected" });
+    const createdBy = principal;
+    await commitX({ intent: "section.create", sectionId: S, title: o.section, createdBy });
+    /** A Task in the section; its id. */
+    const addTask = async (title: string, due = "2026-12-20") => {
+      const task = createTask({ title, createdBy, due }).task;
+      await commitX({ intent: "task.create_in_section", task, parent: S, after: last });
+      last = task.id;
+      return task.id;
+    };
+    const ids: string[] = [];
+    for (const [title, due] of o.tasks) ids.push(await addTask(title, due));
+    await waitFor("P sent", async () => (await P.storage.outbound.list(X)).length === 0);
+    // I lists X next to C: the bridge reaches X through it.
+    const added = await addToRoster({ ...P.flow, resource: X, url });
+    expect(["added", "present"]).toContain(added.kind);
+
+    const ask = async (op: string, args: Record<string, unknown> = {}) => {
+      const rid = uuid7();
+      const intent: ServiceControlIntent = {
+        intent: "request.create",
+        rid,
+        request: {
+          op,
+          binding: toBase64url(X),
+          args,
+          client: { app: "0.6.0", protocol: 1 },
+          at: iso(),
+        },
+      };
+      expect(await rootC.commit([intent], `l6:${uuid7()}`)).not.toMatchObject({
+        kind: "rejected",
+      });
+      return rid;
+    };
+    const event = (rid: string) => rootC.state()?.events[rid];
+    const shown = () =>
+      rootC.state()?.bindings[toBase64url(X)] as
+        | { state?: string; preview?: { id?: string; planHash?: string } }
+        | undefined;
+
+    // P toggles X on: the pairing of X with the bridge, approved without the human.
+    const session = await createPairingSession(P.flow);
+    if (session.kind !== "created") throw new Error(JSON.stringify(session));
+    const pair = await ask("pair-section", { link: session.link.reveal() });
+    await waitFor("request-ready", () => event(pair)?.state === "request-ready", 90_000);
+    await waitFor(
+      "P approved X",
+      async () => {
+        const r = await autoApproveSection({
+          ...P.flow,
+          session: session.session,
+          rid: pair,
+          control: rootC.serviceControl,
+        });
+        if (r.kind === "cancelled" || r.kind === "not-own" || r.kind === "closed")
+          throw new Error(JSON.stringify(r));
+        return r.kind === "approval" && r.approval.kind === "approved";
+      },
+      120_000,
+    );
+    await waitFor("pair-section applied", () => event(pair)?.state === "applied", 120_000);
+    // Preview, then Turn on from it (certification test mode: a verification binding).
+    const preview = await ask("preview");
+    await waitFor("preview applied", () => event(preview)?.state === "applied", 120_000);
+    const kept = shown()?.preview;
+    o.beforeTurnOn?.();
+    const turnOn = await ask("turn-on", { previewId: kept?.id, planHash: kept?.planHash });
+    if (o.on !== false) {
+      await waitFor("turn-on applied", () => event(turnOn)?.state === "applied", 180_000);
+      await waitFor("P sees on", () => shown()?.state === "on", 60_000);
+    }
+    return { rootC, X, addTask, ids, stop };
+  } catch (e) {
+    console.log(JSON.stringify(rootC.state()?.events));
+    await stop();
+    throw e;
   }
 }
 
@@ -75,109 +238,16 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
   });
 
   it("SMOKE-QUESTION-ANSWER: a question card answered from the menu", async () => {
-    const P = await openNodeInstallation(join(plugin, "root"));
-    const principal = P.installation.signer.descriptor.principalId;
-    const C = fromHex(readFileSync(join(plugin, "c.txt"), "utf8")) as ResourceId;
-    const hostP = new SectionHost({
-      url,
-      installation: P.installation,
-      storage: P.storage,
-      secrets: P.secrets,
-      tickMs: 100,
-    });
-    const rootC = await hostP.openControl(C, "root");
-    let menu = "";
-    hostP.start();
-    try {
-      await waitFor("P has C", () => rootC.state() !== undefined);
-      // The cert.state the installed bridge published after `certification-test on`, per runner.
-      await waitFor("C.service.cert", () => rootC.state()?.service?.cert !== undefined);
-      const published = JSON.stringify(rootC.state()?.service?.cert);
-      console.log(
-        `PUBLISHED-CERT ${process.env.E2E_RUNNER ?? ""} macOS ${process.env.E2E_MACOS ?? ""}: ${published}`,
-      );
-      // X, a section "Work" with two Tasks the default filter includes (unassigned, due).
-      const { C: X } = await hostC(P, url, SECTIONS_PROFILE_ID);
-      await hostP.open(X);
-      const S = generateObjectId();
-      let last: string | null = null;
-      const commitX = async (intent: Record<string, unknown>) =>
-        expect(
-          await hostP.commitGuarded({
-            resource: X,
-            intents: [intent as never],
-            operationId: `x:${uuid7()}`,
-            check: () => true,
-          }),
-        ).not.toMatchObject({ kind: "rejected" });
-      const createdBy = principal;
-      await commitX({ intent: "section.create", sectionId: S, title: "Work", createdBy });
-      for (const [title, due] of [
+    const w = await bound({
+      section: "Work",
+      tasks: [
         ["Call the plumber", "2026-12-20"],
         ["Pay the rent", "2026-12-31"],
-      ] as const) {
-        const task = createTask({ title, createdBy, due }).task;
-        await commitX({ intent: "task.create_in_section", task, parent: S, after: last });
-        last = task.id;
-      }
-      await waitFor("P sent", async () => (await P.storage.outbound.list(X)).length === 0);
-      // I lists X next to C: the bridge reaches X through it.
-      const added = await addToRoster({ ...P.flow, resource: X, url });
-      expect(["added", "present"]).toContain(added.kind);
-
-      const ask = async (op: string, args: Record<string, unknown> = {}) => {
-        const rid = uuid7();
-        const intent: ServiceControlIntent = {
-          intent: "request.create",
-          rid,
-          request: {
-            op,
-            binding: toBase64url(X),
-            args,
-            client: { app: "0.6.0", protocol: 1 },
-            at: iso(),
-          },
-        };
-        expect(await rootC.commit([intent], `l6:${uuid7()}`)).not.toMatchObject({
-          kind: "rejected",
-        });
-        return rid;
-      };
-      const event = (rid: string) => rootC.state()?.events[rid];
-      const shown = () =>
-        rootC.state()?.bindings[toBase64url(X)] as
-          | { state?: string; preview?: { id?: string; planHash?: string } }
-          | undefined;
-
-      // P toggles X on: the pairing of X with the bridge, approved without the human.
-      const session = await createPairingSession(P.flow);
-      if (session.kind !== "created") throw new Error(JSON.stringify(session));
-      const pair = await ask("pair-section", { link: session.link.reveal() });
-      await waitFor("request-ready", () => event(pair)?.state === "request-ready", 90_000);
-      await waitFor(
-        "P approved X",
-        async () => {
-          const r = await autoApproveSection({
-            ...P.flow,
-            session: session.session,
-            rid: pair,
-            control: rootC.serviceControl,
-          });
-          if (r.kind === "cancelled" || r.kind === "not-own" || r.kind === "closed")
-            throw new Error(JSON.stringify(r));
-          return r.kind === "approval" && r.approval.kind === "approved";
-        },
-        120_000,
-      );
-      await waitFor("pair-section applied", () => event(pair)?.state === "applied", 120_000);
-      // Preview, then Turn on from it (certification test mode: a verification binding).
-      const preview = await ask("preview");
-      await waitFor("preview applied", () => event(preview)?.state === "applied", 120_000);
-      const kept = shown()?.preview;
-      const turnOn = await ask("turn-on", { previewId: kept?.id, planHash: kept?.planHash });
-      await waitFor("turn-on applied", () => event(turnOn)?.state === "applied", 180_000);
-      await waitFor("P sees on", () => shown()?.state === "on", 60_000);
-
+      ],
+    });
+    const { rootC } = w;
+    let menu = "";
+    try {
       // A person adds 11 reminders to the section's list: more than the import limit.
       const lists = ((await person("lists")).lists ?? []) as { id: string; title: string }[];
       const list = lists.find((l) => l.title.includes("Work")) ?? lists[0];
@@ -231,8 +301,152 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       console.log(execFileSync(cli, ["status"], { encoding: "utf8" }));
       throw e;
     } finally {
-      await hostP.stop();
-      P.close();
+      await w.stop();
     }
+  });
+  // E-054.4.3.2, the support smoke (A§7.3, TESTING §3): the installed bundle's `lfcp-bridge` with the
+  // certification-test fault switch, the human at Reminders as `person`. Nothing reaches into the app.
+  describe("support: quarantine and markers", () => {
+    it("SMOKE-QUARANTINE-ACCEPT-CREATE: a lost create answer, listed, accepted by the link URL", async () => {
+      const w = await bound({ section: "Lost create", tasks: [["Seed", "2026-12-20"]] });
+      try {
+        await waitFor(
+          "the seed linked",
+          () => cli("links").out.includes(`${w.ids[0]}  linked `),
+          180_000,
+        );
+        expect(cli("certification-test", "fault", "lose-next-write-answer").code).toBe(0);
+        const task = await w.addTask("Lost answer");
+        // The helper saved the reminder and the answer was lost: the create intent waits for a person.
+        let intent = "";
+        await waitFor(
+          "the create intent in quarantine",
+          () => {
+            intent = /^(\S+) {2}\S+ {2}unknown_outcome {2}task "Lost answer"/m.exec(
+              cli("quarantine", "list").out,
+            )?.[1] as string;
+            return intent !== undefined;
+          },
+          240_000,
+        );
+        const r = audited("quarantine accept", "quarantine", "accept", intent);
+        expect(r.out).toMatch(/accepted: the create happened — linked to "Lost answer"/);
+        expect(r.code).toBe(0);
+        expect(cli("quarantine", "list").out).not.toContain(intent);
+        expect(cli("links").out).toMatch(new RegExp(`${task}  linked `));
+      } catch (e) {
+        console.log(cli("status").out, cli("quarantine", "list").out);
+        throw e;
+      } finally {
+        await w.stop();
+      }
+    });
+
+    it("SMOKE-MARKER-RETRY-RESOLVE: retry-marker is refused with marker_exists, resolve-marker makes it active", async () => {
+      const known = new Set(bindingStates().keys());
+      const w = await bound({
+        section: "Lost marker",
+        tasks: [["Seed", "2026-12-20"]],
+        beforeTurnOn: () =>
+          expect(cli("certification-test", "fault", "lose-next-marker-answer").code).toBe(0),
+        on: false,
+      });
+      try {
+        let b = "";
+        await waitFor(
+          "the binding of the lost marker",
+          () => {
+            b = [...bindingStates().keys()].find((id) => !known.has(id)) ?? "";
+            return b !== "" && cli("status").out.includes(b);
+          },
+          240_000,
+        );
+        // The binding exists before its marker answer is lost, and the helper restarts after the
+        // loss: not_unknown and incomplete mean "not yet".
+        let retry = audited("bind", "bind", "--retry-marker", b);
+        await waitFor(
+          "the marker outcome unknown",
+          () => {
+            retry = audited("bind", "bind", "--retry-marker", b);
+            return retry.out.includes("marker_exists");
+          },
+          120_000,
+        );
+        expect(retry.code).not.toBe(0);
+        expect(retry.out).toContain("marker_exists");
+        const marker = /the marker (\S+) first/.exec(retry.out)?.[1];
+        expect(marker).toBeDefined();
+        const resolve = audited("bind", "bind", "--resolve-marker", b, marker as string);
+        expect(resolve.code).toBe(0);
+        await waitFor("the binding active", () => bindingStates().get(b) === "active", 180_000);
+      } catch (e) {
+        console.log(cli("status").out);
+        throw e;
+      } finally {
+        await w.stop();
+      }
+    });
+
+    /** "Original" linked, then a second reminder carrying its link URL: an ambiguous match (§5.4). */
+    async function duplicated(section: string) {
+      const w = await bound({ section, tasks: [["Original", "2026-12-20"]] });
+      const list = (((await person("lists")).lists ?? []) as { id: string; title: string }[]).find(
+        (l) => l.title.includes(section),
+      );
+      if (list === undefined) throw new Error(`no verification list for ${section}`);
+      let url: string | null = null;
+      await waitFor("the original's reminder with its link URL", async () => {
+        const all = ((await person("reminders", list.id)).reminders ?? []) as {
+          title: string;
+          url: string | null;
+        }[];
+        url = all.find((r) => r.title === "Original")?.url ?? null;
+        return url !== null;
+      });
+      const copy = (await person("create", list.id, "Original copy")).id as string;
+      await person("edit", copy, `url=${url}`);
+      let task = "";
+      await waitFor(
+        "the ambiguous match",
+        () => {
+          task = /^(\S+) {2}\S+ {2}ambiguous_match/m.exec(cli("quarantine", "list").out)?.[1] ?? "";
+          return task !== "";
+        },
+        240_000,
+      );
+      // The candidate's id as the bridge lists it.
+      const cand = /candidate (\S+) "Original copy"/.exec(cli("quarantine", "list").out)?.[1];
+      expect(cand).toBeDefined();
+      return { w, task, cand: cand as string };
+    }
+
+    it("SMOKE-QUARANTINE-IGNORE: quarantine ignore sets the copy aside and the Task is linked again", async () => {
+      const { w, task, cand } = await duplicated("Ignore");
+      try {
+        const r = audited("quarantine ignore", "quarantine", "ignore", cand, task);
+        expect(r.out).toMatch(/^ignored: "Original copy" is not the Task's/);
+        expect(r.code).toBe(0);
+        await waitFor(
+          "the Task linked again",
+          () => cli("links").out.includes(`${task}  linked `),
+          180_000,
+        );
+      } finally {
+        await w.stop();
+      }
+    });
+
+    it("SMOKE-NO-EXTERNAL-ID-REFUSAL: a candidate without externalId is refused, the Task stays in quarantine", async () => {
+      const { w, task, cand } = await duplicated("Refusal");
+      try {
+        expect(cli("certification-test", "fault", "candidate-without-external-id").code).toBe(0);
+        const r = audited("quarantine ignore", "quarantine", "ignore", cand, task);
+        expect(r.code).not.toBe(0);
+        expect(r.out).toContain("cannot be ignored (no external id)");
+        expect(cli("quarantine", "list").out).toContain(`${task}  `);
+      } finally {
+        await w.stop();
+      }
+    });
   });
 });
