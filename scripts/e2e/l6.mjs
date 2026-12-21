@@ -34,6 +34,13 @@ export function runScenario(id, env = process.env, dir = SCENARIOS_DIR) {
   return { id, status: r.status === 0 ? "pass" : "fail", evidence: tail.slice(-800) };
 }
 
+/**
+ * Scenarios whose evidence is NOT the manifest's build: SMOKE-UPDATE replaces the stand's app with
+ * fixture-built N and N+1 (scripts/app/update-fixture.sh), because the DMG's app carries the production
+ * SUFeedURL and SUPublicEDKey and cannot be updated from a local feed. The report says so per result.
+ */
+export const FIXTURE_BUILD_IDS = ["SMOKE-UPDATE"];
+
 /** The L6 machine report: the verdict plus what it was taken on (the manifest, the slice, the OS). */
 export function buildReport({ manifestSha256, artifactSliceId, arch, macOS, osBuild }, results) {
   const list = JSON.parse(readFileSync(AUTO_LIST, "utf8"));
@@ -47,7 +54,12 @@ export function buildReport({ manifestSha256, artifactSliceId, arch, macOS, osBu
     scenariosVersion: v.scenariosVersion,
     mode: "certification-test",
     verdict: v.verdict,
-    results: v.results,
+    // manifestSha256/artifactSliceId describe the DMG's build; the scenarios listed here ran on fixture builds.
+    fixtureBuildScenarios: FIXTURE_BUILD_IDS,
+    results: v.results.map((r) => ({
+      ...r,
+      evidenceBuild: FIXTURE_BUILD_IDS.includes(r.id) ? "fixture" : "manifest",
+    })),
   };
 }
 

@@ -34,6 +34,13 @@ describe("the L6 report", () => {
     expect(r.results.map((x: { id: string }) => x.id)).toEqual(l6);
   });
 
+  it("marks SMOKE-UPDATE's evidence as fixture builds and the rest as the manifest's build", () => {
+    const r = buildReport(facts, l6.map(pass));
+    expect(r.fixtureBuildScenarios).toEqual(["SMOKE-UPDATE"]);
+    for (const x of r.results)
+      expect(x.evidenceBuild).toBe(x.id === "SMOKE-UPDATE" ? "fixture" : "manifest");
+  });
+
   it("is not certified for a missing ID, a skipped one or an infra error", () => {
     expect(buildReport(facts, [pass("GATE-PREVIEW")]).verdict).toBe("fail");
     for (const status of ["skipped", "infra-error", "known-failing"]) {

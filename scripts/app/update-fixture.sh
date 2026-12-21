@@ -59,6 +59,8 @@ SERVER=$!
 update_fixture_cleanup() {
 [ -n "${KEYS_BACKUP:-}" ] && cp "$KEYS_BACKUP" "$KEYS_FILE"
 security delete-keychain "$WORK/dev.keychain-db" 2>/dev/null || true
+# The disposable private keys must not outlive the run (the L6 job uploads the work dir).
+rm -f "$WORK"/*.pem
 [ -n "${SERVER:-}" ] && kill "$SERVER" 2>/dev/null || true
 return 0
 }

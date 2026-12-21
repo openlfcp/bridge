@@ -1,6 +1,7 @@
 import type { ScenarioResult } from "../scenarios/verdict.mjs";
 
 export const SCENARIOS_DIR: string;
+export const FIXTURE_BUILD_IDS: readonly string[];
 export function runScenario(
   id: string,
   env?: NodeJS.ProcessEnv,
@@ -24,7 +25,13 @@ export function buildReport(
   scenariosVersion: string;
   mode: "certification-test";
   verdict: "pass" | "fail";
-  results: readonly { id: string; status: string; evidence: string }[];
+  fixtureBuildScenarios: readonly string[];
+  results: readonly {
+    id: string;
+    status: string;
+    evidence: string;
+    evidenceBuild: "manifest" | "fixture";
+  }[];
 };
 export function manifestFacts(
   file: string,
