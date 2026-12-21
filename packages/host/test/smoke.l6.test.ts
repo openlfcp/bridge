@@ -9,8 +9,8 @@
 //                          pressed in the menu and the question is resolved in C.
 // P's installation, C and the server outlive the process (E2E_WORK/plugin, the stand's server).
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addToRoster, autoApproveSection, createPairingSession } from "@openlfcp/client";
 import { fromHex, generateObjectId, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
@@ -47,11 +47,27 @@ function bindingStates(): Map<string, string> {
   }
   return m;
 }
+/** One count query on the installed host's journal database. */
+function count(where: string): number {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT count(*) FROM journal WHERE ${where}`;
+  return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+}
 /** How many support.command entries of `command` with exit code `exit` the journal has authored «support CLI» (TESTING §3). */
 function authored(command: string, exit: number): number {
-  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
-  const q = `SELECT count(*) FROM journal WHERE key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`;
-  return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+  return count(
+    `key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`,
+  );
+}
+/** The installed CLI, asynchronously: several calls can be in flight at once. */
+function cliAsync(...args: string[]) {
+  return new Promise<{ code: number | null; out: string }>((resolve) => {
+    const c = spawn(process.env.E2E_CLI as string, args);
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.stderr.on("data", (d) => (out += d));
+    c.on("close", (code) => resolve({ code, out: out.trim() }));
+  });
 }
 /** One CLI call that must leave exactly one new «support CLI» entry of `command` with its own exit code. */
 function audited(command: string, ...args: string[]) {
@@ -447,6 +463,126 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } finally {
         await w.stop();
       }
+    });
+  });
+
+  // E-054.4.4, the rest of the support smoke (A§7.3, TESTING §3): public CLI only.
+  describe("support: migrate, safe mode, journal, serialization", () => {
+    it("SMOKE-MIGRATE-STATUS: migrate status answers through the support socket and is journaled", () => {
+      const r = audited("migrate status", "migrate", "status");
+      expect(r.code).toBe(0);
+      expect(r.out).not.toBe("");
+    });
+
+    it("SMOKE-SUPPORT-JOURNAL-AUTHOR: each support command is journaled with the author support CLI", () => {
+      const before = count("key = 'support.command'");
+      const commands: readonly (readonly [string, ...string[]])[] = [
+        ["status", "status"],
+        ["doctor", "doctor"],
+        ["links", "links"],
+        ["quarantine list", "quarantine", "list"],
+        ["migrate status", "migrate", "status"],
+      ];
+      for (const [command, ...args] of commands) audited(command, ...args);
+      expect(count("key = 'support.command'")).toBe(before + commands.length);
+      expect(
+        count(
+          "key = 'support.command' AND coalesce(json_extract(params_json, '$.author'), '') <> 'support CLI'",
+        ),
+      ).toBe(0);
+    });
+
+    it("SMOKE-SUPPORT-SERIALIZED: two decisions on one intent while passes run leave one executor", async () => {
+      const w = await bound({ section: "Serialized", tasks: [["Seed", "2026-12-20"]] });
+      try {
+        await waitFor(
+          "the seed linked",
+          () => cli("links").out.includes(`${w.ids[0]}  linked `),
+          180_000,
+        );
+        expect(cli("certification-test", "fault", "lose-next-write-answer").code).toBe(0);
+        const task = await w.addTask("Serial one");
+        let intent = "";
+        await waitFor(
+          "the create intent in quarantine",
+          () => {
+            intent = /^(\S+) {2}\S+ {2}unknown_outcome {2}task "Serial one"/m.exec(
+              cli("quarantine", "list").out,
+            )?.[1] as string;
+            return intent !== undefined;
+          },
+          240_000,
+        );
+        const known = count("key = 'support.command'");
+        // A new Task keeps passes running while both decisions go in at once.
+        const more = w.addTask("Serial two");
+        const results = await Promise.all([
+          cliAsync("quarantine", "accept", intent),
+          cliAsync("quarantine", "accept", intent),
+        ]);
+        await more;
+        // One of them decided; the other found nothing in quarantine.
+        expect(results.filter((r) => r.code === 0)).toHaveLength(1);
+        expect(count("key = 'support.command'")).toBe(known + 2);
+        expect(cli("quarantine", "list").out).not.toContain(intent);
+        await waitFor(
+          "the Task linked",
+          () => cli("links").out.includes(`${task}  linked `),
+          180_000,
+        );
+        // One executor: the Task has exactly one reminder.
+        const list = (((await person("lists")).lists ?? []) as { id: string; title: string }[]).find(
+          (l) => l.title.includes("Serialized"),
+        );
+        const all = ((await person("reminders", list?.id as string)).reminders ?? []) as {
+          title: string;
+        }[];
+        expect(all.filter((r) => r.title === "Serial one")).toHaveLength(1);
+      } finally {
+        await w.stop();
+      }
+    });
+
+    it("SMOKE-SAFE-MODE-RESET: refused while doctor sees the cause, off once it is gone", async () => {
+      const work = process.env.E2E_WORK as string;
+      const conf = join(work, "server", "server.toml");
+      const label = `gui/${process.getuid?.()}/org.openlfcp.bridge.agent`;
+      // Two crashed runs within 10 minutes: launchctl kickstart -k kills the app's process.
+      const on = () => count("key = 'safe_mode.on'");
+      const was = on();
+      for (let i = 0; i < 4 && on() === was; i++) {
+        spawnSync("launchctl", ["kickstart", "-k", label], { encoding: "utf8" });
+        await waitFor("the host answers", () => cli("status").code === 0, 120_000);
+      }
+      expect(on()).toBeGreaterThan(was);
+      // The cause: the server is down.
+      spawnSync("pkill", ["-f", conf]);
+      await waitFor(
+        "doctor sees the server down",
+        () => cli("doctor").out.includes("fail  server:"),
+        120_000,
+      );
+      const refused = audited("safe-mode reset", "safe-mode", "reset");
+      expect(refused.code).not.toBe(0);
+      expect(refused.out).toContain("safe-mode reset refused: server:");
+      expect(count("key = 'safe_mode.reset_refused'")).toBeGreaterThanOrEqual(1);
+      // The cause is gone: the server is back and the host reconnects.
+      const log = openSync(join(work, "server", "server.log"), "a");
+      spawn(process.env.LFCP_SERVER_BIN as string, ["--config", conf], {
+        detached: true,
+        stdio: ["ignore", log, log],
+      }).unref();
+      await waitFor(
+        "doctor sees the server again",
+        () => cli("doctor").out.includes("ok    server:"),
+        180_000,
+      );
+      const reset = audited("safe-mode reset", "safe-mode", "reset");
+      expect(reset.code).toBe(0);
+      expect(reset.out).toContain("Safe Mode off");
+      expect(
+        count("key = 'safe_mode.off' AND json_extract(params_json, '$.by') = 'support CLI'"),
+      ).toBeGreaterThanOrEqual(1);
     });
   });
 });
