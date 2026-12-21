@@ -573,7 +573,7 @@ function armFault(rt: Runtime, kind: string | undefined, env: CliEnvironment): E
     env.err("fault refused: it needs the running host (the bundle's lfcp-bridge)");
     return EXIT.NEEDS_PERSON;
   }
-  rt.faults.arm(kind as FaultKind);
+  rt.faults.arm(kind as FaultKind, true);
   rt.journal.append("warn", "fault.armed", { params: { fault: kind } });
   env.out(`fault armed: ${kind} (one shot)`);
   return EXIT.OK;
@@ -905,6 +905,8 @@ async function run(
       // A§9.4: the instance's flag; bindings made in the mode stay verification bindings after off.
       setCertificationTest(rt.db, positional[0] === "on");
       bumpControl(rt.db);
+      // A fault armed through the CLI belongs to one stretch of the mode: off drops it, on starts clean.
+      rt.faults?.clearCliFault();
       env.out(
         positional[0] === "on"
           ? "certification test mode: on (new bindings are verification bindings)"

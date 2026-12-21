@@ -257,6 +257,22 @@ describe("certification-test fault (TESTING §3, support smoke)", () => {
   });
 });
 
+describe("certification-test off drops a pending CLI fault", () => {
+  for (const kind of FAULT_KINDS) {
+    it(`${kind}: on, arm, off leaves nothing armed, and on again starts clean`, async () => {
+      const a = await app({ up: true });
+      await client(a.path, ["certification-test", "on"]);
+      await client(a.path, ["certification-test", "fault", kind]);
+      expect(a.faults.armed).toBe(kind);
+      await client(a.path, ["certification-test", "off"]);
+      expect(a.faults.armed).toBeUndefined();
+      await client(a.path, ["certification-test", "on"]);
+      expect(a.faults.armed).toBeUndefined();
+      await a.end();
+    });
+  }
+});
+
 describe("the thin client (A§7.3)", () => {
   it("nobody listens: it starts the app and waits for support.sock, then runs the command", async () => {
     const path = join(home, SUPPORT_SOCKET);

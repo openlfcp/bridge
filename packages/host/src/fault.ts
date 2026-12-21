@@ -51,8 +51,15 @@ export class FaultBoard {
   get armed(): FaultKind | undefined {
     return this.#kind;
   }
-  arm(kind: FaultKind): void {
+  #fromCli = false;
+  arm(kind: FaultKind, fromCli = false): void {
     this.#kind = kind;
+    this.#fromCli = fromCli;
+  }
+  /** Drops a pending fault the support CLI armed; the developer's env-var fault stays. */
+  clearCliFault(): void {
+    if (this.#fromCli) this.#kind = undefined;
+    this.#fromCli = false;
   }
   /** Consumes the shot when `kind` is the armed one. */
   take(kind: FaultKind): boolean {
