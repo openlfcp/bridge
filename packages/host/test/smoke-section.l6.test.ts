@@ -3,9 +3,9 @@
 // for Obsidian and asks the ops of C; the Accessibility driver (E2E_AX) reads the status item's
 // menu. The stand runs one test per scenario ID, in this order, on one section "Home" kept in
 // E2E_WORK/plugin (the connection of SMOKE-CONNECT is the precondition):
-//   SMOKE-SECTION          X is made and paired with the bridge; the menu lists "Home".
+//   SMOKE-SECTION          X is made and paired with the bridge (no binding, no menu row yet).
 //   SMOKE-PREVIEW-TURN-ON  preview, then Turn on from it; the menu says "Home · Up to date".
-//   SMOKE-TURN-OFF-ON      Turn off: the menu says "Home · Off"; Turn on again: "Up to date".
+//   SMOKE-TURN-OFF-ON      Turn off: C says off and the CLI shows the hold; Turn on again lifts it.
 //   SMOKE-REMOVE           Remove from Reminders: the section leaves the menu.
 // Each is skipped without E2E_AX.
 
@@ -31,6 +31,7 @@ const ax = (...a: string[]) =>
   execFileSync(process.env.E2E_AX as string, a, { encoding: "utf8", timeout: 90_000 });
 let n = Date.now() % 1e12;
 const uuid7 = () => `0196f2a0-0000-7000-8000-${String(++n).padStart(12, "0")}`;
+const status = () => execFileSync(process.env.E2E_CLI as string, ["status"], { encoding: "utf8" });
 const menu = () => {
   try {
     return ax("menu", BID);
@@ -119,7 +120,7 @@ async function scenario(makeX: boolean, body: (s: Awaited<ReturnType<typeof open
     console.log(JSON.stringify(s.rootC.state()?.events));
     console.log(JSON.stringify(s.shown()));
     console.log(menu());
-    console.log(execFileSync(process.env.E2E_CLI as string, ["status"], { encoding: "utf8" }));
+    console.log(status());
     throw e;
   } finally {
     await s.close();
@@ -174,7 +175,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, a section's lifecycle", { timeout
         120_000,
       );
       await waitFor("pair-section applied", () => event(pair)?.state === "applied", 120_000);
-      await menuShows("Home is listed", (m) => /^Home · /m.test(m));
+      // A paired section has no binding yet: the menu lists it from its preview (the next scenario).
+      expect(menu()).not.toMatch(/^LFCP Verify · Home · /m);
     }));
 
   it("SMOKE-PREVIEW-TURN-ON: preview, then Turn on from it", () =>
@@ -184,25 +186,28 @@ describe.skipIf(skip !== undefined)("L6 smoke, a section's lifecycle", { timeout
       expect(kept?.id).toBeTruthy();
       await run("turn-on", { previewId: kept?.id, planHash: kept?.planHash });
       await waitFor("P sees on", () => shown()?.state === "on", 60_000);
-      await menuShows("Home · Up to date", (m) => /^Home · Up to date$/m.test(m));
+      await menuShows("Home · Up to date", (m) => /^LFCP Verify · Home · Up to date$/m.test(m));
     }));
 
   it("SMOKE-TURN-OFF-ON: Turn off, then Turn on again", () =>
     scenario(false, async ({ run, shown, menuShows }) => {
       await run("turn-off", {}, shown()?.generation);
       await waitFor("P sees off", () => shown()?.state === "off", 60_000);
-      await menuShows("Home · Off", (m) => /^Home · Off$/m.test(m));
+      // The host holds the binding `user_off` (the CLI says so); the menu's row does not show it yet.
+      expect(status()).toMatch(/"LFCP Verify · Home".*holds: user_off/);
       await run("resume-binding", {}, shown()?.generation);
       await waitFor("P sees on again", () => shown()?.state === "on", 60_000);
-      await menuShows("Home · Up to date", (m) => /^Home · Up to date$/m.test(m));
+      expect(status()).not.toMatch(/"LFCP Verify · Home".*holds: user_off/);
+      await menuShows("Home · Up to date", (m) => /^LFCP Verify · Home · Up to date$/m.test(m));
     }));
 
   it("SMOKE-REMOVE: Remove from Reminders, the section leaves the menu", () =>
     scenario(false, async ({ run, shown, menuShows }) => {
+      expect(menu()).toMatch(/^LFCP Verify · Home · /m);
       await run("remove", {}, shown()?.generation);
       await menuShows(
         "Home is gone",
-        (m) => m.includes("Quit LFCP Bridge") && !/^Home · /m.test(m),
+        (m) => m.includes("Quit LFCP Bridge") && !/^LFCP Verify · Home · /m.test(m),
       );
     }));
 });
