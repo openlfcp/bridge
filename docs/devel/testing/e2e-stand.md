@@ -29,7 +29,7 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
 
 `scripts/e2e/l6.mjs run <dir> <ID>...` is the runner (an ID with no script is `missing`, a script
 that cannot start is `infra-error`); `l6.mjs report` writes the report and exits 0 only on a full
-pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER and SMOKE-UPDATE are implemented here, so the job's own gate is that every ID the
+pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER, the four support smoke scenarios and SMOKE-UPDATE are implemented here, so the job's own gate is that every ID the
 stand was asked to run passed, and the report shows the rest as `missing`: not certified. The
 `verdict.mjs --level L6` step only prints the full verdict until the later parts of E-054 land;
 then it becomes the job's gate.
@@ -41,6 +41,14 @@ runner agent); the person at Reminders is `scripts/l3/person`. A test LFCP clien
 smoke.l6.test.ts`, run with `E2E_AX` set) stands in for Obsidian against the reference server the stand
 starts. The menu lists a section only after the next host status (pause/resume), so the question scenario
 pauses and resumes from the menu before it reads the card.
+
+SMOKE-QUARANTINE-ACCEPT-CREATE, SMOKE-MARKER-RETRY-RESOLVE, SMOKE-QUARANTINE-IGNORE and SMOKE-NO-EXTERNAL-ID-REFUSAL
+(E-054.4.3.2) are the support smoke (A§7.3, TESTING §3): each sets up a section through the test LFCP client
+(`bound()` in `smoke.l6.test.ts`) and breaks it through the CLI's fault switch or the person app
+(`scripts/l3/person`, which can read a list's reminders and set a reminder's URL), then decides with the
+installed `lfcp-bridge` and checks that the journal's `support.command` is authored «support CLI». The
+ambiguous match of the IGNORE and NO-EXTERNAL-ID scenarios is built publicly: a second reminder carrying the
+Task's link URL. They run before SMOKE-UPDATE.
 
 SMOKE-UPDATE (E-054.4.1) is the one scenario that replaces the installed app: it builds Dev candidates N
 and N+1 (`scripts/app/update-fixture.sh`, shared with the L5 `update-test.sh`; one certificate, a local
