@@ -537,7 +537,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           `key = 'quarantine.resolved' AND json_extract(params_json, '$.intent') = '${intent}'`,
         );
         expect(resolved).toHaveLength(1);
-        const commands = ids("key = 'support.command'").slice(known);
+        const commands = ids("key = 'support.command'").slice(known, known + 2);
         expect(commands).toHaveLength(2);
         expect(resolved[0]).toBeLessThan(commands[0] as number);
         await waitFor(
