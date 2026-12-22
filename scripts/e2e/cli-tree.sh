@@ -4,10 +4,10 @@
 #   . cli-tree.sh; cli_tree_run <out dir> <cli args…>   (sets TREE_RC, TREE_CLI_PID; writes <out dir>/ps.log)
 # The sampler needs no hooks: `ps` is the public process tree, and `open -b` starts the app under launchd,
 # so the app is never a descendant of the CLI and the helper is only ever a descendant of the app's host.
-APP_BIN="$E2E_APP/Contents/MacOS/"
-app_running() { pgrep -f "$APP_BIN" >/dev/null; }
+# Under launchd the shell's command line is relative, so the process is found by its exact name (as stand.sh does).
+app_running() { pgrep -x "LFCP Bridge" >/dev/null; }
 stop_app() {
-  pkill -TERM -f "$APP_BIN" || true
+  pkill -TERM -x "LFCP Bridge" || true
   for _ in $(seq 1 180); do app_running || return 0; sleep 0.5; done
   return 1
 }

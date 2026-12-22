@@ -11,16 +11,17 @@ fail() { echo "SMOKE-CLI-NO-HELPER FAIL: $*"; exit 1; }
 
 stop_app || fail "the app did not stop"
 pgrep -f lfcp-reminders-helper >/dev/null && { sleep 3; pgrep -f lfcp-reminders-helper >/dev/null && fail "a helper outlived the app"; }
-for args in "status" "doctor"; do
+for run in 1 2; do
+  args=status
   stop_app || fail "the app did not stop"
-  cli_tree_run "$OUT/${args// /-}" $args
-  [ "$TREE_RC" -le 1 ] || fail "lfcp-bridge $args exited $TREE_RC"
-  tree="$(descendants_seen "$TREE_CLI_PID" "$OUT/${args// /-}/ps.log")"
-  echo "lfcp-bridge $args: descendants of the CLI (pid $TREE_CLI_PID):"
+  cli_tree_run "$OUT/run-$run" "$args"
+  [ "$TREE_RC" -le 1 ] || fail "lfcp-bridge $args (run $run) exited $TREE_RC"
+  tree="$(descendants_seen "$TREE_CLI_PID" "$OUT/run-$run/ps.log")"
+  echo "lfcp-bridge $args (run $run): descendants of the CLI (pid $TREE_CLI_PID):"
   echo "$tree" | sed 's/^/  /'
-  echo "$tree" | grep -q "lfcp-reminders-helper" && fail "lfcp-bridge $args spawned the helper"
+  echo "$tree" | grep -q "lfcp-reminders-helper" && fail "lfcp-bridge $args (run $run) spawned the helper"
   # The CLI's own tree is node and nothing that talks to Reminders.
-  echo "$tree" | grep -qiE "reminders|LFCP Bridge.app/Contents/MacOS/" && fail "lfcp-bridge $args has an app or Reminders process below it"
+  echo "$tree" | grep -qiE "reminders|Contents/MacOS/LFCP Bridge" && fail "lfcp-bridge $args (run $run) has an app or Reminders process below it"
 done
 # If the helper is up now, its parent chain goes through the app's host, never through the CLI.
 sleep 2

@@ -16,14 +16,12 @@ cat "$OUT/cli.out"
 [ "$TREE_RC" -eq 0 ] || fail "lfcp-bridge status with the app stopped exited $TREE_RC"
 app_running || fail "the app is not running after the CLI returned"
 [ -S "$E2E_DATA/support.sock" ] || fail "no support.sock after the CLI returned"
-# The same command with the app already running answers the same way.
+# The same command with the app already running answers too.
 "$E2E_CLI" status >"$OUT/status-again.out" 2>&1 || fail "status with the app running failed"
-diff <(sed 's/[0-9]\{4\}-[0-9-]*T[0-9:.Z+-]*//g' "$OUT/cli.out") <(sed 's/[0-9]\{4\}-[0-9-]*T[0-9:.Z+-]*//g' "$OUT/status-again.out") >/dev/null \
-  || echo "note: the two status outputs differ (counters move); not a failure"
 # `open -b` hands the start to launchd (LaunchServices): the app is no descendant of the CLI.
 tree="$(descendants_seen "$TREE_CLI_PID" "$OUT/ps.log")"
 echo "descendants of the CLI (pid $TREE_CLI_PID) seen in the process table:"
 echo "$tree" | sed 's/^/  /'
-echo "$tree" | grep -q "LFCP Bridge.app/Contents/MacOS/" && fail "the app was a descendant of the CLI (not started through open -b)"
+echo "$tree" | grep -q "Contents/MacOS/LFCP Bridge" && fail "the app was a descendant of the CLI (not started through open -b)"
 grep -q "^ *[0-9]* *[0-9]* .*/open$" "$OUT/ps.log" || echo "note: no /usr/bin/open sample (it may be shorter than the 50 ms sampling)"
 echo "SMOKE-CLI-OPENS-APP ok"
