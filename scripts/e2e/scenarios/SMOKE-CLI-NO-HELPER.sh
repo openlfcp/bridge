@@ -16,6 +16,7 @@ for run in 1 2; do
   stop_app || fail "the app did not stop"
   cli_tree_run "$OUT/run-$run" "$args"
   [ "$TREE_RC" -le 1 ] || fail "lfcp-bridge $args (run $run) exited $TREE_RC"
+  snapshot_covers "$TREE_CLI_PID" "$OUT/run-$run/ps.log" || fail "the process table sampler never saw the CLI (run $run, pid $TREE_CLI_PID)"
   tree="$(descendants_seen "$TREE_CLI_PID" "$OUT/run-$run/ps.log")"
   echo "lfcp-bridge $args (run $run): descendants of the CLI (pid $TREE_CLI_PID):"
   echo "$tree" | sed 's/^/  /'
@@ -31,5 +32,6 @@ for pid in $(pgrep -f lfcp-reminders-helper || true); do
   for _ in $(seq 1 8); do q="$(ps -o ppid= -p "$q" | tr -d ' ')"; [ -n "$q" ] && [ "$q" -gt 1 ] || break; chain="$chain $(ps -o comm= -p "$q")"; done
   echo "helper $pid: ancestors:$chain"
   case "$chain" in *lfcp-bridge*) fail "the helper is below an lfcp-bridge process" ;; esac
+  case "$chain" in *"LFCP Bridge"*) ;; *) fail "the helper $pid does not descend from the app (ancestors:$chain)" ;; esac
 done
 echo "SMOKE-CLI-NO-HELPER ok"

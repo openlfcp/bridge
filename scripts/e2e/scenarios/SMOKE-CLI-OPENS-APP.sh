@@ -19,9 +19,12 @@ app_running || fail "the app is not running after the CLI returned"
 # The same command with the app already running answers too.
 "$E2E_CLI" status >"$OUT/status-again.out" 2>&1 || fail "status with the app running failed"
 # `open -b` hands the start to launchd (LaunchServices): the app is no descendant of the CLI.
+snapshot_covers "$TREE_CLI_PID" "$OUT/ps.log" || fail "the process table sampler never saw the CLI (pid $TREE_CLI_PID)"
 tree="$(descendants_seen "$TREE_CLI_PID" "$OUT/ps.log")"
 echo "descendants of the CLI (pid $TREE_CLI_PID) seen in the process table:"
 echo "$tree" | sed 's/^/  /'
 echo "$tree" | grep -q "Contents/MacOS/LFCP Bridge" && fail "the app was a descendant of the CLI (not started through open -b)"
-grep -q "^ *[0-9]* *[0-9]* .*/open$" "$OUT/ps.log" || echo "note: no /usr/bin/open sample (it may be shorter than the 50 ms sampling)"
+# The CLI's own open call, recorded by the PATH shim, names the app's bundle.
+echo "open invocations by the CLI: $(tr '\n' ';' <"$OUT/open.log")"
+grep -qE '^-b org\.openlfcp\.bridge( |$)' "$OUT/open.log" || fail "the CLI did not run open -b org.openlfcp.bridge"
 echo "SMOKE-CLI-OPENS-APP ok"

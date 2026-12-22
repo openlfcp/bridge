@@ -17,9 +17,16 @@ cli_tree_run() {
   shift
   mkdir -p "$dir"
   : >"$dir/ps.log"
-  ( while :; do { echo "@@ $(date +%s)"; ps -axo pid=,ppid=,comm=; } >>"$dir/ps.log"; sleep 0.05; done ) &
+  # A snapshot is written only when ps succeeded, so a failing sampler leaves no snapshots at all.
+  ( while :; do snap="$(ps -axo pid=,ppid=,comm=)" && printf '@@ %s\n%s\n' "$(date +%s)" "$snap" >>"$dir/ps.log"; sleep 0.05; done ) &
   local sampler=$!
-  "$E2E_CLI" "$@" >"$dir/cli.out" 2>&1 &
+  # The CLI starts the app with execFile("open", ...) through PATH: a shim records each call's arguments reliably
+  # (a 50 ms ps sample can miss the short-lived open) and runs the real /usr/bin/open.
+  mkdir -p "$dir/shim"
+  : >"$dir/open.log"
+  printf '#!/bin/bash\necho "$*" >>%q\nexec /usr/bin/open "$@"\n' "$dir/open.log" >"$dir/shim/open"
+  chmod +x "$dir/shim/open"
+  PATH="$dir/shim:$PATH" "$E2E_CLI" "$@" >"$dir/cli.out" 2>&1 &
   TREE_CLI_PID=$!
   TREE_RC=0
   wait "$TREE_CLI_PID" || TREE_RC=$?
@@ -39,4 +46,8 @@ descendants_seen() {
     { pid = $1; par[pid] = $2; nm[pid] = $3; for (i = 4; i <= NF; i++) nm[pid] = nm[pid] " " $i }
     END { flush() }
   ' "$2" | sort -u
+}
+# Succeeds when some snapshot in $2 lists pid $1: only then is "no descendants" a statement about the CLI.
+snapshot_covers() {
+  awk -v root="$1" '/^@@/ { next } $1 == root { found = 1 } END { exit !found }' "$2"
 }
