@@ -521,14 +521,21 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           240_000,
         );
         const known = ids("key = 'support.command'").length;
+        // `open -W` of the person app sometimes fails to block ("No such process"): ask again.
         const titles = async (): Promise<string[]> => {
-          const list = (
-            ((await person("lists")).lists ?? []) as { id: string; title: string }[]
-          ).find((l) => l.title.includes("Serialized"));
-          const r = ((await person("reminders", list?.id as string)).reminders ?? []) as {
-            title: string;
-          }[];
-          return r.map((x) => x.title);
+          for (let i = 1; ; i++) {
+            try {
+              const list = (
+                ((await person("lists")).lists ?? []) as { id: string; title: string }[]
+              ).find((l) => l.title.includes("Serialized"));
+              const r = ((await person("reminders", list?.id as string)).reminders ?? []) as {
+                title: string;
+              }[];
+              return r.map((x) => x.title);
+            } catch (e) {
+              if (i >= 5) throw e;
+            }
+          }
         };
         // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
         // is written, its link is not journaled yet.
