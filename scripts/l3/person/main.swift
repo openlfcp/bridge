@@ -10,7 +10,8 @@
 //   reopen <id>                reopens it
 //   delete <id>                deletes it
 //   show <id>                  {"list": its calendar id, "title": …, "notes": …, "priority": …, "alarms": [seconds before…], "completed": …,
-//                              "completionDate": "YYYY-MM-DD" (local) or null}
+//                              "completionDate": "YYYY-MM-DD" (local) or null, "due": "YYYY-MM-DD" or null,
+//                              "time": "HH:MM" or null, "url": the URL field or null, "recurring": …}
 //   create <calendar id> <title> [YYYY-MM-DD]
 //                              a new reminder in the list, with the due date if given: {"id": …}
 //   edit <id> key=value…       title=…, notes=…, priority=<0-9>, due=YYYY-MM-DD (the time of day stays),
@@ -146,10 +147,15 @@ do {
       f.dateFormat = "yyyy-MM-dd"
       completionDate = f.string(from: d)
     }
+    let c = r.dueDateComponents
+    let dueDay = c?.year == nil ? nil : String(format: "%04ld-%02ld-%02ld", c!.year!, c!.month ?? 1, c!.day ?? 1)
+    let dueTime = c?.hour == nil ? nil : String(format: "%02ld:%02ld", c!.hour!, c!.minute ?? 0)
     emit([
       "ok": true, "list": r.calendar.calendarIdentifier, "title": r.title ?? "",
       "notes": r.notes ?? "", "priority": r.priority, "completed": r.isCompleted,
       "alarms": (r.alarms ?? []).map { -$0.relativeOffset }, "completionDate": completionDate,
+      "due": dueDay.map { $0 as Any } ?? NSNull(), "time": dueTime.map { $0 as Any } ?? NSNull(),
+      "url": r.url?.absoluteString ?? NSNull(), "recurring": !(r.recurrenceRules ?? []).isEmpty,
     ])
   case "delete":
     try store.remove(reminder(arg), commit: true)
