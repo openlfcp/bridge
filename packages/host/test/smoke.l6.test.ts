@@ -785,7 +785,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
     });
 
     it("STEP-04: a time, alarm and note in Reminders: LFCP's due stays a date", async () => {
-      const { w, show, lfcp, now, id, task } = await linked("Step 04");
+      const { w, show, until, lfcp, now, id, task } = await linked("Step 04");
       try {
         await person("edit", id, "time=18:30", "alarm=3600", "notes=bring the keys");
         await until("the time, the alarm and the note", id, (r) => r.time === "18:30");
