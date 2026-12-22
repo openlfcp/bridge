@@ -82,3 +82,11 @@ gh workflow run native.yml -R openlfcp/obsidian --ref main -f bridge_run=<releas
 Last green run: https://github.com/openlfcp/obsidian/actions/runs/50845229220 (macos-15, Obsidian 1.14.4,
 bridge_run 50842559706 from bridge main 1283e3d, 2026-12-21): SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON,
 SMOKE-TURN-OFF-ON and SMOKE-REMOVE are `pass` in its L6 report.
+
+## One report over every SMOKE-* ID
+
+`scripts/e2e/consolidate-smoke.mjs` merges the stand's `l6-report.json` with the obsidian native harness's
+`l6-results/` (artifact `native-macos-15-*`) into one report over all 17 SMOKE-* IDs of `scenarios-v1-auto.json`; each row
+cites the run it came from, and a missing ID stays `missing` (exit 0 only when all pass). The stand's own rows win; the
+obsidian rows fill only the four IDs the stand reports `missing`. The report of E-054.4.5 is
+`docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50973399848 on 9aa2716, obsidian run 50845229220).
