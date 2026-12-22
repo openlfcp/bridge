@@ -575,7 +575,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         // taken ahead of that check: a finalization after it came after the decisions started.
         let before = "";
         let second = "";
-        // Polled without a pause: a pass's create intent is open for a few hundred ms at most.
+        // Polled with a short yield: the event loop must run addTask and the host's sync timer, and
+        // a pass's create intent is open for a few hundred ms at most.
         const polled = Date.now() + 120_000;
         while (second === "") {
           if (Date.now() > polled) {
@@ -585,6 +586,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           second = sql(
             `SELECT task_id FROM intents WHERE direction = 'to_apple' AND kind = 'create' AND finalized_at IS NULL AND task_id <> '${task}' ORDER BY created_at DESC LIMIT 1`,
           );
+          if (second === "") await new Promise((r) => setTimeout(r, 20));
         }
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
