@@ -1,0 +1,132 @@
+{
+  "scenariosVersion": "scenarios-v1-auto/1",
+  "macOS": "15.8.3",
+  "arch": "arm64",
+  "runner": "macos-15",
+  "runs": {
+    "bridge": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+    "obsidian": "https://github.com/openlfcp/obsidian/actions/runs/50845229220"
+  },
+  "verdict": "pass",
+  "results": [
+    {
+      "id": "SMOKE-CONNECT",
+      "status": "pass",
+      "evidence": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.0.3 \u001b[39m\u001b[90m/Users/runner/work/bridge/bridge\u001b[39m\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 10674\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-CONNECT: paste the link, read the code, P confirms, Connected.\u001b[33m 10672\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:02:01\n\u001b[2m   Duration \u001b[22m 12.48s\u001b[2m (tests 87%, transform 8%, import 5%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-SECTION",
+      "status": "pass",
+      "evidence": "preview: Show “Work” in Reminders?2 tasks will be added to a new list “LFCP Verify · Work”.Which tasks:Assigned to me, plus unassigned tasks with a due dateAssigned to meAll tasksCancelTurn on; menu: no row before Turn on (a preview is not a binding)",
+      "run": "https://github.com/openlfcp/obsidian/actions/runs/50845229220",
+      "source": "obsidian native harness"
+    },
+    {
+      "id": "SMOKE-PREVIEW-TURN-ON",
+      "status": "pass",
+      "evidence": "row: up-to-date; pane toggle on; menu: Up to date",
+      "run": "https://github.com/openlfcp/obsidian/actions/runs/50845229220",
+      "source": "obsidian native harness"
+    },
+    {
+      "id": "SMOKE-QUESTION-ANSWER",
+      "status": "pass",
+      "evidence": "Uninstall…\nQuit LFCP Bridge\n\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 160569\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-QUESTION-ANSWER: a question card answered from the menu\u001b[33m 160567\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:02:15\n\u001b[2m   Duration \u001b[22m 161.98s\u001b[2m (tests 99%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-TURN-OFF-ON",
+      "status": "pass",
+      "evidence": "Off row note: ; menu: Up to date, then Up to date",
+      "run": "https://github.com/openlfcp/obsidian/actions/runs/50845229220",
+      "source": "obsidian native harness"
+    },
+    {
+      "id": "SMOKE-REMOVE",
+      "status": "pass",
+      "evidence": "row: off; menu: no entry; Show in Reminders“Work” was removed from Reminders. The list “LFCP Verify · Work” stays as your own: these reminders no longer update; their alarms still fire. ",
+      "run": "https://github.com/openlfcp/obsidian/actions/runs/50845229220",
+      "source": "obsidian native harness"
+    },
+    {
+      "id": "SMOKE-UPDATE",
+      "status": "pass",
+      "evidence": "acing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app/Contents/Frameworks/Sparkle.framework: replacing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app/Contents/Resources/host/node_modules/better-sqlite3/prebuilds/darwin-arm64.node: replacing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app/Contents/Resources/node/bin/node: replacing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app/Contents/MacOS/lfcp-reminders-helper: replacing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app: replacing existing signature\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app: valid on disk\n/Users/runner/work/_temp/e2e/update/n1/LFCP Bridge.app: satisfies its Designated Requirement",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-QUARANTINE-ACCEPT-CREATE",
+      "status": "pass",
+      "evidence": " accepted by the link URL\n\u001b[22m\u001b[39mPUBLISHED-CERT GitHub Actions 1000012422 macOS 15.8.3: {\"certTestMode\":true,\"manifestSeq\":0,\"state\":\"certified\"}\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 143895\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: quarantine and markers \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-QUARANTINE-ACCEPT-CREATE: a lost create answer, listed, accepted by the link URL\u001b[33m 143893\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:04:58\n\u001b[2m   Duration \u001b[22m 144.95s\u001b[2m (tests 99%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-MARKER-RETRY-RESOLVE",
+      "status": "pass",
+      "evidence": "BLISHED-CERT GitHub Actions 1000012422 macOS 15.8.3: {\"certTestMode\":true,\"manifestSeq\":0,\"state\":\"certified\"}\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 89170\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: quarantine and markers \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-MARKER-RETRY-RESOLVE: retry-marker is refused with marker_exists, resolve-marker makes it active\u001b[33m 89168\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:07:23\n\u001b[2m   Duration \u001b[22m 90.59s\u001b[2m (tests 99%, transform 1%, import 1%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-QUARANTINE-IGNORE",
+      "status": "pass",
+      "evidence": " again\n\u001b[22m\u001b[39mPUBLISHED-CERT GitHub Actions 1000012422 macOS 15.8.3: {\"certTestMode\":true,\"manifestSeq\":0,\"state\":\"certified\"}\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 139650\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: quarantine and markers \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-QUARANTINE-IGNORE: quarantine ignore sets the copy aside and the Task is linked again\u001b[33m 139649\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:08:55\n\u001b[2m   Duration \u001b[22m 140.97s\u001b[2m (tests 99%, transform 1%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-MIGRATE-STATUS",
+      "status": "pass",
+      "evidence": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.0.3 \u001b[39m\u001b[90m/Users/runner/work/bridge/bridge\u001b[39m\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 558\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: migrate, safe mode, journal, serialization \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-MIGRATE-STATUS: migrate status answers through the support socket and is journaled\u001b[33m 557\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:13:42\n\u001b[2m   Duration \u001b[22m 1.70s\u001b[2m (transform 47%, tests 35%, import 18%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-SAFE-MODE-RESET",
+      "status": "pass",
+      "evidence": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.0.3 \u001b[39m\u001b[90m/Users/runner/work/bridge/bridge\u001b[39m\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 188319\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: migrate, safe mode, journal, serialization \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-SAFE-MODE-RESET: refused while doctor sees the cause, off once it is gone\u001b[33m 188317\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:16:15\n\u001b[2m   Duration \u001b[22m 189.43s\u001b[2m (tests 99%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-NO-EXTERNAL-ID-REFUSAL",
+      "status": "pass",
+      "evidence": "2m\u001b[39mPUBLISHED-CERT GitHub Actions 1000012422 macOS 15.8.3: {\"certTestMode\":true,\"manifestSeq\":0,\"state\":\"certified\"}\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 143691\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: quarantine and markers \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-NO-EXTERNAL-ID-REFUSAL: a candidate without externalId is refused, the Task stays in quarantine\u001b[33m 143689\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:11:16\n\u001b[2m   Duration \u001b[22m 144.91s\u001b[2m (tests 99%, transform 1%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-SUPPORT-JOURNAL-AUTHOR",
+      "status": "pass",
+      "evidence": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.0.3 \u001b[39m\u001b[90m/Users/runner/work/bridge/bridge\u001b[39m\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 2627\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: migrate, safe mode, journal, serialization \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-SUPPORT-JOURNAL-AUTHOR: each support command is journaled with the author support CLI\u001b[33m 2626\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:13:44\n\u001b[2m   Duration \u001b[22m 3.79s\u001b[2m (tests 72%, transform 20%, import 9%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-CLI-OPENS-APP",
+      "status": "pass",
+      "evidence": "b_1509a692  active  \"LFCP Verify · Lost create\"  (verification)\nb_1ce069f2  active  \"LFCP Verify · Serialized\"  (verification)\nb_26fffd29  active  \"LFCP Verify · Ignore\"  (verification)\nb_986bf177  active  \"LFCP Verify · Work\"  (verification)\nb_e943f497  active  \"LFCP Verify · Refusal\"  (verification)  quarantine: 1 (lfcp-bridge quarantine)\nb_f22f7784  active  \"LFCP Verify · Lost marker\"  (verification)\nnot in this build: conflicts (PR 10)\nnot in this build: refused (PR 7)\ndescendants of the CLI (pid 88808) seen in the process table:\n  /usr/bin/open\nopen invocations by the CLI: -b org.openlfcp.bridge --args --support-wait;\nSMOKE-CLI-OPENS-APP ok",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-CLI-NO-HELPER",
+      "status": "pass",
+      "evidence": "lfcp-bridge status (run 1): descendants of the CLI (pid 89351):\n  /usr/bin/open\nlfcp-bridge status (run 2): descendants of the CLI (pid 89822):\n  \nhelper 89847: ancestors: /Applications/LFCP Bridge.app/Contents/Resources/node/bin/node /Applications/LFCP Bridge.app/Contents/MacOS/LFCP Bridge\nSMOKE-CLI-NO-HELPER ok",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    },
+    {
+      "id": "SMOKE-SUPPORT-SERIALIZED",
+      "status": "pass",
+      "evidence": "or\n\u001b[22m\u001b[39mPUBLISHED-CERT GitHub Actions 1000012422 macOS 15.8.3: {\"certTestMode\":true,\"manifestSeq\":0,\"state\":\"certified\"}\n\n \u001b[32m✓\u001b[39m packages/host/test/smoke.l6.test.ts \u001b[2m(\u001b[22m\u001b[2m10 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[33m 144646\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[32m✓\u001b[39m L6 smoke, the installed app \u001b[2m(10)\u001b[22m\n     \u001b[32m✓\u001b[39m support: migrate, safe mode, journal, serialization \u001b[2m(4)\u001b[22m\n       \u001b[33m\u001b[2m✓\u001b[22m\u001b[39m SMOKE-SUPPORT-SERIALIZED: two decisions on one intent while passes run leave one executor\u001b[33m 144644\u001b[2mms\u001b[22m\u001b[39m\n\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[90m (1)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m1 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m9 skipped\u001b[39m\u001b[90m (10)\u001b[39m\n\u001b[2m   Start at \u001b[22m 06:13:48\n\u001b[2m   Duration \u001b[22m 145.47s\u001b[2m (tests 99%)\u001b[22m",
+      "run": "https://github.com/openlfcp/bridge/actions/runs/50984377645",
+      "source": "bridge e2e"
+    }
+  ]
+}
