@@ -7,7 +7,8 @@
 # Under launchd the shell's command line is relative, so the process is found by its exact name (as stand.sh does).
 app_running() { pgrep -x "LFCP Bridge" >/dev/null; }
 stop_app() {
-  pkill -TERM -x "LFCP Bridge" || true
+  # Quit from the status item as a person does: exit 0 is final for the login-item agent (a SIGTERM is a crash it restarts).
+  app_running && { "$E2E_AX" menu org.openlfcp.bridge "Quit LFCP Bridge" >/dev/null || true; }
   for _ in $(seq 1 180); do app_running || return 0; sleep 0.5; done
   return 1
 }
