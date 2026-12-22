@@ -556,16 +556,32 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           new RegExp(`${intent}.*(not an unknown outcome|resolved already)`),
         );
         // The queue ran the decisions after the pass in flight and one after the other: the pass's
-        // link entry comes before the decisions' resolution and both of their journal entries.
+        // create finalizes before the decisions' resolution and both of their journal entries.
         const commands = ids("key = 'support.command'").slice(known);
         expect(commands).toHaveLength(2);
         const resolved = ids(
           `key = 'quarantine.resolved' AND json_extract(params_json, '$.intent') = '${intent}'`,
         );
         expect(resolved).toHaveLength(1);
-        const passed = ids(`key LIKE 'link.%' AND task_id = '${second}'`);
-        expect(passed.length).toBeGreaterThan(0);
-        expect(Math.max(...passed)).toBeLessThan(resolved[0] as number);
+        // A clean pass journals nothing: its end is the create intent finalized (an ISO time, as
+        // the journal's), and it is no later than the first decision's entry.
+        const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+        const finalized = execFileSync(
+          "sqlite3",
+          [
+            "-readonly",
+            db,
+            `SELECT finalized_at FROM intents WHERE task_id = '${second}' AND direction = 'to_apple' AND kind = 'create' AND finalized_at IS NOT NULL ORDER BY created_at LIMIT 1`,
+          ],
+          { encoding: "utf8" },
+        ).trim();
+        const first = execFileSync(
+          "sqlite3",
+          ["-readonly", db, `SELECT ts FROM journal WHERE id = ${commands[0]}`],
+          { encoding: "utf8" },
+        ).trim();
+        expect(finalized).not.toBe("");
+        expect(finalized <= first).toBe(true);
         expect(resolved[0]).toBeLessThan(commands[0] as number);
         expect(cli("quarantine", "list").out).not.toContain(intent);
         await waitFor(
