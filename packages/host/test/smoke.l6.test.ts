@@ -540,14 +540,25 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
         // is written, its link is not journaled yet.
         const more = w.addTask("Serial two");
-        await waitFor("the pass for the second Task writes", async () =>
-          (await titles()).includes("Serial two"),
-        );
+        const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+        const sql = (q: string): string =>
+          execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
+        // The pass is in flight while its create intent exists and is not finalized. `before` is
+        // taken ahead of that check: a finalization after it came after the decisions started.
+        let before = "";
+        let second = "";
+        await waitFor("the second Task's create intent in flight", () => {
+          before = new Date().toISOString();
+          second = sql(
+            `SELECT task_id FROM intents WHERE direction = 'to_apple' AND kind = 'create' AND finalized_at IS NULL AND task_id <> '${task}' ORDER BY created_at DESC LIMIT 1`,
+          );
+          return second !== "";
+        });
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
           cliAsync("quarantine", "accept", intent),
         ]);
-        const second = await more;
+        await more;
         // One of them decided; the other was refused.
         expect(results.filter((r) => r.code === 0)).toHaveLength(1);
         const refused = results.filter((r) => r.code !== 0);
@@ -565,23 +576,16 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(resolved).toHaveLength(1);
         // A clean pass journals nothing: its end is the create intent finalized (an ISO time, as
         // the journal's), and it is no later than the first decision's entry.
-        const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
-        const finalized = execFileSync(
-          "sqlite3",
-          [
-            "-readonly",
-            db,
-            `SELECT finalized_at FROM intents WHERE task_id = '${second}' AND direction = 'to_apple' AND kind = 'create' AND finalized_at IS NOT NULL ORDER BY created_at LIMIT 1`,
-          ],
-          { encoding: "utf8" },
-        ).trim();
-        const first = execFileSync(
-          "sqlite3",
-          ["-readonly", db, `SELECT ts FROM journal WHERE id = ${commands[0]}`],
-          { encoding: "utf8" },
-        ).trim();
+        const finalized = sql(
+          `SELECT finalized_at FROM intents WHERE task_id = '${second}' AND direction = 'to_apple' AND kind = 'create' AND finalized_at IS NOT NULL ORDER BY created_at LIMIT 1`,
+        );
         expect(finalized).not.toBe("");
-        expect(finalized <= first).toBe(true);
+        // The pass was active when the decisions went in, and it ended before every one of their
+        // entries: both support commands and the resolution.
+        expect(finalized >= before).toBe(true);
+        for (const id of [...commands, resolved[0] as number]) {
+          expect(finalized <= sql(`SELECT ts FROM journal WHERE id = ${id}`)).toBe(true);
+        }
         expect(resolved[0]).toBeLessThan(commands[0] as number);
         expect(cli("quarantine", "list").out).not.toContain(intent);
         await waitFor(
