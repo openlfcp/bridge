@@ -89,4 +89,4 @@ SMOKE-TURN-OFF-ON and SMOKE-REMOVE are `pass` in its L6 report.
 `l6-results/` (artifact `native-macos-15-*`) into one report over all 17 SMOKE-* IDs of `scenarios-v1-auto.json`; each row
 cites the run it came from, and a missing ID stays `missing` (exit 0 only when all pass). The stand's own rows win; the
 obsidian rows fill only the four IDs the stand reports `missing`. The report of E-054.4.5 is
-`docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50973399848 on 9aa2716, obsidian run 50845229220).
+`docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50984377645 on d43cb96, obsidian run 50845229220).
