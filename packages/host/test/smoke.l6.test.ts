@@ -564,7 +564,10 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         };
         // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
         // is written, its link is not journaled yet.
-        const more = w.addTask("Serial two");
+        // Several Tasks, so that passes are in flight for longer than one poll of the database.
+        const more = (async () => {
+          for (const n of ["two", "three", "four", "five", "six"]) await w.addTask(`Serial ${n}`);
+        })();
         const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
         const sql = (q: string): string =>
           execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
@@ -572,13 +575,17 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         // taken ahead of that check: a finalization after it came after the decisions started.
         let before = "";
         let second = "";
-        await waitFor("the second Task's create intent in flight", () => {
+        // Polled without a pause: a pass's create intent is open for a few hundred ms at most.
+        const polled = Date.now() + 120_000;
+        while (second === "") {
+          if (Date.now() > polled) {
+            throw new Error("timed out waiting for a create intent in flight");
+          }
           before = new Date().toISOString();
           second = sql(
             `SELECT task_id FROM intents WHERE direction = 'to_apple' AND kind = 'create' AND finalized_at IS NULL AND task_id <> '${task}' ORDER BY created_at DESC LIMIT 1`,
           );
-          return second !== "";
-        });
+        }
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
           cliAsync("quarantine", "accept", intent),
