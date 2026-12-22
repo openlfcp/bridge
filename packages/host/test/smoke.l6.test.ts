@@ -222,7 +222,12 @@ async function bound(o: {
       await waitFor("turn-on applied", () => event(turnOn)?.state === "applied", 180_000);
       await waitFor("P sees on", () => shown()?.state === "on", 60_000);
     }
-    return { rootC, X, addTask, commitX, hostP, ids, stop };
+    /** Remove from Reminders (acknowledged): the section's slot (at most 8) is free again. */
+    const remove = async () => {
+      const rid = await ask("remove", { ack: true });
+      await waitFor("remove applied", () => event(rid)?.state === "applied", 240_000);
+    };
+    return { rootC, X, addTask, commitX, hostP, ids, remove, stop };
   } catch (e) {
     console.log(JSON.stringify(rootC.state()?.events));
     await stop();
@@ -719,8 +724,12 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       const id = await find("A");
       return { w, task, list, find, show, until, now, lfcp, edit, rename, id };
     }
-    const failure = async (w: { stop: () => Promise<void> }, e: unknown): Promise<never> => {
+    const failure = async (
+      w: { remove: () => Promise<void>; stop: () => Promise<void> },
+      e: unknown,
+    ): Promise<never> => {
       console.log(cli("status").out, cli("links").out);
+      await w.remove().catch(() => undefined);
       await w.stop();
       throw e;
     };
@@ -736,6 +745,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -750,6 +760,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -767,6 +778,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -778,6 +790,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -797,6 +810,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -821,6 +835,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -849,6 +864,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
 
@@ -865,6 +881,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } catch (e) {
         return failure(w, e);
       }
+      await w.remove();
       await w.stop();
     });
   });
