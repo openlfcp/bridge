@@ -97,7 +97,9 @@ hosts_per_ip_per_day = 0
 EOF
 "${LFCP_SERVER_BIN:?LFCP_SERVER_BIN: the reference server at server.lock}" --config "$WORK/server/server.toml" >"$WORK/server/server.log" 2>&1 &
 SERVER_PID=$!
-trap 'kill "$SERVER_PID" 2>/dev/null; hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+# The current server's pid: SMOKE-SAFE-MODE-RESET replaces the process and records the new pid here.
+echo "$SERVER_PID" >"$WORK/server/server.pid"
+trap 'kill "$SERVER_PID" "$(cat "$WORK/server/server.pid" 2>/dev/null)" 2>/dev/null || true; hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
 wait_until 30 "the reference server" curl -sf http://127.0.0.1:17410/health
 export E2E_SERVER_URL="ws://127.0.0.1:17410/v1/ws"
 

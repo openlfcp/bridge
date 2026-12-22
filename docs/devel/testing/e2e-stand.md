@@ -29,7 +29,7 @@ through public control only (the installed `lfcp-bridge` CLI and the app's own w
 
 `scripts/e2e/l6.mjs run <dir> <ID>...` is the runner (an ID with no script is `missing`, a script
 that cannot start is `infra-error`); `l6.mjs report` writes the report and exits 0 only on a full
-pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER, the four support smoke scenarios and SMOKE-UPDATE are implemented here, so the job's own gate is that every ID the
+pass. GATE-PREVIEW, SMOKE-CONNECT, SMOKE-QUESTION-ANSWER, the eight support smoke scenarios and SMOKE-UPDATE are implemented here, so the job's own gate is that every ID the
 stand was asked to run passed, and the report shows the rest as `missing`: not certified. The
 `verdict.mjs --level L6` step only prints the full verdict until the later parts of E-054 land;
 then it becomes the job's gate.
@@ -49,6 +49,11 @@ SMOKE-QUARANTINE-ACCEPT-CREATE, SMOKE-MARKER-RETRY-RESOLVE, SMOKE-QUARANTINE-IGN
 installed `lfcp-bridge` and checks that the journal's `support.command` is authored «support CLI». The
 ambiguous match of the IGNORE and NO-EXTERNAL-ID scenarios is built publicly: a second reminder carrying the
 Task's link URL. They run before SMOKE-UPDATE.
+
+SMOKE-MIGRATE-STATUS, SMOKE-SUPPORT-JOURNAL-AUTHOR, SMOKE-SUPPORT-SERIALIZED and SMOKE-SAFE-MODE-RESET (E-054.4.4) use the
+installed `lfcp-bridge` only. SERIALIZED sends two `quarantine accept` calls for one intent while a new Task keeps passes
+running: one decides, the Task keeps one reminder. SAFE-MODE-RESET gets Safe Mode with `launchctl kickstart -k` (two crashed
+runs), stops the reference server so doctor sees the cause, expects `safe-mode reset` refused, restarts the server and expects it to work.
 
 SMOKE-UPDATE (E-054.4.1) is the one scenario that replaces the installed app: it builds Dev candidates N
 and N+1 (`scripts/app/update-fixture.sh`, shared with the L5 `update-test.sh`; one certificate, a local

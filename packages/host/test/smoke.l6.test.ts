@@ -9,8 +9,8 @@
 //                          pressed in the menu and the question is resolved in C.
 // P's installation, C and the server outlive the process (E2E_WORK/plugin, the stand's server).
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addToRoster, autoApproveSection, createPairingSession } from "@openlfcp/client";
 import { fromHex, generateObjectId, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
@@ -47,11 +47,34 @@ function bindingStates(): Map<string, string> {
   }
   return m;
 }
+/** One count query on the installed host's journal database. */
+function count(where: string): number {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT count(*) FROM journal WHERE ${where}`;
+  return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+}
+/** The ids of the journal entries matching `where`, oldest first. */
+function ids(where: string): number[] {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT id FROM journal WHERE ${where} ORDER BY id`;
+  const out = execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
+  return out === "" ? [] : out.split("\n").map(Number);
+}
 /** How many support.command entries of `command` with exit code `exit` the journal has authored «support CLI» (TESTING §3). */
 function authored(command: string, exit: number): number {
-  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
-  const q = `SELECT count(*) FROM journal WHERE key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`;
-  return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
+  return count(
+    `key = 'support.command' AND json_extract(params_json, '$.command') = '${command}' AND json_extract(params_json, '$.exit') = ${exit} AND json_extract(params_json, '$.author') = 'support CLI'`,
+  );
+}
+/** The installed CLI, asynchronously: several calls can be in flight at once. */
+function cliAsync(...args: string[]) {
+  return new Promise<{ code: number | null; out: string }>((resolve) => {
+    const c = spawn(process.env.E2E_CLI as string, args);
+    let out = "";
+    c.stdout.on("data", (d) => (out += d));
+    c.stderr.on("data", (d) => (out += d));
+    c.on("close", (code) => resolve({ code, out: out.trim() }));
+  });
 }
 /** One CLI call that must leave exactly one new «support CLI» entry of `command` with its own exit code. */
 function audited(command: string, ...args: string[]) {
@@ -447,6 +470,185 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       } finally {
         await w.stop();
       }
+    });
+  });
+
+  // E-054.4.4, the rest of the support smoke (A§7.3, TESTING §3): public CLI only.
+  describe("support: migrate, safe mode, journal, serialization", () => {
+    it("SMOKE-MIGRATE-STATUS: migrate status answers through the support socket and is journaled", () => {
+      const r = audited("migrate status", "migrate", "status");
+      expect(r.code).toBe(0);
+      expect(r.out).not.toBe("");
+    });
+
+    it("SMOKE-SUPPORT-JOURNAL-AUTHOR: each support command is journaled with the author support CLI", () => {
+      const before = count("key = 'support.command'");
+      const commands: readonly (readonly [string, ...string[]])[] = [
+        ["status", "status"],
+        ["doctor", "doctor"],
+        ["links", "links"],
+        ["quarantine list", "quarantine", "list"],
+        ["migrate status", "migrate", "status"],
+      ];
+      for (const [command, ...args] of commands) audited(command, ...args);
+      expect(count("key = 'support.command'")).toBe(before + commands.length);
+      expect(
+        count(
+          "key = 'support.command' AND coalesce(json_extract(params_json, '$.author'), '') <> 'support CLI'",
+        ),
+      ).toBe(0);
+    });
+
+    it("SMOKE-SUPPORT-SERIALIZED: two decisions on one intent while passes run leave one executor", async () => {
+      const w = await bound({ section: "Serialized", tasks: [["Seed", "2026-12-20"]] });
+      try {
+        await waitFor(
+          "the seed linked",
+          () => cli("links").out.includes(`${w.ids[0]}  linked `),
+          180_000,
+        );
+        expect(cli("certification-test", "fault", "lose-next-write-answer").code).toBe(0);
+        const task = await w.addTask("Serial one");
+        let intent = "";
+        await waitFor(
+          "the create intent in quarantine",
+          () => {
+            intent = /^(\S+) {2}\S+ {2}unknown_outcome {2}task "Serial one"/m.exec(
+              cli("quarantine", "list").out,
+            )?.[1] as string;
+            return intent !== undefined;
+          },
+          240_000,
+        );
+        const known = ids("key = 'support.command'").length;
+        // `open -W` of the person app sometimes fails to block ("No such process"): ask again.
+        const titles = async (): Promise<string[]> => {
+          for (let i = 1; ; i++) {
+            try {
+              const list = (
+                ((await person("lists")).lists ?? []) as { id: string; title: string }[]
+              ).find((l) => l.title.includes("Serialized"));
+              const r = ((await person("reminders", list?.id as string)).reminders ?? []) as {
+                title: string;
+              }[];
+              return r.map((x) => x.title);
+            } catch (e) {
+              if (i >= 5) throw e;
+            }
+          }
+        };
+        // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
+        // is written, its link is not journaled yet.
+        const more = w.addTask("Serial two");
+        const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+        const sql = (q: string): string =>
+          execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
+        // The pass is in flight while its create intent exists and is not finalized. `before` is
+        // taken ahead of that check: a finalization after it came after the decisions started.
+        let before = "";
+        let second = "";
+        await waitFor("the second Task's create intent in flight", () => {
+          before = new Date().toISOString();
+          second = sql(
+            `SELECT task_id FROM intents WHERE direction = 'to_apple' AND kind = 'create' AND finalized_at IS NULL AND task_id <> '${task}' ORDER BY created_at DESC LIMIT 1`,
+          );
+          return second !== "";
+        });
+        const results = await Promise.all([
+          cliAsync("quarantine", "accept", intent),
+          cliAsync("quarantine", "accept", intent),
+        ]);
+        await more;
+        // One of them decided; the other was refused.
+        expect(results.filter((r) => r.code === 0)).toHaveLength(1);
+        const refused = results.filter((r) => r.code !== 0);
+        expect(refused).toHaveLength(1);
+        expect(refused[0]?.out).toMatch(
+          new RegExp(`${intent}.*(not an unknown outcome|resolved already)`),
+        );
+        // The queue ran the decisions after the pass in flight and one after the other: the pass's
+        // create finalizes before the decisions' resolution and both of their journal entries.
+        const commands = ids("key = 'support.command'").slice(known);
+        expect(commands).toHaveLength(2);
+        const resolved = ids(
+          `key = 'quarantine.resolved' AND json_extract(params_json, '$.intent') = '${intent}'`,
+        );
+        expect(resolved).toHaveLength(1);
+        // A clean pass journals nothing: its end is the create intent finalized (an ISO time, as
+        // the journal's), and it is no later than the first decision's entry.
+        const finalized = sql(
+          `SELECT finalized_at FROM intents WHERE task_id = '${second}' AND direction = 'to_apple' AND kind = 'create' AND finalized_at IS NOT NULL ORDER BY created_at LIMIT 1`,
+        );
+        expect(finalized).not.toBe("");
+        // The pass was active when the decisions went in, and it ended before every one of their
+        // entries: both support commands and the resolution.
+        expect(finalized >= before).toBe(true);
+        for (const id of [...commands, resolved[0] as number]) {
+          expect(finalized <= sql(`SELECT ts FROM journal WHERE id = ${id}`)).toBe(true);
+        }
+        expect(resolved[0]).toBeLessThan(commands[0] as number);
+        expect(cli("quarantine", "list").out).not.toContain(intent);
+        await waitFor(
+          "the pass for the second Task",
+          () => cli("links").out.includes(`${second}  linked `),
+          180_000,
+        );
+        await waitFor(
+          "the Task linked",
+          () => cli("links").out.includes(`${task}  linked `),
+          180_000,
+        );
+        // One executor: the Task has exactly one reminder.
+        const all = await titles();
+        expect(all.filter((t) => t === "Serial one")).toHaveLength(1);
+      } finally {
+        await w.stop();
+      }
+    });
+
+    it("SMOKE-SAFE-MODE-RESET: refused while doctor sees the cause, off once it is gone", async () => {
+      const work = process.env.E2E_WORK as string;
+      const conf = join(work, "server", "server.toml");
+      const label = `gui/${process.getuid?.()}/org.openlfcp.bridge.agent`;
+      // Two crashed runs within 10 minutes: launchctl kickstart -k kills the app's process.
+      const on = () => count("key = 'safe_mode.on'");
+      const was = on();
+      for (let i = 0; i < 4 && on() === was; i++) {
+        spawnSync("launchctl", ["kickstart", "-k", label], { encoding: "utf8" });
+        await waitFor("the host answers", () => cli("status").code === 0, 120_000);
+      }
+      expect(on()).toBeGreaterThan(was);
+      // The cause: the server is down.
+      spawnSync("pkill", ["-f", conf]);
+      await waitFor(
+        "doctor sees the server down",
+        () => cli("doctor").out.includes("fail  server:"),
+        120_000,
+      );
+      const refused = audited("safe-mode reset", "safe-mode", "reset");
+      expect(refused.code).not.toBe(0);
+      expect(refused.out).toContain("safe-mode reset refused: server:");
+      expect(count("key = 'safe_mode.reset_refused'")).toBeGreaterThanOrEqual(1);
+      // The cause is gone: the server is back and the host reconnects.
+      const log = openSync(join(work, "server", "server.log"), "a");
+      const server = spawn(process.env.LFCP_SERVER_BIN as string, ["--config", conf], {
+        detached: true,
+        stdio: ["ignore", log, log],
+      });
+      // The stand stops the current server on exit (scripts/e2e/stand.sh).
+      writeFileSync(join(work, "server", "server.pid"), `${server.pid}\n`);
+      server.unref();
+      await waitFor(
+        "doctor sees the server again",
+        () => cli("doctor").out.includes("ok    server:"),
+        180_000,
+      );
+      const reset = audited("safe-mode reset", "safe-mode", "reset");
+      expect(reset.code).toBe(0);
+      expect(reset.out).toContain("Safe Mode off");
+      expect(
+        count("key = 'safe_mode.off' AND json_extract(params_json, '$.by') = 'support CLI'"),
+      ).toBeGreaterThanOrEqual(1);
     });
   });
 });
