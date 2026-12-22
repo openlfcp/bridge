@@ -113,6 +113,7 @@ async function bound(o: {
   beforeTurnOn?: () => void;
   on?: boolean;
 }) {
+  const known = new Set(bindingStates().keys());
   const P = await openNodeInstallation(join(plugin, "root"));
   const principal = P.installation.signer.descriptor.principalId;
   const C = fromHex(readFileSync(join(plugin, "c.txt"), "utf8")) as ResourceId;
@@ -222,10 +223,27 @@ async function bound(o: {
       await waitFor("turn-on applied", () => event(turnOn)?.state === "applied", 180_000);
       await waitFor("P sees on", () => shown()?.state === "on", 60_000);
     }
-    /** Remove from Reminders (acknowledged): the section's slot (at most 8) is free again. */
+    /**
+     * Remove from Reminders (acknowledged): the binding is removed and its slot (at most 8) is free
+     * again. The op itself is applied only once the plugin revokes the section's Principal, which
+     * the test client does not do, so the binding's state in `status` is what is waited for.
+     */
     const remove = async () => {
+      const binding = [...bindingStates().keys()].find((id) => !known.has(id));
       const rid = await ask("remove", { ack: true });
-      await waitFor("remove applied", () => event(rid)?.state === "applied", 240_000);
+      try {
+        await waitFor(
+          "the binding removed",
+          () => {
+            const state = binding === undefined ? undefined : bindingStates().get(binding);
+            return state === undefined || state === "removed";
+          },
+          120_000,
+        );
+      } catch (e) {
+        console.log(JSON.stringify(event(rid)), cli("status").out);
+        throw e;
+      }
     };
     return { rootC, X, addTask, commitX, hostP, ids, remove, stop };
   } catch (e) {
