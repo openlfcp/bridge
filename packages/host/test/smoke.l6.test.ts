@@ -521,25 +521,46 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           240_000,
         );
         const known = ids("key = 'support.command'").length;
-        // A new Task keeps passes running while both decisions go in at once.
+        const titles = async (): Promise<string[]> => {
+          const list = (
+            ((await person("lists")).lists ?? []) as { id: string; title: string }[]
+          ).find((l) => l.title.includes("Serialized"));
+          const r = ((await person("reminders", list?.id as string)).reminders ?? []) as {
+            title: string;
+          }[];
+          return r.map((x) => x.title);
+        };
+        // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
+        // is written, its link is not journaled yet.
         const more = w.addTask("Serial two");
+        await waitFor("the pass for the second Task writes", async () =>
+          (await titles()).includes("Serial two"),
+        );
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
           cliAsync("quarantine", "accept", intent),
         ]);
         const second = await more;
-        // One of them decided; the other found nothing in quarantine.
+        // One of them decided; the other was refused.
         expect(results.filter((r) => r.code === 0)).toHaveLength(1);
-        expect(cli("quarantine", "list").out).not.toContain(intent);
-        // The queue ran the decisions one after the other: the winner's resolution comes before
-        // both of their journal entries, and the pass for the new Task still ran (fails otherwise).
+        const refused = results.filter((r) => r.code !== 0);
+        expect(refused).toHaveLength(1);
+        expect(refused[0]?.out).toMatch(
+          new RegExp(`${intent}.*(not an unknown outcome|resolved already)`),
+        );
+        // The queue ran the decisions after the pass in flight and one after the other: the pass's
+        // link entry comes before the decisions' resolution and both of their journal entries.
+        const commands = ids("key = 'support.command'").slice(known);
+        expect(commands).toHaveLength(2);
         const resolved = ids(
           `key = 'quarantine.resolved' AND json_extract(params_json, '$.intent') = '${intent}'`,
         );
         expect(resolved).toHaveLength(1);
-        const commands = ids("key = 'support.command'").slice(known, known + 2);
-        expect(commands).toHaveLength(2);
+        const passed = ids(`key LIKE 'link.%' AND task_id = '${second}'`);
+        expect(passed.length).toBeGreaterThan(0);
+        expect(Math.max(...passed)).toBeLessThan(resolved[0] as number);
         expect(resolved[0]).toBeLessThan(commands[0] as number);
+        expect(cli("quarantine", "list").out).not.toContain(intent);
         await waitFor(
           "the pass for the second Task",
           () => cli("links").out.includes(`${second}  linked `),
@@ -551,13 +572,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           180_000,
         );
         // One executor: the Task has exactly one reminder.
-        const list = (
-          ((await person("lists")).lists ?? []) as { id: string; title: string }[]
-        ).find((l) => l.title.includes("Serialized"));
-        const all = ((await person("reminders", list?.id as string)).reminders ?? []) as {
-          title: string;
-        }[];
-        expect(all.filter((r) => r.title === "Serial one")).toHaveLength(1);
+        const all = await titles();
+        expect(all.filter((t) => t === "Serial one")).toHaveLength(1);
       } finally {
         await w.stop();
       }
@@ -588,10 +604,13 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       expect(count("key = 'safe_mode.reset_refused'")).toBeGreaterThanOrEqual(1);
       // The cause is gone: the server is back and the host reconnects.
       const log = openSync(join(work, "server", "server.log"), "a");
-      spawn(process.env.LFCP_SERVER_BIN as string, ["--config", conf], {
+      const server = spawn(process.env.LFCP_SERVER_BIN as string, ["--config", conf], {
         detached: true,
         stdio: ["ignore", log, log],
-      }).unref();
+      });
+      // The stand stops the current server on exit (scripts/e2e/stand.sh).
+      writeFileSync(join(work, "server", "server.pid"), `${server.pid}\n`);
+      server.unref();
       await waitFor(
         "doctor sees the server again",
         () => cli("doctor").out.includes("ok    server:"),
