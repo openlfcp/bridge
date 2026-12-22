@@ -168,7 +168,7 @@ async function bound(o: {
     const added = await addToRoster({ ...P.flow, resource: X, url });
     expect(["added", "present"]).toContain(added.kind);
 
-    const ask = async (op: string, args: Record<string, unknown> = {}) => {
+    const ask = async (op: string, args: Record<string, unknown> = {}, generation?: number) => {
       const rid = uuid7();
       const intent: ServiceControlIntent = {
         intent: "request.create",
@@ -176,10 +176,12 @@ async function bound(o: {
         request: {
           op,
           binding: toBase64url(X),
+          ...(generation === undefined ? {} : { generation }),
           args,
           client: { app: "0.6.0", protocol: 1 },
           at: iso(),
-        },
+          // A binding-scoped op (remove) names the binding's generation (SERVICE-CONTROL §6.1).
+        } as never,
       };
       expect(await rootC.commit([intent], `l6:${uuid7()}`)).not.toMatchObject({
         kind: "rejected",
@@ -189,7 +191,7 @@ async function bound(o: {
     const event = (rid: string) => rootC.state()?.events[rid];
     const shown = () =>
       rootC.state()?.bindings[toBase64url(X)] as
-        | { state?: string; preview?: { id?: string; planHash?: string } }
+        | { state?: string; generation?: number; preview?: { id?: string; planHash?: string } }
         | undefined;
 
     // P toggles X on: the pairing of X with the bridge, approved without the human.
@@ -230,7 +232,7 @@ async function bound(o: {
      */
     const remove = async () => {
       const binding = [...bindingStates().keys()].find((id) => !known.has(id));
-      const rid = await ask("remove", { ack: true });
+      const rid = await ask("remove", { ack: true }, shown()?.generation ?? 0);
       try {
         await waitFor(
           "the binding removed",
