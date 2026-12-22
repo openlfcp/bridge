@@ -35,10 +35,22 @@ const bridgeRows = new Map(bridge.results.map((r) => [r.id, r]));
 const results = ids.map((id) => {
   const b = bridgeRows.get(id);
   if (b && b.status !== "missing")
-    return { id, status: b.status, evidence: b.evidence, run: a["bridge-run"], source: "bridge e2e" };
+    return {
+      id,
+      status: b.status,
+      evidence: b.evidence,
+      run: a["bridge-run"],
+      source: "bridge e2e",
+    };
   try {
     const o = JSON.parse(readFileSync(join(a["obsidian-results"], `${id}.json`), "utf8"));
-    return { id, status: o.status, evidence: o.evidence, run: a["obsidian-run"], source: "obsidian native harness" };
+    return {
+      id,
+      status: o.status,
+      evidence: o.evidence,
+      run: a["obsidian-run"],
+      source: "obsidian native harness",
+    };
   } catch {
     return { id, status: "missing", evidence: "reported by neither run", run: null, source: null };
   }
