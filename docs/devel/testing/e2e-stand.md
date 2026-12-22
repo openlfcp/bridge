@@ -56,8 +56,8 @@ running: one decides, the Task keeps one reminder. SAFE-MODE-RESET gets Safe Mod
 runs), stops the reference server so doctor sees the cause, expects `safe-mode reset` refused, restarts the server and expects it to work.
 
 SMOKE-CLI-OPENS-APP and SMOKE-CLI-NO-HELPER (E-054.4.5) are shell scenarios over the process table (`scripts/e2e/cli-tree.sh`:
-`ps` sampled every 50 ms while the CLI runs). Both stop the app and run the installed `lfcp-bridge` (`status`; NO-HELPER also
-`doctor`). OPENS-APP expects the same command to succeed with the app started, not as a descendant of the CLI (`open -b` hands
+`ps` sampled every 50 ms while the CLI runs, and a PATH shim recording the CLI's `open` arguments). Both stop the app and run the installed `lfcp-bridge` (`status`; NO-HELPER runs
+`status` twice). OPENS-APP expects the same command to succeed with the app started, not as a descendant of the CLI (`open -b` hands
 the start to launchd). NO-HELPER expects no `lfcp-reminders-helper` below the CLI and any running helper to descend from the
 app's host. They run before SMOKE-UPDATE.
 
