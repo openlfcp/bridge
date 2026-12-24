@@ -1143,6 +1143,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           () => cli("status").code === 0,
           180_000,
         );
+        // The restarted app keeps no certification state; the stand's own step turns it on again.
+        expect(cli("certification-test", "on").code).toBe(0);
         await waitFor(
           "the Task linked after the restart",
           () => cli("links").out.includes(`${task}  linked `),
