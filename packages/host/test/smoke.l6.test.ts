@@ -713,8 +713,11 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       for (const t of w.ids) {
         await waitFor("the Task linked", () => cli("links").out.includes(`${t}  linked `), 180_000);
       }
+      // The list also holds the bridge's own marker reminder ("LFCP bridge · …"), which is not a Task's.
       const reminders = async () =>
-        ((await person("reminders", list.id)).reminders ?? []) as { id: string; title: string }[];
+        (
+          ((await person("reminders", list.id)).reminders ?? []) as { id: string; title: string }[]
+        ).filter((r) => !r.title.startsWith("LFCP bridge"));
       const find = async (title: string) => {
         let id = "";
         await waitFor(
@@ -1000,6 +1003,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         ["Gone", "2026-11-12"],
         ["Test 1", "2026-11-12"],
         ["Test 2", "2026-11-12"],
+        ["Test 2b", "2026-11-12"],
         ["Bulk 1", "2026-11-12"],
         ["Bulk 2", "2026-11-12"],
         ["Bulk 3", "2026-11-12"],
@@ -1010,7 +1014,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         more,
       );
       try {
-        const [gone, one, two, b1, b2, b3, b4] = w.ids.slice(1) as string[];
+        const [gone, one, two, twoB, b1, b2, b3, b4] = w.ids.slice(1) as string[];
         const other = (await person("create-list", "LFCP Verify · Elsewhere 14")).id as string;
         // The first unlink in an hour (step 13) goes through.
         await person("delete", await find("Gone"));
@@ -1033,28 +1037,35 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(inOther.list).toBe(other);
         expect(inOther.title).toBe(movedSeen.title);
         // 16: a shared Task deleted: held again; the reminder stays.
-        await edit(deleteTask(now(two as string) as NonNullable<ReturnType<typeof now>>).intent);
+        // Two at once: a single deletion after an answered hold is under the limit again.
+        for (const t of [two, twoB])
+          await edit(deleteTask(now(t as string) as NonNullable<ReturnType<typeof now>>).intent);
         await answerFromMenu(w, GUARD_BUTTONS);
         await waitFor(
           "Test 2 task_gone",
-          () => state(two as string)?.startsWith("task_gone") === true,
+          () => [two, twoB].every((t) => state(t as string)?.startsWith("task_gone") === true),
           180_000,
         );
         // 19: four Tasks deleted at once; every hold is answered, the four reminders stay.
         for (const t of [b1, b2, b3, b4])
           await edit(deleteTask(now(t as string) as NonNullable<ReturnType<typeof now>>).intent);
+        const four = () =>
+          [b1, b2, b3, b4].every((t) => state(t as string)?.startsWith("task_gone") === true);
         await answerFromMenu(w, GUARD_BUTTONS);
-        await waitFor(
-          "the four Tasks task_gone",
-          () => [b1, b2, b3, b4].every((t) => state(t as string)?.startsWith("task_gone") === true),
-          240_000,
-        );
+        // A count drop may come with the mass unlink: a second card is answered the same way.
+        for (let i = 0; i < 2 && !four(); i++) {
+          await new Promise((r) => setTimeout(r, 45_000));
+          if (!four()) await answerFromMenu(w, GUARD_BUTTONS);
+        }
+        await waitFor("the four Tasks task_gone", four, 240_000);
         // The bridge deleted nothing in Reminders and recreated nothing.
         const titles = (await reminders()).map((r) => r.title).sort();
-        expect(titles).toEqual(["A", "Test 2", "Bulk 1", "Bulk 2", "Bulk 3", "Bulk 4"].sort());
+        expect(titles).toEqual(
+          ["A", "Test 2", "Test 2b", "Bulk 1", "Bulk 2", "Bulk 3", "Bulk 4"].sort(),
+        );
         expect(list.id).not.toBe(other);
         expect(state(task)).toBe("linked");
-        expect(count("key = 'link.task_gone'")).toBeGreaterThanOrEqual(5);
+        expect(count("key = 'link.task_gone'")).toBeGreaterThanOrEqual(6);
       } catch (e) {
         return failure(w, e);
       }
