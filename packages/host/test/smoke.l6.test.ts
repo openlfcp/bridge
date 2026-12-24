@@ -64,6 +64,26 @@ function count(where: string): number {
   const q = `SELECT count(*) FROM journal WHERE ${where}`;
   return Number(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim());
 }
+/** The last journal entries and the app's own logs: what a failed step prints. */
+function appDiagnostics(limit = 60): string {
+  const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
+  const q = `SELECT ts, level, key, substr(params_json, 1, 240) FROM journal ORDER BY id DESC LIMIT ${limit}`;
+  const parts: string[] = [];
+  try {
+    parts.push(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }));
+  } catch (e) {
+    parts.push(`journal: ${String(e)}`);
+  }
+  const logs = join(process.env.HOME ?? "", "Library/Logs/org.openlfcp.bridge");
+  for (const f of ["shell.log", "host.log"]) {
+    try {
+      parts.push(`-- ${f}\n${readFileSync(join(logs, f), "utf8").split("\n").slice(-25).join("\n")}`);
+    } catch {
+      // no such log
+    }
+  }
+  return parts.join("\n");
+}
 /** The ids of the journal entries matching `where`, oldest first. */
 function ids(where: string): number[] {
   const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
@@ -770,7 +790,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       e: unknown,
     ): Promise<never> => {
       console.log(cli("status").out, cli("links").out);
-      console.log(cli("log", "--limit", "60").out);
+      console.log(appDiagnostics());
       try {
         console.log(ax("menu", BID));
       } catch (m) {
@@ -967,6 +987,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       w: Pick<Awaited<ReturnType<typeof bound>>, "rootC">,
       buttons: readonly string[],
       held: () => void = () => undefined,
+      several = false,
     ) {
       const questions = () => Object.entries(w.rootC.state()?.questions ?? {});
       const open = () => questions().filter(([, q]) => q.resolved === undefined);
@@ -990,6 +1011,22 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         240_000,
       );
       ax("menu", BID, pressed);
+      // Two holds of one binding: an answered one is consumed by a pass, and none runs while the other
+      // stands. So every card is pressed first, then the answers are awaited.
+      for (let i = 0; several && i < 3; i++) {
+        await pauseSyncing();
+        await resumeSyncing();
+        await new Promise((r) => setTimeout(r, 3_000));
+        let next = "";
+        try {
+          const lines = menuLines();
+          next = buttons.find((b) => lines.includes(b)) ?? "";
+        } catch {
+          next = "";
+        }
+        if (next === "") break;
+        ax("menu", BID, next);
+      }
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
       // (A new card may be raised at once: the count of open ones is not the test.)
       await waitFor(
@@ -1077,7 +1114,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           await edit(deleteTask(now(t as string) as NonNullable<ReturnType<typeof now>>).intent);
         const four = () =>
           [b1, b2, b3, b4].every((t) => state(t as string)?.startsWith("task_gone") === true);
-        await answerFromMenu(w, GUARD_BUTTONS);
+        await answerFromMenu(w, GUARD_BUTTONS, undefined, true);
         // A count drop may come with the mass unlink: a second card is answered the same way.
         for (let i = 0; i < 3 && !four(); i++) {
           await new Promise((r) => setTimeout(r, 45_000));
