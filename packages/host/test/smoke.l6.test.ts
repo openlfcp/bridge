@@ -69,11 +69,21 @@ function appDiagnostics(limit = 60): string {
   const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
   const q = `SELECT ts, level, key, substr(params_json, 1, 240) FROM journal ORDER BY id DESC LIMIT ${limit}`;
   const parts: string[] = [];
-  try {
-    parts.push(execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }));
-  } catch (e) {
-    parts.push(`journal: ${String(e)}`);
-  }
+  const tables = [
+    "SELECT id, kind, question_id, choice, state, code, received_at FROM control_exec WHERE kind = 'answer' ORDER BY received_at DESC LIMIT 12",
+    "SELECT * FROM binding_holds",
+  ];
+  for (const t of [q, ...tables])
+    try {
+      parts.push(
+        execFileSync("sqlite3", ["-readonly", db, t], { encoding: "utf8" })
+          .split("\n")
+          .map((l) => l.slice(0, 300))
+          .join("\n"),
+      );
+    } catch (e) {
+      parts.push(`diagnostics: ${String(e)}`);
+    }
   const logs = join(process.env.HOME ?? "", "Library/Logs/org.openlfcp.bridge");
   for (const f of ["shell.log", "host.log"]) {
     try {
@@ -1010,6 +1020,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         },
         240_000,
       );
+      console.log(`pressed "${pressed}" at ${new Date().toISOString()}`);
       ax("menu", BID, pressed);
       const done = new Set([pressed]);
       // Two holds of one binding: an answered one is consumed by a pass, and none runs while the other
@@ -1028,6 +1039,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         }
         if (next === "") break;
         done.add(next);
+        console.log(`pressed "${next}" at ${new Date().toISOString()}`);
         ax("menu", BID, next);
       }
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
