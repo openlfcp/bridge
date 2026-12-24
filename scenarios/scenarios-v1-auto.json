@@ -1,6 +1,6 @@
 {
   "version": "scenarios-v1-auto/1",
-  "note": "Automatic IDs only. levels: where an ID must report pass (L2 host scenarios, L3 EventKit, L6 certification). Manual checks live in attest-v1-human.json.",
+  "note": "Automatic IDs only. levels: where an ID must report pass (L2 host scenarios, L3 EventKit, L6 certification). Manual checks live in attest-v1-human.json. S06-* are not required at L6 for 0.6 (owner, 2026-12-24): they stay required at L2 and L3; their L6 runs follow after the 0.6 release.",
   "scenarios": [
     {
       "id": "STEP-01",
@@ -96,79 +96,79 @@
       "id": "S06-BASE",
       "title": "The base connection of C",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-SECTIONS",
       "title": "Sections: pair, open, section limit",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-PREVIEW",
       "title": "Preview, then Turn on binds the section under the free list name",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-ANSWERS",
       "title": "Answers to questions and stale answers",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-RESTORE-SECOND-HOLD",
       "title": "Restore at a second hold",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-TURN-OFF-ON",
       "title": "Turn off and on with the hold user_off",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-REMOVE-UNRESOLVED",
       "title": "Remove with an unresolved question",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-REMOVE-NO-TCC",
       "title": "Remove without Reminders access leaves the marker and removes the binding",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-UNINSTALL-NO-PLUGIN",
       "title": "Uninstall without the plugin",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-UPDATE-VS-PAUSE",
       "title": "An update against a pause",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-CAPACITY",
       "title": "Capacity limits (A§8)",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-429",
       "title": "A 429 from the server backs off with jitter",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "S06-MIGRATION-05",
       "title": "Migration of a 0.5 bridge",
       "source": "T§2 L2 scenarios of 0.6",
-      "levels": ["L2", "L3", "L6"]
+      "levels": ["L2", "L3"]
     },
     {
       "id": "GATE-PREVIEW",
