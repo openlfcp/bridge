@@ -83,6 +83,15 @@ Last green run: https://github.com/openlfcp/obsidian/actions/runs/50845229220 (m
 bridge_run 50842559706 from bridge main 1283e3d, 2026-12-21): SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON,
 SMOKE-TURN-OFF-ON and SMOKE-REMOVE are `pass` in its L6 report.
 
+## The verification steps
+
+STEP-01, STEP-02-03, STEP-04, STEP-05, STEP-06, STEP-07-09, STEP-10 and STEP-12 (E-054.5.1, T§5 steps 1–12) are the
+L3 steps of `scenarios.l3.test.ts` on the installed app: P (the test LFCP client) edits the Task of a bound section, the
+person app (`scripts/l3/person`, whose `show` also reports the due date, its time and the URL field) edits the reminder, and
+each step waits on the other side through public reads only (the CLI's `links`, P's replica, the person). Each
+`scripts/e2e/scenarios/STEP-*.sh` runs the one test of `smoke.l6.test.ts` named after it. They run before SMOKE-UPDATE.
+Step 11 (the card's URL field) is manual (H-5); T§5 steps after 12 belong to later parts of E-054.5.
+
 ## One report over every SMOKE-* ID
 
 `scripts/e2e/consolidate-smoke.mjs` merges the stand's `l6-report.json` with the obsidian native harness's

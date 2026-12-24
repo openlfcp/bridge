@@ -14,7 +14,7 @@ import { openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addToRoster, autoApproveSection, createPairingSession } from "@openlfcp/client";
 import { fromHex, generateObjectId, type ResourceId, toBase64url, toHex } from "@openlfcp/core";
-import { createTask } from "@openlfcp/shared-objects";
+import { createTask, setTitle } from "@openlfcp/shared-objects";
 import { SECTIONS_PROFILE_ID } from "@openlfcp/shared-objects/sections";
 import type { ServiceControlIntent } from "@openlfcp/shared-objects/service-control";
 import { openNodeInstallation } from "@openlfcp/storage-node";
@@ -113,6 +113,7 @@ async function bound(o: {
   beforeTurnOn?: () => void;
   on?: boolean;
 }) {
+  const known = new Set(bindingStates().keys());
   const P = await openNodeInstallation(join(plugin, "root"));
   const principal = P.installation.signer.descriptor.principalId;
   const C = fromHex(readFileSync(join(plugin, "c.txt"), "utf8")) as ResourceId;
@@ -167,7 +168,7 @@ async function bound(o: {
     const added = await addToRoster({ ...P.flow, resource: X, url });
     expect(["added", "present"]).toContain(added.kind);
 
-    const ask = async (op: string, args: Record<string, unknown> = {}) => {
+    const ask = async (op: string, args: Record<string, unknown> = {}, generation?: number) => {
       const rid = uuid7();
       const intent: ServiceControlIntent = {
         intent: "request.create",
@@ -175,10 +176,12 @@ async function bound(o: {
         request: {
           op,
           binding: toBase64url(X),
+          ...(generation === undefined ? {} : { generation }),
           args,
           client: { app: "0.6.0", protocol: 1 },
           at: iso(),
-        },
+          // A binding-scoped op (remove) names the binding's generation (SERVICE-CONTROL §6.1).
+        } as never,
       };
       expect(await rootC.commit([intent], `l6:${uuid7()}`)).not.toMatchObject({
         kind: "rejected",
@@ -188,7 +191,7 @@ async function bound(o: {
     const event = (rid: string) => rootC.state()?.events[rid];
     const shown = () =>
       rootC.state()?.bindings[toBase64url(X)] as
-        | { state?: string; preview?: { id?: string; planHash?: string } }
+        | { state?: string; generation?: number; preview?: { id?: string; planHash?: string } }
         | undefined;
 
     // P toggles X on: the pairing of X with the bridge, approved without the human.
@@ -222,7 +225,29 @@ async function bound(o: {
       await waitFor("turn-on applied", () => event(turnOn)?.state === "applied", 180_000);
       await waitFor("P sees on", () => shown()?.state === "on", 60_000);
     }
-    return { rootC, X, addTask, ids, stop };
+    /**
+     * Remove from Reminders (acknowledged): the binding is removed and its slot (at most 8) is free
+     * again. The op itself is applied only once the plugin revokes the section's Principal, which
+     * the test client does not do, so the binding's state in `status` is what is waited for.
+     */
+    const remove = async () => {
+      const binding = [...bindingStates().keys()].find((id) => !known.has(id));
+      const rid = await ask("remove", { ack: true }, shown()?.generation ?? 0);
+      try {
+        await waitFor(
+          "the binding removed",
+          () => {
+            const state = binding === undefined ? undefined : bindingStates().get(binding);
+            return state === undefined || state === "removed";
+          },
+          120_000,
+        );
+      } catch (e) {
+        console.log(JSON.stringify(event(rid)), cli("status").out);
+        throw e;
+      }
+    };
+    return { rootC, X, addTask, commitX, hostP, ids, remove, stop };
   } catch (e) {
     console.log(JSON.stringify(rootC.state()?.events));
     await stop();
@@ -539,7 +564,10 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         };
         // A new Task starts a pass; the decisions go in while that pass is in flight: its reminder
         // is written, its link is not journaled yet.
-        const more = w.addTask("Serial two");
+        // Several Tasks, so that passes are in flight for longer than one poll of the database.
+        const more = (async () => {
+          for (const n of ["two", "three", "four", "five", "six"]) await w.addTask(`Serial ${n}`);
+        })();
         const db = join(process.env.E2E_DATA as string, "bridge.sqlite");
         const sql = (q: string): string =>
           execFileSync("sqlite3", ["-readonly", db, q], { encoding: "utf8" }).trim();
@@ -547,13 +575,19 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         // taken ahead of that check: a finalization after it came after the decisions started.
         let before = "";
         let second = "";
-        await waitFor("the second Task's create intent in flight", () => {
+        // Polled with a short yield: the event loop must run addTask and the host's sync timer, and
+        // a pass's create intent is open for a few hundred ms at most.
+        const polled = Date.now() + 120_000;
+        while (second === "") {
+          if (Date.now() > polled) {
+            throw new Error("timed out waiting for a create intent in flight");
+          }
           before = new Date().toISOString();
           second = sql(
             `SELECT task_id FROM intents WHERE direction = 'to_apple' AND kind = 'create' AND finalized_at IS NULL AND task_id <> '${task}' ORDER BY created_at DESC LIMIT 1`,
           );
-          return second !== "";
-        });
+          if (second === "") await new Promise((r) => setTimeout(r, 20));
+        }
         const results = await Promise.all([
           cliAsync("quarantine", "accept", intent),
           cliAsync("quarantine", "accept", intent),
@@ -649,6 +683,235 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       expect(
         count("key = 'safe_mode.off' AND json_extract(params_json, '$.by') = 'support CLI'"),
       ).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  // E-054.5.1, STEP-01..STEP-12 of verification-run.md (T§5) at L6: the same steps as the L3 tests of
+  // scenarios.l3.test.ts, now with the installed app. The test LFCP client P edits the Tasks, the person
+  // app edits Reminders, the app is only read through the CLI. Steps 11 (the card's URL field, manual H-5)
+  // and every step past 12 are not in this range.
+  describe("verification steps 1-12", () => {
+    type Seen = {
+      title: string;
+      notes: string;
+      priority: number;
+      alarms: number[];
+      completed: boolean;
+      completionDate: string | null;
+      due: string | null;
+      time: string | null;
+      url: string | null;
+    };
+    /** Section "A" (due 2026-11-12) in a bound section: its reminder, and what each side shows. */
+    async function linked(section: string) {
+      const w = await bound({ section, tasks: [["A", "2026-11-12"]] });
+      const task = w.ids[0] as string;
+      const list = (((await person("lists")).lists ?? []) as { id: string; title: string }[]).find(
+        (l) => l.title.includes(section),
+      );
+      if (list === undefined) throw new Error(`no verification list for ${section}`);
+      await waitFor(
+        "the Task linked",
+        () => cli("links").out.includes(`${task}  linked `),
+        180_000,
+      );
+      const reminders = async () =>
+        ((await person("reminders", list.id)).reminders ?? []) as { id: string; title: string }[];
+      const find = async (title: string) => {
+        let id = "";
+        await waitFor(
+          `the reminder "${title}"`,
+          async () => {
+            id = (await reminders()).find((r) => r.title === title)?.id ?? "";
+            return id !== "";
+          },
+          180_000,
+        );
+        return id;
+      };
+      const show = async (id: string) => (await person("show", id)) as unknown as Seen;
+      /** Waits until the reminder shows what `ok` wants. */
+      const until = async (what: string, id: string, ok: (r: Seen) => boolean) =>
+        waitFor(what, async () => ok(await show(id)), 180_000);
+      const now = (t = task) => w.hostP.replica(w.X)?.task(t)?.task;
+      const lfcp = (
+        what: string,
+        ok: (t: NonNullable<ReturnType<typeof now>>) => boolean,
+        t = task,
+      ) =>
+        waitFor(
+          what,
+          () => {
+            const x = now(t);
+            return x !== undefined && ok(x);
+          },
+          180_000,
+        );
+      const edit = (intent: unknown) => w.commitX(intent as Record<string, unknown>);
+      const rename = (title: string) =>
+        edit(setTitle(now() as NonNullable<ReturnType<typeof now>>, title).intent);
+      const id = await find("A");
+      return { w, task, list, find, show, until, now, lfcp, edit, rename, id };
+    }
+    const failure = async (
+      w: { remove: () => Promise<void>; stop: () => Promise<void> },
+      e: unknown,
+    ): Promise<never> => {
+      console.log(cli("status").out, cli("links").out);
+      await w.remove().catch(() => undefined);
+      await w.stop();
+      throw e;
+    };
+
+    it("STEP-01: a due Task becomes a reminder: date without time, link linked", async () => {
+      const { w, show, id, task } = await linked("Step 01");
+      try {
+        const r = await show(id);
+        expect(r.due).toBe("2026-11-12");
+        expect(r.time).toBeNull();
+        expect(r.url).toMatch(/^lfcp:\/\/task\//);
+        expect(cli("links").out).toContain(`${task}  linked `);
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-02-03: a rename goes both ways", async () => {
+      const { w, show, until, lfcp, rename, id, task } = await linked("Step 02-03");
+      try {
+        await rename("From LFCP");
+        await until("the title from LFCP", id, (r) => r.title === "From LFCP");
+        await person("edit", id, "title=From Reminders");
+        await lfcp("the title in LFCP", (t) => t.title === "From Reminders", task);
+        expect((await show(id)).title).toBe("From Reminders");
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-04: a time, alarm and note in Reminders: LFCP's due stays a date", async () => {
+      const { w, show, until, lfcp, now, id, task } = await linked("Step 04");
+      try {
+        await person("edit", id, "time=18:30", "alarm=3600", "notes=bring the keys");
+        await until("the time, the alarm and the note", id, (r) => r.time === "18:30");
+        // The title proves a pass read the reminder with its new fields.
+        await person("edit", id, "title=Seen");
+        await lfcp("the pass after the edit", (t) => t.title === "Seen", task);
+        expect(now()?.due).toBe("2026-11-12");
+        const r = await show(id);
+        expect([r.time, r.alarms.length, r.notes]).toEqual(["18:30", 1, "bring the keys"]);
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-05: a date moved in Reminders moves the Task's due", async () => {
+      const { w, lfcp, id, task } = await linked("Step 05");
+      try {
+        await person("edit", id, "due=2026-11-14");
+        await lfcp("the new due", (t) => t.due === "2026-11-14", task);
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-06: a rename in LFCP keeps the reminder's time, alarm and note", async () => {
+      const { w, show, until, rename, id } = await linked("Step 06");
+      try {
+        await person("edit", id, "time=18:30", "alarm=3600", "notes=bring the keys");
+        await until("the time", id, (r) => r.time === "18:30");
+        const before = await show(id);
+        await rename("Renamed");
+        await until("the new title", id, (r) => r.title === "Renamed");
+        const after = await show(id);
+        expect(after.time).toBe("18:30");
+        expect(after.alarms).toEqual(before.alarms);
+        expect(after.alarms).toHaveLength(1);
+        expect(after.notes).toBe("bring the keys");
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-07-09: priority, completion with its date, reopen", async () => {
+      const { w, show, until, lfcp, edit, now, id, task } = await linked("Step 07-09");
+      try {
+        // 7: high priority set in Reminders reaches LFCP.
+        await person("edit", id, "priority=1");
+        await lfcp("the priority", (t) => t.priority === "high", task);
+        // 8: completed in Reminders: done, with the day it was completed on.
+        await person("complete", id);
+        await lfcp("the Task done", (t) => t.status === "done", task);
+        const completedOn = (await show(id)).completionDate;
+        const t = new Date();
+        const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+        expect(completedOn).toBe(today);
+        expect(now()?.completion_date).toBe(completedOn);
+        // 9: reopened in LFCP: the reminder is open again.
+        await edit({ intent: "task.set_status", id: task, status: "todo" });
+        await until("the reminder reopened", id, (r) => !r.completed);
+        expect(now()?.status).toBe("todo");
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-10: a new reminder in the list becomes a Task", async () => {
+      const { w, list, now, task } = await linked("Step 10");
+      try {
+        await person("create", list.id, "Call mom", "2026-11-12");
+        let added = "";
+        await waitFor(
+          "the Task of the new reminder",
+          () => {
+            const tree = w.hostP.replica(w.X)?.tree().tree ?? [];
+            added =
+              tree.find((x) => x.depth === 0 && x.id !== task && now(x.id)?.title === "Call mom")
+                ?.id ?? "";
+            return added !== "";
+          },
+          180_000,
+        );
+        expect(now(added)?.due).toBe("2026-11-12");
+        await waitFor(
+          "the new Task linked",
+          () => cli("links").out.includes(`${added}  linked `),
+          180_000,
+        );
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
+    });
+
+    it("STEP-12: a cancelled Task completes its reminder and stays cancelled", async () => {
+      const { w, until, lfcp, edit, rename, now, id, task } = await linked("Step 12");
+      try {
+        await edit({ intent: "task.cancel", id: task });
+        await until("the reminder completed", id, (r) => r.completed);
+        // A later pass must not undo it: the rename in LFCP comes back to the reminder.
+        await rename("Cancelled A");
+        await until("a pass after the cancel", id, (r) => r.title === "Cancelled A");
+        await lfcp("the Task still cancelled", (t) => t.status === "cancelled", task);
+        expect(now()?.status).toBe("cancelled");
+      } catch (e) {
+        return failure(w, e);
+      }
+      await w.remove();
+      await w.stop();
     });
   });
 });
