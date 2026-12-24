@@ -999,7 +999,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       );
     }
     /** Every card button the guards of these steps show. */
-    const GUARD_BUTTONS = ["OK", "Stop syncing them", "Yes, they were removed", "Sync them"];
+    // A count-drop card comes with the mass-unlink card: it is answered first.
+    const GUARD_BUTTONS = ["Yes, they were removed", "Sync them", "Stop syncing them", "OK"];
     const state = (task: string) =>
       new RegExp(`${task}  (\\S+(?: \\(\\S+\\))?)  `).exec(cli("links").out)?.[1];
 
