@@ -766,10 +766,17 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       return { w, task, list, find, reminders, show, until, now, lfcp, edit, rename, id };
     }
     const failure = async (
-      w: { remove: () => Promise<void>; stop: () => Promise<void> },
+      w: Pick<Awaited<ReturnType<typeof bound>>, "rootC" | "remove" | "stop">,
       e: unknown,
     ): Promise<never> => {
       console.log(cli("status").out, cli("links").out);
+      console.log(cli("log", "--limit", "60").out);
+      try {
+        console.log(ax("menu", BID));
+      } catch (m) {
+        console.log(`menu: ${String(m)}`);
+      }
+      console.log(JSON.stringify(w.rootC.state()?.questions));
       await w.remove().catch(() => undefined);
       await w.stop();
       throw e;
@@ -961,10 +968,10 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       buttons: readonly string[],
       held: () => void = () => undefined,
     ) {
-      const open = () =>
-        Object.values(w.rootC.state()?.questions ?? {}).filter((q) => q.resolved === undefined);
+      const questions = () => Object.entries(w.rootC.state()?.questions ?? {});
+      const open = () => questions().filter(([, q]) => q.resolved === undefined);
       await waitFor("an open question in C", () => open().length > 0, 300_000);
-      const openBefore = open().length;
+      const answering = open().map(([id]) => id);
       held(); // nothing syncs for the binding until the question is answered
       await pauseSyncing();
       await resumeSyncing();
@@ -984,7 +991,12 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       );
       ax("menu", BID, pressed);
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
-      await waitFor("a question resolved in C", () => open().length < openBefore, 120_000);
+      // (A new card may be raised at once: the count of open ones is not the test.)
+      await waitFor(
+        "a question resolved in C",
+        () => questions().some(([id, q]) => answering.includes(id) && q.resolved !== undefined),
+        120_000,
+      );
     }
     /** Every card button the guards of these steps show. */
     const GUARD_BUTTONS = ["OK", "Stop syncing them", "Yes, they were removed", "Sync them"];
@@ -1145,7 +1157,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(await reminders()).toHaveLength(2);
       } catch (e) {
         // The next scenarios need the app: the CLI starts it again if the test left it quit.
-        cli("status");
+        console.log(cli("status").out);
         return failure(w, e);
       }
       await w.remove();
