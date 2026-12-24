@@ -92,10 +92,25 @@ each step waits on the other side through public reads only (the CLI's `links`, 
 `scripts/e2e/scenarios/STEP-*.sh` runs the one test of `smoke.l6.test.ts` named after it. They run before SMOKE-UPDATE.
 Step 11 (the card's URL field) is manual (H-5); T§5 steps after 12 belong to later parts of E-054.5.
 
-## One report over every SMOKE-* ID
+## One report over every L6 ID
 
 `scripts/e2e/consolidate-smoke.mjs` merges the stand's `l6-report.json` with the obsidian native harness's
-`l6-results/` (artifact `native-macos-15-*`) into one report over all 17 SMOKE-* IDs of `scenarios-v1-auto.json`; each row
-cites the run it came from, and a missing ID stays `missing` (exit 0 only when all pass). The stand's own rows win; the
-obsidian rows fill only the four IDs the stand reports `missing`. The report of E-054.4.5 is
-`docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50984377645 on d43cb96, obsidian run 50845229220).
+`l6-results/` (artifact `native-macos-15-*`) into one report over every ID of `scenarios-v1-auto.json` whose levels
+include L6 (STEP-*, SMOKE-*, GATE-PREVIEW; selected by level, not by prefix). Each row cites the run it came from, and
+a missing ID stays `missing`. The stand's own rows win; the obsidian rows fill only the IDs the stand does not report
+(SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON, SMOKE-TURN-OFF-ON, SMOKE-REMOVE). The report records both run links and the Dev
+candidate (`manifestSha256` and `artifactSliceId`) of each run: the bridge report carries them, the obsidian results
+dir carries them in `candidate.json`. The script exits 0 only when every ID is `pass` and both runs used the same
+candidate; `known-failing`, `skipped`, a missing ID, a missing candidate identity or different candidates fail it.
+Tests: `scripts/test/consolidate-l6.test.ts`.
+
+### S06-* at L2 and L3 only for 0.6
+
+Owner decision of 2026-12-24: for release 0.6 the 13 S06-* IDs stay at L2 and L3 (both still mandatory and
+unchanged); their L6 coverage is deferred to the next phase, so `scenarios-v1-auto.json` no longer lists L6 for them
+(the version string is unchanged: the list has no rule for bumping it, and no ID was added or removed). The
+consolidated report lists them under `deferredFromL6` with status `deferred`, so the gap is visible and is never
+reported as `pass`.
+
+The report of E-054.4.5, `docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50984377645 on d43cb96,
+obsidian run 50845229220), predates this and covers the SMOKE-* IDs only.
