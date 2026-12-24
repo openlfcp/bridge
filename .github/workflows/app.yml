@@ -6,8 +6,14 @@ name: app
 # (scripts/app/check-app.sh). Notarization and Developer ID are the release chain (E-052).
 # Updates (E-056): the L5 update N → N+1 with Sparkle (scripts/app/update-test.sh), and automatic
 # updates in the package only after the mixed-versions workflow (T§3) was green.
+# A branch is checked by its pull request (a push to a PR branch would run every job twice), main by
+# push; a branch without a pull request: workflow_dispatch on that ref. On a pull request the
+# multi-runner jobs (update, package-check) run on macos-15 (arm64) only; main and
+# workflow_dispatch run macos-15-intel too.
 on:
+  workflow_dispatch:
   push:
+    branches: [main]
     paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
   pull_request:
     paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
@@ -161,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -267,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-15"]' || '["macos-15","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

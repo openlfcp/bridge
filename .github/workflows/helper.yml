@@ -1,7 +1,11 @@
 name: helper
 
+# A branch is checked by its pull request (a push to a PR branch would run both jobs twice), main by
+# push; a branch without a pull request: workflow_dispatch on that ref.
 on:
+  workflow_dispatch:
   push:
+    branches: [main]
     paths: ["helper/**", "packages/reminders/**", "packages/transport-eventkit/**", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", "tsconfig*.json", "vitest.config.ts", ".github/workflows/helper.yml"]
   pull_request:
     paths: ["helper/**", "packages/reminders/**", "packages/transport-eventkit/**", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", "tsconfig*.json", "vitest.config.ts", ".github/workflows/helper.yml"]
