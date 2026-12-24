@@ -20,7 +20,7 @@ import type { ServiceControlIntent } from "@openlfcp/shared-objects/service-cont
 import { openNodeInstallation } from "@openlfcp/storage-node";
 import { describe, expect, it } from "vitest";
 import { SectionHost } from "../src/index.js";
-import { person } from "./support/eventkit.js";
+import { person as personOnce } from "./support/eventkit.js";
 import { waitFor } from "./support/server.js";
 import { connectHost, hostC, iso, type Line } from "./support/test-host.js";
 
@@ -30,6 +30,17 @@ const plugin = join(process.env.E2E_WORK ?? "", "plugin");
 const BID = "org.openlfcp.bridge";
 const ax = (...a: string[]) =>
   execFileSync(process.env.E2E_AX as string, a, { encoding: "utf8", timeout: 90_000 });
+/** The person app, retried when `open -W` loses the app it just started (a launch race on the runner). */
+async function person(...args: string[]): Promise<Record<string, unknown>> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await personOnce(...args);
+    } catch (e) {
+      if (attempt >= 4 || !/Unable to block on applications/.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
 let n = Date.now() % 1e12;
 const uuid7 = () => `0196f2a0-0000-7000-8000-${String(++n).padStart(12, "0")}`;
 
@@ -953,6 +964,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       const open = () =>
         Object.values(w.rootC.state()?.questions ?? {}).filter((q) => q.resolved === undefined);
       await waitFor("an open question in C", () => open().length > 0, 300_000);
+      const openBefore = open().length;
       held(); // nothing syncs for the binding until the question is answered
       await pauseSyncing();
       await resumeSyncing();
@@ -971,7 +983,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         240_000,
       );
       ax("menu", BID, pressed);
-      await waitFor("the question resolved in C", () => open().length === 0, 120_000);
+      // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
+      await waitFor("a question resolved in C", () => open().length < openBefore, 120_000);
     }
     /** Every card button the guards of these steps show. */
     const GUARD_BUTTONS = ["OK", "Stop syncing them", "Yes, they were removed", "Sync them"];
@@ -1053,7 +1066,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           [b1, b2, b3, b4].every((t) => state(t as string)?.startsWith("task_gone") === true);
         await answerFromMenu(w, GUARD_BUTTONS);
         // A count drop may come with the mass unlink: a second card is answered the same way.
-        for (let i = 0; i < 2 && !four(); i++) {
+        for (let i = 0; i < 3 && !four(); i++) {
           await new Promise((r) => setTimeout(r, 45_000));
           if (!four()) await answerFromMenu(w, GUARD_BUTTONS);
         }
@@ -1131,6 +1144,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect((await show(id)).title).toBe("Back in LFCP");
         expect(await reminders()).toHaveLength(2);
       } catch (e) {
+        // The next scenarios need the app: the CLI starts it again if the test left it quit.
+        cli("status");
         return failure(w, e);
       }
       await w.remove();
