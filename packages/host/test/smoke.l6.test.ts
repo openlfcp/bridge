@@ -1000,7 +1000,10 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       several = false,
     ) {
       const questions = () => Object.entries(w.rootC.state()?.questions ?? {});
-      const open = () => questions().filter(([, q]) => q.resolved === undefined);
+      // A card ends resolved by its answer, or superseded by an answer given outside C (the CLI).
+      const ended = (q: { resolved?: unknown; superseded?: { by?: string } }) =>
+        q.resolved !== undefined || q.superseded?.by === "answered";
+      const open = () => questions().filter(([, q]) => !ended(q));
       await waitFor("an open question in C", () => open().length > 0, 300_000);
       const answering = open().map(([id]) => id);
       held(); // nothing syncs for the binding until the question is answered
@@ -1047,7 +1050,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       // (`resume --accept`), the way a person at a terminal would.
       if (several) {
         const resolved = () =>
-          questions().some(([id, q]) => answering.includes(id) && q.resolved !== undefined);
+          questions().some(([id, q]) => answering.includes(id) && ended(q));
         const settled = await waitFor("an answer to a card", resolved, 60_000).then(
           () => true,
           () => false,
@@ -1066,7 +1069,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       // (A new card may be raised at once: the count of open ones is not the test.)
       await waitFor(
         "a question resolved in C",
-        () => questions().some(([id, q]) => answering.includes(id) && q.resolved !== undefined),
+        () => questions().some(([id, q]) => answering.includes(id) && ended(q)),
         120_000,
       );
     }
