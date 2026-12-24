@@ -90,7 +90,14 @@ L3 steps of `scenarios.l3.test.ts` on the installed app: P (the test LFCP client
 person app (`scripts/l3/person`, whose `show` also reports the due date, its time and the URL field) edits the reminder, and
 each step waits on the other side through public reads only (the CLI's `links`, P's replica, the person). Each
 `scripts/e2e/scenarios/STEP-*.sh` runs the one test of `smoke.l6.test.ts` named after it. They run before SMOKE-UPDATE.
-Step 11 (the card's URL field) is manual (H-5); T§5 steps after 12 belong to later parts of E-054.5.
+Step 11 (the card's URL field) is manual (H-5).
+
+E-054.5.2 adds STEP-13, STEP-14-16-19, STEP-17-18, STEP-20, STEP-21, STEP-22 and STEP-23 the same way. The guards of
+14–16 and 19 are answered at the status item's menu (the card's button, as in SMOKE-QUESTION-ANSWER), not with
+`resume --accept`; 17–18 use Pause syncing / Resume syncing; 20 quits the app from the menu and lets the CLI start it again;
+21 edits both sides while syncing is paused; 22 arms `certification-test fault lose-next-write-answer` and accepts the
+quarantined intent with the support CLI; 23 sets a daily repeat with the person app. Every STEP ID of T§5 steps 1–23 is
+automated except step 11.
 
 ## One report over every SMOKE-* ID
 
