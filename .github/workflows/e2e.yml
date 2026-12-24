@@ -17,6 +17,9 @@ on:
         description: "runner label to install and check on (macos-15, macos-15-intel, macos-26)"
         required: false
         default: macos-15
+      scenarios:
+        description: "scenario IDs to run instead of SCENARIOS (a debugging run; the report then misses the others)"
+        required: false
   push:
     paths: [".github/workflows/e2e.yml", "scripts/e2e/**", "scripts/scenarios/**", "scenarios/**", "scripts/app/ax*", "scripts/l3/**", "packages/host/test/smoke.l6.test.ts", "packages/host/test/support/**"]
 
@@ -84,7 +87,9 @@ jobs:
           gh run download "$run" --name release-dry-run --dir "$RUNNER_TEMP/dist"
           ls -l "$RUNNER_TEMP/dist"
       - name: Install, start, scenarios, L6 report
-        run: scripts/e2e/stand.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/e2e" $SCENARIOS
+        env:
+          PICKED: ${{ inputs.scenarios }}
+        run: scripts/e2e/stand.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/e2e" ${PICKED:-$SCENARIOS}
       # The verdict by the shared rule, from the result files the stand wrote.
       - name: verdict.mjs (L6)
         if: always()
