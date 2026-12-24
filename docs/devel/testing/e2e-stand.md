@@ -100,7 +100,9 @@ include L6 (STEP-*, SMOKE-*, GATE-PREVIEW; selected by level, not by prefix). Ea
 a missing ID stays `missing`. The stand's own rows win; the obsidian rows fill only the IDs the stand does not report
 (SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON, SMOKE-TURN-OFF-ON, SMOKE-REMOVE). The report records both run links and the Dev
 candidate (`manifestSha256` and `artifactSliceId`) of each run: the bridge report carries them, the obsidian results
-dir carries them in `candidate.json`. The script exits 0 only when every ID is `pass` and both runs used the same
+dir carries them in `candidate.json` when present; otherwise pass `--obsidian-manifest <artifact-manifest.json>`, the
+signed manifest of the release run that native.yml's `bridge_run` selected (the artifact that run installs; native.yml
+uploads only the per-ID `<ID>.json` files), and the identity is derived from it for the bridge report's arch. The script exits 0 only when every ID is `pass` and both runs used the same
 candidate; `known-failing`, `skipped`, a missing ID, a missing candidate identity or different candidates fail it.
 Tests: `scripts/test/consolidate-l6.test.ts`.
 

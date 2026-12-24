@@ -6,10 +6,13 @@
 // from. Nothing is invented: an ID neither run reports is `missing`.
 //
 //   consolidate-smoke.mjs --bridge-report <l6-report.json> --bridge-run <url> \
-//       --obsidian-results <l6-results dir> --obsidian-run <url> [--out <file>]
+//       --obsidian-results <l6-results dir> --obsidian-run <url> [--obsidian-manifest <artifact-manifest.json>] [--out <file>]
 //
-// The obsidian results dir holds <ID>.json files and candidate.json {manifestSha256, artifactSliceId}:
-// the Dev candidate that run installed. The bridge report carries the same two fields.
+// The obsidian results dir holds <ID>.json files ({id, status, evidence}, as native.yml uploads them).
+// The Dev candidate that run installed ({manifestSha256, artifactSliceId}) comes from candidate.json in that
+// dir when present, else from --obsidian-manifest: the signed artifact-manifest.json of the release run that
+// native.yml's bridge_run selected (the artifact it installs), read for the bridge report's arch.
+// The bridge report carries the same two fields.
 // Exit 0 only when every L6 ID is `pass` and both runs used the same Dev candidate. S06-* IDs are
 // not at L6 for 0.6 (owner decision, 2026-12-24); the report lists them as `deferred`, never `pass`.
 
@@ -18,6 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { AUTO_LIST, required } from "../scenarios/verdict.mjs";
+import { manifestFacts } from "./l6.mjs";
 
 const readJson = (f) => JSON.parse(readFileSync(f, "utf8"));
 const identity = (c) =>
@@ -83,13 +87,14 @@ export function consolidate({
   };
 }
 
-function main() {
+async function main() {
   const { values: a } = parseArgs({
     options: {
       "bridge-report": { type: "string" },
       "bridge-run": { type: "string" },
       "obsidian-results": { type: "string" },
       "obsidian-run": { type: "string" },
+      "obsidian-manifest": { type: "string" },
       out: { type: "string" },
     },
   });
@@ -102,12 +107,16 @@ function main() {
       return undefined;
     }
   };
+  const bridge = readJson(a["bridge-report"]);
+  const obsidianCandidate =
+    tryJson(join(a["obsidian-results"], "candidate.json")) ??
+    (a["obsidian-manifest"] ? await manifestFacts(a["obsidian-manifest"], bridge.arch) : undefined);
   const report = consolidate({
     list: readJson(AUTO_LIST),
-    bridge: readJson(a["bridge-report"]),
+    bridge,
     bridgeRun: a["bridge-run"],
     obsidianRow: (id) => tryJson(join(a["obsidian-results"], `${id}.json`)),
-    obsidianCandidate: tryJson(join(a["obsidian-results"], "candidate.json")),
+    obsidianCandidate,
     obsidianRun: a["obsidian-run"],
   });
   const text = `${JSON.stringify(report, null, 2)}\n`;
@@ -117,4 +126,4 @@ function main() {
   process.exit(report.verdict === "pass" ? 0 : 1);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

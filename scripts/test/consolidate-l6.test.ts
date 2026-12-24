@@ -2,10 +2,12 @@
 // runs, and fails on a missing or non-pass ID or on different Dev candidates. S06-* are deferred.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { canonicalJson } from "../../packages/host/src/artifact/manifest.js";
 import { consolidate } from "../e2e/consolidate-smoke.mjs";
 import { AUTO_LIST, required, type ScenarioList } from "../scenarios/verdict.mjs";
 
@@ -94,39 +96,65 @@ describe("consolidate", () => {
 describe("consolidate-smoke.mjs", () => {
   const tmp = mkdtempSync(join(tmpdir(), "lfcp-cons-"));
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  const arch = "arm64";
+  const manifestOf = (shell: string) => ({ manifest: { slices: { [arch]: { shell } } } });
+  const sha = (shell: string) =>
+    createHash("sha256")
+      .update(canonicalJson(manifestOf(shell).manifest))
+      .digest("hex");
+  const slice = "b".repeat(40);
 
-  it("exits 0 on all pass and 1 when a result is missing", () => {
-    const dir = join(tmp, "obs");
-    mkdirSync(dir);
-    for (const id of native) writeFileSync(join(dir, `${id}.json`), JSON.stringify(ok(id)));
-    writeFileSync(join(dir, "candidate.json"), JSON.stringify(cand));
-    const rep = join(tmp, "l6-report.json");
-    const bridge = (drop?: string) => ({
-      scenariosVersion: list.version,
-      ...cand,
-      results: l6.filter((id) => !native.includes(id) && id !== drop).map(ok),
-    });
-    const go = () =>
-      spawnSync(
-        process.execPath,
-        [
-          join(import.meta.dirname, "../e2e/consolidate-smoke.mjs"),
-          "--bridge-report",
-          rep,
-          "--bridge-run",
-          "u1",
-          "--obsidian-results",
-          dir,
-          "--obsidian-run",
-          "u2",
-          "--out",
-          join(tmp, "out.json"),
-        ],
-        { encoding: "utf8" },
-      );
+  // native.yml uploads only <ID>.json per scenario: no candidate.json.
+  const obsDir = join(tmp, "obs");
+  mkdirSync(obsDir);
+  for (const id of native) writeFileSync(join(obsDir, `${id}.json`), JSON.stringify(ok(id)));
+  const rep = join(tmp, "l6-report.json");
+  const bridge = (drop?: string) => ({
+    scenariosVersion: list.version,
+    arch,
+    manifestSha256: sha(slice),
+    artifactSliceId: slice,
+    results: l6.filter((id) => !native.includes(id) && id !== drop).map(ok),
+  });
+  const go = (manifest?: string) => {
+    const args = [
+      join(import.meta.dirname, "../e2e/consolidate-smoke.mjs"),
+      "--bridge-report",
+      rep,
+      "--bridge-run",
+      "u1",
+      "--obsidian-results",
+      obsDir,
+      "--obsidian-run",
+      "u2",
+      "--out",
+      join(tmp, "out.json"),
+    ];
+    if (manifest) args.push("--obsidian-manifest", manifest);
+    return spawnSync(process.execPath, args, { encoding: "utf8" });
+  };
+  const manifestFile = (shell: string) => {
+    const f = join(tmp, `manifest-${shell.slice(0, 4)}.json`);
+    writeFileSync(f, JSON.stringify(manifestOf(shell)));
+    return f;
+  };
+
+  it("derives the obsidian candidate from the release manifest: 0 on all pass, 1 on a missing ID", () => {
     writeFileSync(rep, JSON.stringify(bridge()));
-    expect(go().status).toBe(0);
+    expect(go(manifestFile(slice)).status).toBe(0);
+    const out = JSON.parse(readFileSync(join(tmp, "out.json"), "utf8"));
+    expect(out.candidates.obsidian).toEqual({ manifestSha256: sha(slice), artifactSliceId: slice });
     writeFileSync(rep, JSON.stringify(bridge("STEP-01")));
-    expect(go().status).toBe(1);
+    expect(go(manifestFile(slice)).status).toBe(1);
+  });
+
+  it("fails when the manifest names another candidate or no manifest is given", () => {
+    writeFileSync(rep, JSON.stringify(bridge()));
+    const other = go(manifestFile("c".repeat(40)));
+    expect(other.status).toBe(1);
+    expect(other.stderr).toMatch(/different Dev candidates/);
+    const none = go();
+    expect(none.status).toBe(1);
+    expect(none.stderr).toMatch(/no Dev candidate identity/);
   });
 });
