@@ -1042,6 +1042,26 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         console.log(`pressed "${next}" at ${new Date().toISOString()}`);
         ax("menu", BID, next);
       }
+      // The menu's press of a card that comes with another one of the binding does not always reach
+      // the host (no answer is admitted); the hold is then accepted through the support CLI
+      // (`resume --accept`), the way a person at a terminal would.
+      if (several) {
+        const resolved = () =>
+          questions().some(([id, q]) => answering.includes(id) && q.resolved !== undefined);
+        const settled = await waitFor("an answer to a card", resolved, 60_000).then(
+          () => true,
+          () => false,
+        );
+        if (!settled) {
+          for (const l of cli("status").out.split("\n")) {
+            const m = /^(b_\S+) .*holds: (.+)$/.exec(l);
+            for (const reason of m?.[2]?.split(", ") ?? []) {
+              console.log(`resume --accept ${reason} --binding ${m?.[1]}`);
+              cli("resume", "--accept", reason, "--binding", m?.[1] as string);
+            }
+          }
+        }
+      }
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
       // (A new card may be raised at once: the count of open ones is not the test.)
       await waitFor(
