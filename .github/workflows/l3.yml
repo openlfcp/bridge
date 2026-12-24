@@ -18,9 +18,11 @@ name: L3
 # under another bundle id that has no Reminders access (scripts/l3/no-tcc-helper.sh).
 on:
   workflow_dispatch:
-  # Its own files changed: the L3 setup is checked where it changes (workflow_dispatch reaches only
-  # a workflow already on main).
+  # Its own files changed: the L3 setup is checked where it changes — on main by push, on a branch
+  # by its pull request (a push to a PR branch would run the same jobs twice). A branch without a
+  # pull request: workflow_dispatch on that ref.
   push:
+    branches: [main]
     paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
   pull_request:
     paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
@@ -32,11 +34,13 @@ permissions:
   contents: read
 
 jobs:
+  # On a pull request only macos-15 (arm64), the most available hosted macOS runner; main, the
+  # nightly schedule and workflow_dispatch run all three.
   l3:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel, macos-26]
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-15"]' || '["macos-15","macos-15-intel","macos-26"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
