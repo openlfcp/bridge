@@ -87,7 +87,9 @@ function appDiagnostics(limit = 60): string {
   const logs = join(process.env.HOME ?? "", "Library/Logs/org.openlfcp.bridge");
   for (const f of ["shell.log", "host.log"]) {
     try {
-      parts.push(`-- ${f}\n${readFileSync(join(logs, f), "utf8").split("\n").slice(-25).join("\n")}`);
+      parts.push(
+        `-- ${f}\n${readFileSync(join(logs, f), "utf8").split("\n").slice(-25).join("\n")}`,
+      );
     } catch {
       // no such log
     }
@@ -1000,9 +1002,8 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       several = false,
     ) {
       const questions = () => Object.entries(w.rootC.state()?.questions ?? {});
-      // A card ends resolved by its answer, or superseded by an answer given outside C (the CLI).
-      const ended = (q: { resolved?: unknown; superseded?: { by?: string } }) =>
-        q.resolved !== undefined || q.superseded?.by === "answered";
+      // A card ends only by an answer pressed at the menu: no CLI fallback.
+      const ended = (q: { resolved?: unknown }) => q.resolved !== undefined;
       const open = () => questions().filter(([, q]) => !ended(q));
       await waitFor("an open question in C", () => open().length > 0, 300_000);
       const answering = open().map(([id]) => id);
@@ -1044,26 +1045,6 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         done.add(next);
         console.log(`pressed "${next}" at ${new Date().toISOString()}`);
         ax("menu", BID, next);
-      }
-      // The menu's press of a card that comes with another one of the binding does not always reach
-      // the host (no answer is admitted); the hold is then accepted through the support CLI
-      // (`resume --accept`), the way a person at a terminal would.
-      if (several) {
-        const resolved = () =>
-          questions().some(([id, q]) => answering.includes(id) && ended(q));
-        const settled = await waitFor("an answer to a card", resolved, 60_000).then(
-          () => true,
-          () => false,
-        );
-        if (!settled) {
-          for (const l of cli("status").out.split("\n")) {
-            const m = /^(b_\S+) .*holds: (.+)$/.exec(l);
-            for (const reason of m?.[2]?.split(", ") ?? []) {
-              console.log(`resume --accept ${reason} --binding ${m?.[1]}`);
-              cli("resume", "--accept", reason, "--binding", m?.[1] as string);
-            }
-          }
-        }
       }
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
       // (A new card may be raised at once: the count of open ones is not the test.)
@@ -1192,7 +1173,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
     });
 
     it("STEP-20: the host restarts: the same reminders, sync works again", async () => {
-      const { w, reminders, show, until, lfcp, rename, id, task, list } = await linked("Step 20");
+      const { w, reminders, show, lfcp, rename, id, task, list } = await linked("Step 20");
       try {
         await person("create", list.id, "Call mom", "2026-11-12");
         await waitFor(
@@ -1289,6 +1270,18 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
           },
           240_000,
         );
+        // The binding publishes the E19 needs-attention state to C.
+        const attention = () =>
+          (
+            w.rootC.state()?.bindings[toBase64url(w.X)] as
+              | { needsAttention?: { code?: string } | null }
+              | undefined
+          )?.needsAttention?.code;
+        await waitFor(
+          "needsAttention unknown_outcome in C",
+          () => attention() === "unknown_outcome",
+          120_000,
+        );
         // The helper saved the write: one reminder, renamed, no duplicate.
         await until("the renamed reminder", id, (r) => r.title === "Test 22 b");
         expect(await reminders()).toHaveLength(1);
@@ -1298,6 +1291,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(r.code).toBe(0);
         expect(r.out).toContain("accepted: title recorded as written");
         expect(cli("quarantine", "list").out).not.toContain(intent);
+        await waitFor("needsAttention cleared in C", () => attention() === undefined, 120_000);
         // The title syncs again.
         await rename("Test 22 c");
         await until("the title syncing", id, (r2) => r2.title === "Test 22 c");
