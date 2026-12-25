@@ -94,6 +94,8 @@ public_urls = ["ws://127.0.0.1:17410/v1/ws"]
 heartbeat_ms = 5000
 connections_per_ip_per_minute = 0
 hosts_per_ip_per_day = 0
+# The default of 20 resources per principal runs out after about 20 binds of the one stand.
+quota_resources_per_principal = 1000
 EOF
 "${LFCP_SERVER_BIN:?LFCP_SERVER_BIN: the reference server at server.lock}" --config "$WORK/server/server.toml" >"$WORK/server/server.log" 2>&1 &
 SERVER_PID=$!
