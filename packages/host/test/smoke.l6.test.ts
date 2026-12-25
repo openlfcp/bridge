@@ -1228,7 +1228,13 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         expect(await snapshot()).toEqual(before);
         // Step 2 again: a rename each way.
         await rename("After restart");
-        await until("the rename after the restart", id, (r) => r.title === "After restart");
+        // The restarted app reconnects its bindings a few at a time, a minute apart: the earlier
+        // scenarios' bindings come first.
+        await waitFor(
+          "the rename after the restart",
+          async () => (await show(id)).title === "After restart",
+          600_000,
+        );
         await person("edit", id, "title=Back in LFCP");
         await lfcp("the title back in LFCP", (t) => t.title === "Back in LFCP", task);
         expect((await show(id)).title).toBe("Back in LFCP");
