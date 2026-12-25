@@ -1026,6 +1026,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
       );
       console.log(`pressed "${pressed}" at ${new Date().toISOString()}`);
       ax("menu", BID, pressed);
+      console.log(`menu after "${pressed}":\n${menuLines().join("\n")}`);
       const done = new Set([pressed]);
       // Two holds of one binding: an answered one is consumed by a pass, and none runs while the other
       // stands. So every card is pressed first, then the answers are awaited.
@@ -1045,6 +1046,7 @@ describe.skipIf(skip !== undefined)("L6 smoke, the installed app", { timeout: 90
         done.add(next);
         console.log(`pressed "${next}" at ${new Date().toISOString()}`);
         ax("menu", BID, next);
+        console.log(`menu after "${next}":\n${menuLines().join("\n")}`);
       }
       // One card is answered; others raised by the same pass (a count drop) are answered by the caller.
       // (A new card may be raised at once: the count of open ones is not the test.)
