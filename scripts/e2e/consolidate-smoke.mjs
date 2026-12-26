@@ -25,7 +25,7 @@ import { manifestFacts } from "./l6.mjs";
 
 const readJson = (f) => JSON.parse(readFileSync(f, "utf8"));
 const identity = (c) =>
-  c && c.manifestSha256 && c.artifactSliceId ? `${c.manifestSha256}/${c.artifactSliceId}` : null;
+  c?.manifestSha256 && c.artifactSliceId ? `${c.manifestSha256}/${c.artifactSliceId}` : null;
 
 /** The consolidated report; `obsidianRow(id)` returns a result object or undefined. */
 export function consolidate({
