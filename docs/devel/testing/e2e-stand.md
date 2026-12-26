@@ -146,3 +146,16 @@ User flows (E-054.A2) and the L6 ID that covers each:
 | Turn off / on | SMOKE-TURN-OFF-ON | obsidian native |
 | Remove | SMOKE-REMOVE | obsidian native |
 | Update N to N+1 | SMOKE-UPDATE | bridge e2e |
+
+### E-054 acceptance
+
+**E-054.A1.** All 33 mandatory automatic L6 IDs are `pass` on macos-15 (15.8.3, arm64) on the Dev candidate: 15 `STEP-*`,
+17 `SMOKE-*` and 1 `GATE-*`. Known-failing is not applied. The report is
+[`docs/devel/reports/l6-final-consolidated.json`](../reports/l6-final-consolidated.json) (verdict `pass`, `problems`
+empty); the runs are bridge [51927310008](https://github.com/openlfcp/bridge/actions/runs/51927310008) and obsidian
+[51927313797](https://github.com/openlfcp/obsidian/actions/runs/51927313797), both `success`. The 13 `S06-*` IDs are not
+part of the L6 set for 0.6 by the owner decision of 2026-12-24; they are covered at L2 and L3.
+
+**E-054.A2.** Connect, section, question (with the answer from the menu), turn off, remove and update N to N+1 are
+covered by the flow table above, and each is `pass` in this run. The final run consists of two workflow runs (bridge
+e2e and obsidian native) on the same Dev candidate: both report the same `manifestSha256` and `artifactSliceId`.
