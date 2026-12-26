@@ -101,6 +101,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `docs/devel/test-host.md` | the test host (E-025a.3): the host on the fake Reminders account for other repositories' L2 tests — arguments, the ready line, connect over IPC, SIGTERM, packing and pinning it by commit |
 | `docs/devel/testing/c-year.md` | the synthetic year of `C` (E-030, T§3): what it writes, the four measures of A§3.5, `pnpm c-year`, the nightly job |
 | `docs/devel/testing/e2e-stand.md` | the L6 e2e stand (`e2e.yml`): DMG install, TCC row, launchd, GATE-PREVIEW, `certification-test on`, the L6 report, how to add a scenario |
+| `docs/devel/testing/certify.md` | the `certify.yml` workflow: reports, the Intel `v1-intel` set, the public manifest and its environment, page lists, image watch, the packaged support smoke map (E-055) |
 | `docs/devel/testing/helper-live-checklist.md` | the live EventKit check of the helper (TCC, `live-check.mjs`, `sign-dev.sh`), linked to the R-001 live run |
 | `docs/devel/testing/verification-run.md` | the 23-step verification scenario (R-023): what CI runs (T§5), what stays with a person (T§6), the expected result of every step, and how to reproduce a step by hand |
 | `docs/devel/plans/e-032.2-split.md` | the proposed split of E-032.2 (pair-section) into reviewable parts, by commit |
@@ -138,6 +139,7 @@ SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 | `scripts/app/check-app.sh`, `scripts/app/check-no-test-hooks.sh` | T§2 L5 on the packaged app where it lies: Info.plist, universal Mach-O loadable on 15.0, signature and entitlements, Node and ABI, no test hooks, `bridge.mjs --self-test` |
 | `scripts/release/artifact-manifest.mjs` | the artifact manifest (A§9.1): `keygen`, `build` after the staple, `cdhashes` before/after, `check` of a bundle against it |
 | `scripts/release/l5-identity.sh`, `scripts/release/l5-identity.mjs` | the L5 job `l5-identity` (CI only): trust this run's key in the job's build, certify it, seed the gate's cache, the T§3 artifact identity checks |
+| `scripts/certify/certify.mjs`, `.github/workflows/certify.yml`, `scripts/e2e/tcc-shell-only.sh` | certification (CI only for the runs): `assemble` the report, `publish` the signed manifest record (`seq + 1`, refuses unless every ID passed), `pages`, `watch`, `ids` |
 | `scripts/release/signing-keychain.sh`, `scripts/release/notarize.sh` | `release.yml`'s throwaway keychain (Developer ID from secrets, or a self-signed Dev identity) and notarytool + stapler |
 | `scripts/test-host-pack.mjs` | packs the test host (`packages/host/test-host`) into a directory that runs with `node` alone: the bundle, better-sqlite3, `test-host.json` (`docs/devel/test-host.md`) |
 | `scripts/sdk-ts-pack.mjs` | the SDK pin: packs the eight `@openlfcp/*` packages of the sdk-ts commit in `sdk-ts.lock` into `vendor/sdk-ts/`, byte-identical on every system (`docs/devel/sdk-pin.md`); `--self-test` |

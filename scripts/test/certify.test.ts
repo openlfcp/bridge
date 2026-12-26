@@ -1,0 +1,206 @@
+// E-055.A1, A2, A4: a report certifies only when every required ID passes; a failed ID leaves no
+// record (the publish command writes nothing); the page lists come from the signed manifest.
+
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  parseCertification,
+  signCertification,
+} from "../../packages/host/src/artifact/certification.js";
+import { rawPublicKey } from "../../packages/host/src/artifact/manifest.js";
+import {
+  assemble,
+  type Entry,
+  INTEL,
+  type Manifest,
+  nextManifest,
+  pages,
+  reportProblems,
+} from "../certify/certify.mjs";
+import { AUTO_LIST, required, type ScenarioList } from "../scenarios/verdict.mjs";
+
+const list = JSON.parse(readFileSync(AUTO_LIST, "utf8")) as ScenarioList;
+const sha = "a".repeat(64);
+const slice = "b".repeat(40);
+const native = ["SMOKE-SECTION", "SMOKE-PREVIEW-TURN-ON", "SMOKE-TURN-OFF-ON", "SMOKE-REMOVE"];
+// The bridge stand's report: the four native IDs are never in it (only the obsidian harness runs them).
+const bridge = (arch: string, macOS = "26.2", overrides: Record<string, string> = {}) => {
+  return {
+    manifestSha256: sha,
+    artifactSliceId: slice,
+    arch,
+    macOS,
+    osBuild: "25C56",
+    mode: "certification-test",
+    results: required(list, "L6").map((id) => ({
+      id,
+      status: overrides[id] ?? (native.includes(id) ? "missing" : "pass"),
+      evidence: "ok",
+    })),
+  };
+};
+const obsidian = (id: string) =>
+  native.includes(id) ? { id, status: "pass", evidence: "native" } : undefined;
+const arm = (over: Record<string, string> = {}, os = obsidian) =>
+  assemble({ list, bridge: bridge("arm64", "26.2", over), obsidianRow: os });
+
+describe("the report (A§9.2)", () => {
+  it("carries the key, the scenarios version and the mode, and certifies when all pass", () => {
+    const r = arm();
+    expect(r).toMatchObject({
+      manifestSha256: sha,
+      artifactSliceId: slice,
+      arch: "arm64",
+      macOS: "26.2",
+      osBuild: "25C56",
+      scenariosVersion: list.version,
+      mode: "certification-test",
+      certified: true,
+    });
+    expect(reportProblems(r, list)).toEqual([]);
+  });
+
+  it("does not certify with one failed, skipped or known-failing ID, or an ID nobody ran", () => {
+    for (const status of ["fail", "skipped", "known-failing", "infra-error"])
+      expect(arm({ "STEP-04": status }).certified).toBe(false);
+    expect(arm({}, () => undefined).certified).toBe(false); // the native IDs are missing
+  });
+
+  it("does not trust the report's own `certified` flag", () => {
+    const r = { ...arm({ "STEP-04": "fail" }), certified: true };
+    expect(reportProblems(r, list)).toEqual(["STEP-04: fail"]);
+  });
+
+  it("needs every fact of the key and the certification-test mode", () => {
+    const r = { ...arm(), osBuild: "", mode: "normal" };
+    expect(reportProblems(r, list)).toEqual(
+      expect.arrayContaining(["no osBuild", "mode is normal, not certification-test"]),
+    );
+  });
+});
+
+describe("Intel (T§4 item 5)", () => {
+  it("is judged by v1-intel: every L6 ID but the four native ones", () => {
+    const r = assemble({ list, bridge: bridge("x86_64", "15.7") });
+    expect(r.scenariosVersion).toBe(INTEL.version);
+    expect(r.certified).toBe(true);
+    expect(r.results).toHaveLength(required(list, "L6").length - 4);
+    expect(required(list, INTEL.level)).not.toContain("SMOKE-REMOVE");
+    expect(required(list, INTEL.level)).toContain("GATE-PREVIEW");
+  });
+  it("still fails on one failed ID", () => {
+    const b = bridge("x86_64", "15.7", { "STEP-01": "fail" });
+    expect(assemble({ list, bridge: b }).certified).toBe(false);
+  });
+});
+
+describe("the public manifest", () => {
+  const key = generateKeyPairSync("ed25519").privateKey;
+  const url = "https://example.test/run/1";
+  const one = (r: ReturnType<typeof arm>) => [{ report: r, url }];
+
+  it("gets one certified entry per report, seq + 1, signed and readable", () => {
+    const m = nextManifest({ reports: one(arm()), list });
+    expect(m.seq).toBe(1);
+    expect(m.entries).toMatchObject([
+      { arch: "arm64", macos: "26.2", status: "certified", osBuilds: ["25C56"] },
+    ]);
+    const text = signCertification(m as never, key);
+    expect(parseCertification(text, [rawPublicKey(key)]).seq).toBe(1);
+    const again = nextManifest({ previous: m, reports: one(arm()), list });
+    expect(again.seq).toBe(2);
+    expect(again.entries).toHaveLength(1);
+  });
+
+  it("refuses, adding nothing, when one ID failed", () => {
+    expect(() => nextManifest({ reports: one(arm({ "STEP-04": "fail" })), list })).toThrow(
+      /STEP-04: fail/,
+    );
+  });
+
+  it("makes the download and status lists from the manifest", () => {
+    const intel = assemble({ list, bridge: bridge("x86_64", "15.7") });
+    const m = nextManifest({ reports: [...one(arm()), ...one(intel)], list }) as Manifest;
+    const [first] = m.entries as [Entry, ...Entry[]];
+    m.entries.push({ ...first, macos: "15.6", status: "withdrawn" });
+    const p = pages(m, sha);
+    expect(p.download).toEqual([
+      { macos: 15, archs: ["x86_64"] },
+      { macos: 26, archs: ["arm64"] },
+    ]);
+    expect(p.status.map((s) => `${s.macos} ${s.arch} ${s.status}`)).toEqual([
+      "15.6 arm64 withdrawn",
+      "15.7 x86_64 certified",
+      "26.2 arm64 certified",
+    ]);
+  });
+});
+
+describe("certify.mjs publish: a failed ID leaves no record", () => {
+  const dir = mkdtempSync(join(tmpdir(), "certify-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const keyFile = join(dir, "key.pem");
+  writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+  const run = (reports: string[], out: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, "../certify/certify.mjs"),
+        "publish",
+        "--key",
+        keyFile,
+        "--out",
+        out,
+        ...reports.flatMap((r) => ["--report", `${r}=https://example.test/r`]),
+      ],
+      { encoding: "utf8" },
+    );
+
+  it("writes the manifest for a certified report and nothing for a failed one", () => {
+    const good = join(dir, "good.json");
+    const bad = join(dir, "bad.json");
+    writeFileSync(good, JSON.stringify(arm()));
+    writeFileSync(bad, JSON.stringify({ ...arm({ "STEP-04": "fail" }), certified: true }));
+    const okOut = join(dir, "ok-cert.json");
+    expect(run([good], okOut).status).toBe(0);
+    expect(existsSync(okOut)).toBe(true);
+    const badOut = join(dir, "bad-cert.json");
+    const r = run([good, bad], badOut);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("STEP-04: fail");
+    expect(existsSync(badOut)).toBe(false);
+  });
+});
+
+describe("the packaged support smoke (E-055.A3)", () => {
+  const doc = readFileSync(
+    join(import.meta.dirname, "../../docs/devel/testing/certify.md"),
+    "utf8",
+  );
+  const ids = [...new Set(doc.match(/\b(?:SMOKE|STEP)-[A-Z0-9-]*[A-Z0-9]\b/g))].filter(
+    (id) => id !== "STEP-" && !id.endsWith("-"),
+  );
+  const l6 = required(list, "L6");
+  it("names only IDs that are required at L6 and have a stand script", () => {
+    expect(ids.length).toBeGreaterThanOrEqual(10);
+    for (const id of ids) {
+      if (native.includes(id)) continue; // named as the native harness's, in the Intel paragraph
+      expect(l6, id).toContain(id);
+      expect(existsSync(join(import.meta.dirname, `../e2e/scenarios/${id}.sh`)), id).toBe(true);
+    }
+  });
+  it("has a row for every code of the runbook's recovery sections", () => {
+    const runbook = readFileSync(
+      join(import.meta.dirname, "../../docs/support/runbook.md"),
+      "utf8",
+    );
+    const codes = [...runbook.matchAll(/^## `([a-z_.]+)`/gm)].map((m) => m[1]);
+    expect(codes.length).toBeGreaterThanOrEqual(10);
+    for (const c of codes) expect(doc, c).toContain(`\`${c}\``);
+  });
+});
