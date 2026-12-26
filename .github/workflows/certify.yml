@@ -1,0 +1,274 @@
+name: certify
+
+# A§9.2, A§9.3a, T§4 (E-055): certification of a Dev or release candidate's DMG. The stand of e2e.yml on a
+# fresh runner (the DMG installed the way a user does, TCC row for the shell only, started through launchd),
+# the scenarios of scenarios-v1-auto.json through public control only, then the certification report
+# (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode). `certified` only when
+# every required ID passed (scripts/certify/certify.mjs); a failed, skipped or missing ID fails the job and
+# no record can be made from the report.
+#
+#   - schedule: the nightly run on macos-26 (arm64): a new minor on the runner image starts the clock of
+#     A§9.3a (an issue is opened); it never publishes.
+#   - workflow_dispatch: the runners named in `runners` (arm64 macos-15, macos-26; x86_64 macos-15-intel runs
+#     the reduced v1-intel set). `publish` then adds a record to the public certification manifest in the
+#     environment `certify`, which the orchestrator approves: `seq + 1`, signed with the certification key.
+#   - push (this workflow and its scripts): the proof run on macos-15 with an ephemeral test key — the report
+#     of a real run, then the publish tool on it with one ID forced to `fail` (no manifest is written) and
+#     with none (a manifest is written and verifies).
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "release.yml run id whose artifact release-dry-run is certified (default: the latest successful)"
+        required: false
+      runners:
+        description: "JSON array of runner labels"
+        required: false
+        default: '["macos-15","macos-15-intel","macos-26"]'
+      obsidian_runs:
+        description: 'JSON object {runner: native.yml run id of openlfcp/obsidian}: the four IDs only the native harness runs'
+        required: false
+        default: "{}"
+      publish:
+        description: "add the reports to the public certification manifest (environment certify)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    paths: [".github/workflows/certify.yml", "scripts/certify/**", "scripts/e2e/tcc-shell-only.sh"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  LFCP_SERVER_BIN: ${{ github.workspace }}/vendor/server-src/target/release/lfcp-server
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      runners: ${{ steps.p.outputs.runners }}
+    steps:
+      - id: p
+        run: |
+          case "${{ github.event_name }}" in
+            schedule) r='["macos-26"]' ;;
+            workflow_dispatch) r='${{ inputs.runners }}' ;;
+            *) r='["macos-15"]' ;;
+          esac
+          echo "runners=$r" >> "$GITHUB_OUTPUT"
+
+  stand:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - id: locks
+        run: |
+          echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/server
+          ref: ${{ steps.locks.outputs.server }}
+          path: vendor/server-src
+      - id: sdk-rs-lock
+        run: echo "commit=$(jq -er .commit vendor/server-src/sdk-rs.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-rs
+          ref: ${{ steps.sdk-rs-lock.outputs.commit }}
+          path: vendor/sdk-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vendor/server-src
+      - name: Build the server
+        working-directory: vendor/server-src
+        run: cargo build --release --locked -p lfcp-server
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.locks.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: The candidate's DMG and its manifest (release.yml artifact)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="${{ inputs.run }}"
+          [ -n "$run" ] || run="$(gh run list --workflow release.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          [ -n "$run" ] || { echo "no successful release.yml run"; exit 1; }
+          echo "release run: $run"
+          gh run download "$run" --name release-dry-run --dir "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+      - name: Install, start, scenarios, L6 report
+        run: |
+          arch="$(uname -m)"; [ "$arch" = arm64 ] || arch=x86_64
+          ids="$(node scripts/certify/certify.mjs ids "$arch")"
+          scripts/e2e/stand.sh "$RUNNER_TEMP/dist" "$RUNNER_TEMP/e2e" $ids
+      - name: The native harness's IDs (the four only Obsidian runs)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.OBSIDIAN_READ_TOKEN || github.token }}
+          RUNS: ${{ inputs.obsidian_runs || '{}' }}
+        run: |
+          id="$(echo "$RUNS" | jq -r --arg r "${{ matrix.runner }}" '.[$r] // empty')"
+          mkdir -p "$RUNNER_TEMP/obsidian"
+          if [ -z "$id" ]; then echo "::notice::no obsidian native run for ${{ matrix.runner }}: its four IDs stay missing, the report cannot certify"; exit 0; fi
+          gh run download "$id" -R openlfcp/obsidian --pattern "native-${{ matrix.runner }}-*" --dir "$RUNNER_TEMP/obsidian/dl"
+          find "$RUNNER_TEMP/obsidian/dl" -path '*l6-results/*.json' -exec cp {} "$RUNNER_TEMP/obsidian/" \;
+      - name: Certification report
+        id: report
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/certify-report-${{ matrix.runner }}.json"
+          rc=0
+          node scripts/certify/certify.mjs assemble --bridge-report "$RUNNER_TEMP/e2e/l6-report.json" \
+            --obsidian-results "$RUNNER_TEMP/obsidian" --out "$out" || rc=$?
+          [ -f "$out" ] && jq '{manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode, certified}' "$out" >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: Runner image watch (A§9.3a)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          r="$RUNNER_TEMP/certify-report-${{ matrix.runner }}.json"
+          [ -f "$r" ] || exit 0
+          os="$(jq -r .macOS "$r")"
+          echo "image: $ImageOS $ImageVersion, macOS $os ($(jq -r .osBuild "$r"))" >> "$GITHUB_STEP_SUMMARY"
+          gh release download certification -p certification.json --dir "$RUNNER_TEMP" 2>/dev/null || { echo "::notice::no published certification manifest yet"; exit 0; }
+          if ! node scripts/certify/certify.mjs watch "$RUNNER_TEMP/certification.json" --public-key "${{ vars.CERTIFICATION_PUBLIC_KEY }}" \
+            --manifest-sha256 "$(jq -r .manifestSha256 "$r")" --slice "$(jq -r .artifactSliceId "$r")" --arch "$(jq -r .arch "$r")" --macos "$os"; then
+            title="certify: macOS $os on image $ImageVersion is not certified"
+            echo "::warning::$title"
+            gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qx 0 \
+              && gh issue create --title "$title" --body "The nightly run saw macOS $os (build $(jq -r .osBuild "$r")) on image $ImageVersion with no certified record for the published candidate. Target: certified within 3 working days (A§9.3a). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" || true
+          fi
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: certify-report-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/certify-report-${{ matrix.runner }}.json
+            ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
+      # The job is red unless the report certifies: a green job proves nothing by itself (T§4 item 4).
+      - name: Gate
+        if: always()
+        run: '[ "${{ steps.report.outputs.rc }}" = 0 ] || { echo "not certified (assemble exit ${{ steps.report.outputs.rc }})"; exit 1; }'
+
+  # The proof of E-055.A1: the report of a real run on the Dev candidate, the publish tool with a test key.
+  proof:
+    needs: stand
+    if: always() && github.event_name == 'push' && needs.stand.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: locks
+        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.locks.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/download-artifact@v5
+        with:
+          name: certify-report-macos-15
+          path: ${{ runner.temp }}/in
+      - name: A failed ID leaves no record; a full pass does (test key)
+        run: |
+          set -u
+          in="$RUNNER_TEMP/in"; r="$(find "$in" -name 'certify-report-*.json' | head -n1)"
+          [ -n "$r" ] || { echo "no report from the stand"; exit 1; }
+          jq -c '{certified, verdict: ([.results[].status] | unique)}' "$r"
+          node -e 'const{generateKeyPairSync}=require("crypto");process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"}))' > "$RUNNER_TEMP/test.pem"
+          # The stand's own report cannot carry the native IDs: fill them as a proof fixture, nothing else.
+          jq '.results |= map(if .status == "missing" then .status = "pass" | .evidence = "proof fixture" else . end)' "$r" > "$RUNNER_TEMP/full.json"
+          jq '(.results[] | select(.id == "STEP-01") | .status) = "fail"' "$RUNNER_TEMP/full.json" > "$RUNNER_TEMP/one-failed.json"
+          if node scripts/certify/certify.mjs publish --key "$RUNNER_TEMP/test.pem" --out "$RUNNER_TEMP/none.json" --report "$RUNNER_TEMP/one-failed.json=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; then
+            echo "PROOF FAIL: a record was made with STEP-01 failed"; exit 1
+          fi
+          [ ! -e "$RUNNER_TEMP/none.json" ] || { echo "PROOF FAIL: the file exists"; exit 1; }
+          echo "STEP-01 failed: no record (as required)"
+          node scripts/certify/certify.mjs publish --key "$RUNNER_TEMP/test.pem" --out "$RUNNER_TEMP/some.json" --report "$RUNNER_TEMP/full.json=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          [ -s "$RUNNER_TEMP/some.json" ]
+          echo "control: all pass gave a signed record"
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: stand
+    runs-on: ubuntu-latest
+    environment: certify
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - id: locks
+        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: openlfcp/sdk-ts
+          ref: ${{ steps.locks.outputs.commit }}
+          path: vendor/sdk-ts-src
+          sparse-checkout: packages
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: certify-report-*
+          path: ${{ runner.temp }}/reports
+      - name: Add the records (seq + 1), refuse unless every report certifies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CERTIFICATION_ED25519_KEY: ${{ secrets.CERTIFICATION_ED25519_KEY }}
+          PUBLIC_KEY: ${{ vars.CERTIFICATION_PUBLIC_KEY }}
+        run: |
+          set -eu
+          : "${CERTIFICATION_ED25519_KEY:?no CERTIFICATION_ED25519_KEY (environment certify)}"
+          : "${PUBLIC_KEY:?no CERTIFICATION_PUBLIC_KEY (repository variable)}"
+          key="$RUNNER_TEMP/certification.pem"; (umask 077; printf '%s\n' "$CERTIFICATION_ED25519_KEY" > "$key")
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          args=(); for f in "$RUNNER_TEMP"/reports/*/certify-report-*.json; do args+=(--report "$f=$url"); done
+          prev=(); if gh release download certification -p certification.json --dir "$RUNNER_TEMP/prev" 2>/dev/null; then
+            prev=(--previous "$RUNNER_TEMP/prev/certification.json" --public-key "$PUBLIC_KEY"); fi
+          mkdir -p out
+          node scripts/certify/certify.mjs publish "${args[@]}" "${prev[@]}" --key "$key" --out out/certification.json
+          sha="$(jq -r .manifestSha256 "$(ls "$RUNNER_TEMP"/reports/*/certify-report-*.json | head -n1)")"
+          node scripts/certify/certify.mjs pages out/certification.json --public-key "$PUBLIC_KEY" --manifest-sha256 "$sha" --out out/certification-pages.json
+          gh release view certification >/dev/null 2>&1 || gh release create certification --title "Certification manifest" --notes "The public certification manifest (A§9.2)."
+          gh release upload certification out/certification.json out/certification-pages.json --clobber
+      - uses: actions/upload-artifact@v5
+        with:
+          name: certification-manifest
+          path: out
