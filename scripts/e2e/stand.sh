@@ -65,6 +65,7 @@ hdiutil detach "$mnt" >/dev/null
 
 echo "== TCC row for the shell (Reminders, user TCC.db)"
 GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP" || fail "TCC row"
+"$ROOT/scripts/e2e/tcc-shell-only.sh" || fail "TCC: more than the shell's row"
 
 echo "== start through launchd"
 open "$APP"
@@ -124,6 +125,9 @@ done
 if "$E2E_CLI" certification-test fault lose-next-write-answer; then fail "the fault was armed with certification-test off"; fi
 "$E2E_CLI" certification-test on || fail "certification-test on"
 if [ $# -gt 0 ]; then node "$L6" run "$RESULTS" "$@" || rc=1; fi
+
+# After the scenarios (the helper ran, the support CLI decided): still no row but the shell's.
+"$ROOT/scripts/e2e/tcc-shell-only.sh" || { echo "E2E: TCC rows changed during the run"; rc=1; }
 
 echo "== the L6 report (SMOKE-UPDATE's evidence is fixture builds, marked so in the report; the rest is the DMG's build)"
 report_rc=0
