@@ -123,3 +123,26 @@ reported as `pass`.
 
 The report of E-054.4.5, `docs/devel/reports/l6-smoke-consolidated.json` (bridge e2e run 50984377645 on d43cb96,
 obsidian run 50845229220), predates this and covers the SMOKE-* IDs only.
+
+## The final L6 run of 0.6 (E-054.5.7)
+
+`docs/devel/reports/l6-final-consolidated.json` (written by `consolidate-smoke.mjs`, not edited by hand) is the
+consolidated report of the final run: verdict `pass`, 33 of 33 L6 IDs `pass`, the 13 S06-* IDs under `deferredFromL6`.
+
+- Dev candidate: `release.yml` dry run [51924573447](https://github.com/openlfcp/bridge/actions/runs/51924573447) on
+  bridge main fc7bc54 (`LFCP-Bridge-0.5.0.dmg`, build 22), `manifestSha256`
+  `7477813463485df813e1889d25981bffe5032ebfd9bb5702e4ee2885deae38ba`, `artifactSliceId`
+  `c016fc7793bcbc1af90b17aeb8533d8b409bc5b1`. Both runs installed this artifact.
+- Bridge `e2e.yml` on macos-15: https://github.com/openlfcp/bridge/actions/runs/51927310008
+- Obsidian `native.yml` on macos-15 (`bridge_run=51924573447`): https://github.com/openlfcp/obsidian/actions/runs/51927313797
+
+User flows (E-054.A2) and the L6 ID that covers each:
+
+| Flow | ID | Run |
+| --- | --- | --- |
+| Connect | SMOKE-CONNECT | bridge e2e |
+| Section | SMOKE-SECTION (also SMOKE-PREVIEW-TURN-ON) | obsidian native |
+| Question and its answer from the menu (the card's [Add them]) | SMOKE-QUESTION-ANSWER | bridge e2e |
+| Turn off / on | SMOKE-TURN-OFF-ON | obsidian native |
+| Remove | SMOKE-REMOVE | obsidian native |
+| Update N to N+1 | SMOKE-UPDATE | bridge e2e |
