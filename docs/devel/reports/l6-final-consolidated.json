@@ -256,118 +256,79 @@
     {
       "id": "S06-BASE",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-SECTIONS",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-PREVIEW",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-ANSWERS",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-RESTORE-SECOND-HOLD",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-TURN-OFF-ON",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-REMOVE-UNRESOLVED",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-REMOVE-NO-TCC",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-UNINSTALL-NO-PLUGIN",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-UPDATE-VS-PAUSE",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-CAPACITY",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-429",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     },
     {
       "id": "S06-MIGRATION-05",
       "status": "deferred",
-      "levels": [
-        "L2",
-        "L3"
-      ],
+      "levels": ["L2", "L3"],
       "reason": "L6 deferred to the next phase (owner decision, 2026-12-24); covered at L2 and L3"
     }
   ]
