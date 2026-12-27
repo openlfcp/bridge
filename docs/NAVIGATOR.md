@@ -66,9 +66,8 @@ Pure: no I/O, no host; the host gives it a view and gets a plan.
 
 ## The SDK
 
-Until `@openlfcp/*` 0.7.0 is on npm: the sdk-ts commit in `sdk-ts.lock`, packed into
-`vendor/sdk-ts/` by `scripts/sdk-ts-pack.mjs` and locked by integrity in `pnpm-lock.yaml`
-(`docs/devel/sdk-pin.md`); a release refuses the pin (`scripts/check-release-deps.mjs`). The host uses the
+`@openlfcp/*` from npm at exact versions (0.6.4); an unpublished sdk-ts commit can be pinned for a
+while (`docs/devel/sdk-pin.md`), and a release refuses such a pin (`scripts/check-release-deps.mjs`). The host uses the
 SDK's bridge API directly, with no fallbacks of its own: `openNodeInstallation`
 (storage-node: identity sessions kept alive 60 s, the 429 upgrade probe), `pairedResources`,
 `storePairedResources` and `deviceIdentity` (client), `sectionEnd` (shared-objects/sections).

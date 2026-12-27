@@ -114,7 +114,6 @@ adapter's `transport` and `capabilities`.
 Node 24 (`.node-version`) and pnpm 10.
 
 ```sh
-node scripts/sdk-ts-pack.mjs   # the SDK pin: needs a clone of openlfcp/sdk-ts in ../sdk-ts
 pnpm install --frozen-lockfile
 pnpm build        # tsc -b
 pnpm lint         # biome, package boundaries
@@ -122,8 +121,8 @@ pnpm typecheck    # tsc -b, and the tests' types
 pnpm test         # vitest
 ```
 
-Until `@openlfcp/*` 0.7.0 is on npm, the LFCP SDK is built from the sdk-ts commit in
-`sdk-ts.lock` and packed into `vendor/sdk-ts/`: [docs/devel/sdk-pin.md](docs/devel/sdk-pin.md).
+The LFCP SDK comes from npm at the exact `@openlfcp/*` versions in `packages/host/package.json`.
+To build against an unpublished sdk-ts commit, pin it: [docs/devel/sdk-pin.md](docs/devel/sdk-pin.md).
 
 ## License
 

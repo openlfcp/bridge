@@ -1,6 +1,6 @@
 {
   "name": "openlfcp-bridge",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "lfcp-bridge: LFCP shared sections <-> Apple apps, as one more device of the person (workspace root).",
   "license": "Apache-2.0",
@@ -23,17 +23,5 @@
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
     "vitest": "5.0.3"
-  },
-  "pnpm": {
-    "overrides": {
-      "@openlfcp/core": "file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz",
-      "@openlfcp/crypto": "file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz",
-      "@openlfcp/storage": "file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz",
-      "@openlfcp/wire": "file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz",
-      "@openlfcp/storage-idb": "file:vendor/sdk-ts/openlfcp-storage-idb-0.6.4.tgz",
-      "@openlfcp/shared-objects": "file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz",
-      "@openlfcp/client": "file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz",
-      "@openlfcp/storage-node": "file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz"
-    }
   }
 }

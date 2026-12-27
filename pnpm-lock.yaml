@@ -4,16 +4,6 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-  '@openlfcp/crypto': file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
-  '@openlfcp/storage': file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz
-  '@openlfcp/wire': file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz
-  '@openlfcp/storage-idb': file:vendor/sdk-ts/openlfcp-storage-idb-0.6.4.tgz
-  '@openlfcp/shared-objects': file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz
-  '@openlfcp/client': file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz
-  '@openlfcp/storage-node': file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz
-
 importers:
 
   .:
@@ -46,30 +36,30 @@ importers:
         specifier: workspace:*
         version: link:../transport-eventkit
       '@openlfcp/client':
-        specifier: file:../../vendor/sdk-ts/openlfcp-client-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@openlfcp/core':
-        specifier: file:../../vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@openlfcp/shared-objects':
-        specifier: file:../../vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@openlfcp/storage':
-        specifier: file:../../vendor/sdk-ts/openlfcp-storage-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@openlfcp/storage-node':
-        specifier: file:../../vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
     devDependencies:
       '@openlfcp/crypto':
-        specifier: file:../../vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@openlfcp/wire':
-        specifier: file:../../vendor/sdk-ts/openlfcp-wire-0.6.4.tgz
-        version: file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz
+        specifier: 0.6.4
+        version: 0.6.4
       '@types/better-sqlite3':
         specifier: 9.6.0
         version: 9.6.0
@@ -326,40 +316,33 @@ packages:
     resolution: {integrity: sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==}
     engines: {node: '>= 20.19.0'}
 
-  '@openlfcp/client@file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz':
-    resolution: {integrity: sha512-D6FmYSPztCV4dQOtVepBPciUPQ4dy8hdcDrYBWHAtxLYs3wM8Z9KYViKm2590fIk7/0LuHpjh+rn0IBh5Pjs5A==, tarball: file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/client@0.6.4':
+    resolution: {integrity: sha512-V0WWLibBBN4Y+10Sv/Xh2MTh2jOkhaHka9YyxiUruTKHDjyz+NtxFeOvEaG3yadVzjtwpRXnbRaZ5OEiS+V6ow==}
     engines: {node: '>=24'}
 
-  '@openlfcp/core@file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz':
-    resolution: {integrity: sha512-wkqeaG+RWe/ey9ysl/dgoEPDcHQdcPD7OMw3Bf5LVqboxPNXujJgXj/chElIizYiyN1zbzUBHC+7jDo7lpuC/w==, tarball: file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/core@0.6.4':
+    resolution: {integrity: sha512-ADQ4O46W/CJtqSYWlQxsFEY5ojYCukPhLxHTTSZa3xxjtneIATcOj7FEllG38M9eUYvC3EgrKTHQ4fAUiaj6gg==}
     engines: {node: '>=24'}
 
-  '@openlfcp/crypto@file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz':
-    resolution: {integrity: sha512-cRvs93Vlwr8gN9fMm/Ieq7Vc/jIVHzvAZbnpYJdM2ZJApfAoe1ZF+nb20nNo3XWZ6S0ZX9kdJMQQ7T3MYleHiQ==, tarball: file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/crypto@0.6.4':
+    resolution: {integrity: sha512-/NbaceG5JVaZqy6qxJnacOZLH9gJ4+c/5tT0M6opJ1f9KyPMjC3tSd5VOqmA3kQQob/MwxiE4+HFqr3rk5JLDw==}
     engines: {node: '>=24'}
 
-  '@openlfcp/shared-objects@file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz':
-    resolution: {integrity: sha512-dibDuppQgWDoxzQ6xcPFD0e0/kij6F/e/YH4KhZOROU2xvouzo/Va1o2s4X80/q7bsgrxSgdVI//ql3UFPC4hA==, tarball: file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/shared-objects@0.6.4':
+    resolution: {integrity: sha512-9tCajOmOVDORj9pcUKy+iGel28oIch9jLbDDqnet8oo5ZJcbqg9+m7wVOVJx/B0Qv1LEA/RflXX157gkg26KNA==}
     engines: {node: '>=24'}
 
-  '@openlfcp/storage-node@file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz':
-    resolution: {integrity: sha512-cwm6YKS9V832QaWbjhUlV4CkI2e29P1lxSf22nQc7/WnAaYL11cyCw2jg3c+VesuxAvcxFsW/vnwk/tD3jgPDw==, tarball: file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/storage-node@0.6.4':
+    resolution: {integrity: sha512-FQLcz3EkeO8Rrqt446KrlgwRL8Fx78Zg5uX5SAbOhRdIJxLYVTGZV1RSmqAcVL6k0G8IetsON8B5c6TuKO6eUQ==}
     engines: {node: '>=24'}
     hasBin: true
 
-  '@openlfcp/storage@file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz':
-    resolution: {integrity: sha512-l/PLWBLeqUtpgX2oq1T68m6U2vAktvv08goUMQhhGSC6I6SDYuxhlJ7dJTGFwEvJt5dvvGT4IcIpxZ27/SIVaQ==, tarball: file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/storage@0.6.4':
+    resolution: {integrity: sha512-HcWGjQnl3QKkjNl4qfnFIheAAYZj26oyMoknPkN8xTFCY1FZNYKRVo90ehK9CY0i21Vb7M+b1oBc2KxaskYY5Q==}
     engines: {node: '>=24'}
 
-  '@openlfcp/wire@file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz':
-    resolution: {integrity: sha512-9JQR4hdNljQXxo+7ID6fSu5Nvwi2bniDOMjregLQo4v0jQPtAqpGZwB5K1YRKeYAVdiDQQaVFEY/bGQSvBaFwQ==, tarball: file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz}
-    version: 0.6.4
+  '@openlfcp/wire@0.6.4':
+    resolution: {integrity: sha512-4KTQPflXpX8UCxNrwX84cNSw3LsBd4O3OeqOK/eW/wB7P9IKFaETUdS9CUzmIHGB7fKUSevbK3vq1bP1SZJEWA==}
     engines: {node: '>=24'}
 
   '@oxc-project/types@0.156.0':
@@ -911,49 +894,49 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
-  '@openlfcp/client@file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz':
+  '@openlfcp/client@0.6.4':
     dependencies:
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-      '@openlfcp/crypto': file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
-      '@openlfcp/storage': file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz
-      '@openlfcp/wire': file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz
+      '@openlfcp/core': 0.6.4
+      '@openlfcp/crypto': 0.6.4
+      '@openlfcp/storage': 0.6.4
+      '@openlfcp/wire': 0.6.4
 
-  '@openlfcp/core@file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz': {}
+  '@openlfcp/core@0.6.4': {}
 
-  '@openlfcp/crypto@file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz':
+  '@openlfcp/crypto@0.6.4':
     dependencies:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
+      '@openlfcp/core': 0.6.4
       '@panva/hpke-noble': 1.1.8(hpke@1.1.8)
       hpke: 1.1.8
 
-  '@openlfcp/shared-objects@file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz':
+  '@openlfcp/shared-objects@0.6.4':
     dependencies:
       '@automerge/automerge': 3.5.0
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-      '@openlfcp/crypto': file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
+      '@openlfcp/core': 0.6.4
+      '@openlfcp/crypto': 0.6.4
       fflate: 0.8.3
 
-  '@openlfcp/storage-node@file:vendor/sdk-ts/openlfcp-storage-node-0.6.4.tgz':
+  '@openlfcp/storage-node@0.6.4':
     dependencies:
-      '@openlfcp/client': file:vendor/sdk-ts/openlfcp-client-0.6.4.tgz
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-      '@openlfcp/crypto': file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
-      '@openlfcp/shared-objects': file:vendor/sdk-ts/openlfcp-shared-objects-0.6.4.tgz
-      '@openlfcp/storage': file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz
-      '@openlfcp/wire': file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz
+      '@openlfcp/client': 0.6.4
+      '@openlfcp/core': 0.6.4
+      '@openlfcp/crypto': 0.6.4
+      '@openlfcp/shared-objects': 0.6.4
+      '@openlfcp/storage': 0.6.4
+      '@openlfcp/wire': 0.6.4
       better-sqlite3: 13.0.3
 
-  '@openlfcp/storage@file:vendor/sdk-ts/openlfcp-storage-0.6.4.tgz':
+  '@openlfcp/storage@0.6.4':
     dependencies:
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
+      '@openlfcp/core': 0.6.4
 
-  '@openlfcp/wire@file:vendor/sdk-ts/openlfcp-wire-0.6.4.tgz':
+  '@openlfcp/wire@0.6.4':
     dependencies:
-      '@openlfcp/core': file:vendor/sdk-ts/openlfcp-core-0.6.4.tgz
-      '@openlfcp/crypto': file:vendor/sdk-ts/openlfcp-crypto-0.6.4.tgz
+      '@openlfcp/core': 0.6.4
+      '@openlfcp/crypto': 0.6.4
 
   '@oxc-project/types@0.156.0': {}
 

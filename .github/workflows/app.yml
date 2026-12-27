@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
+    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
   pull_request:
-    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", "sdk-ts.lock", "scripts/sdk-ts-pack.mjs", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
+    paths: ["app/**", "packages/host/**", "packages/transport-eventkit/**", "helper/**", "scripts/app/**", "scripts/bundle-host.mjs", "scripts/check-release-deps.mjs", "package.json", "pnpm-lock.yaml", ".node-version", ".github/workflows/app.yml", ".github/workflows/mixed-versions.yml"]
 
 permissions:
   contents: read
@@ -43,25 +43,11 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
-      # openlfcp/sdk-ts at the commit in sdk-ts.lock, packed by scripts/sdk-ts-pack.mjs into
-      # vendor/sdk-ts/; pnpm-lock.yaml holds each tarball's integrity (docs/devel/sdk-pin.md).
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          # Under vendor/ (gitignored): out of biome's and the boundary check's way.
-          path: vendor/sdk-ts-src
-          # Only what the packages build from (with the root files).
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - name: Build the development app (native slice, ad-hoc, test hooks)
         run: TEST_HOOKS=1 scripts/app/build-dev-app.sh "$RUNNER_TEMP/app"
@@ -88,21 +74,11 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK, as in smoke (docs/devel/sdk-pin.md): the bundle needs the host built.
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - name: Build the development app (native slice, ad-hoc, test hooks)
         run: TEST_HOOKS=1 scripts/app/build-dev-app.sh "$RUNNER_TEMP/app"
@@ -128,21 +104,11 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK, as in smoke (docs/devel/sdk-pin.md): the bundle needs the host built.
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - name: Build the development app (native slice, ad-hoc, test hooks)
         run: TEST_HOOKS=1 scripts/app/build-dev-app.sh "$RUNNER_TEMP/app"
@@ -171,21 +137,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK, as in smoke (docs/devel/sdk-pin.md): the bundle needs the host built.
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: L5 update N → N+1 (Sparkle, local appcast)
@@ -219,19 +175,6 @@ jobs:
       auto_update: ${{ needs.mixed-versions.outputs.green == '1' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
-      # openlfcp/sdk-ts at the commit in sdk-ts.lock, packed by scripts/sdk-ts-pack.mjs into
-      # vendor/sdk-ts/; pnpm-lock.yaml holds each tarball's integrity (docs/devel/sdk-pin.md).
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          # Under vendor/ (gitignored): out of biome's and the boundary check's way.
-          path: vendor/sdk-ts-src
-          # Only what the packages build from (with the root files).
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
@@ -242,7 +185,6 @@ jobs:
       - name: The SDK comes from npm (tags)
         if: startsWith(github.ref, 'refs/tags/')
         run: node scripts/check-release-deps.mjs
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - name: Toolchain
         run: |

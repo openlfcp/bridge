@@ -107,13 +107,13 @@ seconds.
 ```text
 <out>/bridge-test-host.mjs        the entry, bundled by scripts/bundle-host.mjs
 <out>/node_modules/better-sqlite3 its only external module, with this platform's native module
-<out>/test-host.json              repository, commit, sdk-ts commit, platform, Node version
+<out>/test-host.json              repository, commit, sdk-ts commit (null: SDK from npm), platform, Node version
 ```
 
 - `node scripts/test-host-pack.mjs --out DIR [--sdk-ts DIR]` runs the whole chain in a fresh
-  checkout. It packs the SDK at `sdk-ts.lock` from an sdk-ts clone (default `../sdk-ts`; see
-  `docs/devel/sdk-pin.md`), runs `pnpm install --frozen-lockfile` and `tsc -b`, then builds the
-  bundle.
+  checkout: `pnpm install --frozen-lockfile` and `tsc -b`, then the bundle. Only if the checkout has
+  an `sdk-ts.lock` does it first pack the SDK at that commit from an sdk-ts clone (`--sdk-ts`,
+  default `../sdk-ts`; see `docs/devel/sdk-pin.md`).
 - `node scripts/test-host-pack.mjs --out DIR --installed` is for a checkout that is already
   installed: it runs `tsc -b`, then builds the bundle.
 
@@ -130,9 +130,10 @@ Another repository pins the bridge by commit, the way this repository pins sdk-t
 Its CI then does the following:
 
 1. Check out openlfcp/bridge at the commit in `bridge.lock`.
-2. Check out openlfcp/sdk-ts at the commit in that checkout's `sdk-ts.lock` (sparse: `packages`).
+2. Only if that checkout has an `sdk-ts.lock`: check out openlfcp/sdk-ts at its commit (sparse:
+   `packages`) and pass it as `--sdk-ts` below.
 3. Set up pnpm and the Node version from the bridge's `.node-version`.
-4. Run `node scripts/test-host-pack.mjs --sdk-ts <sdk-ts checkout> --out <dir>` in the bridge
+4. Run `node scripts/test-host-pack.mjs [--sdk-ts <sdk-ts checkout>] --out <dir>` in the bridge
    checkout.
 5. Start `node <dir>/bridge-test-host.mjs` from its tests, as `test-host.live.test.ts` does.
 
