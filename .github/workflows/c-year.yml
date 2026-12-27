@@ -51,7 +51,6 @@ jobs:
       - id: locks
         run: |
           echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
-          echo "sdk=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/server
@@ -71,20 +70,11 @@ jobs:
       - name: Build the server
         working-directory: vendor/server-src
         run: cargo build --release --locked -p lfcp-server
-      # The TypeScript SDK at the commit in sdk-ts.lock, packed into vendor/sdk-ts/
-      # (docs/devel/sdk-pin.md), as in ci.yml.
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.sdk }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: macOS

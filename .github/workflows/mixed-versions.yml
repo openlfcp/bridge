@@ -24,21 +24,11 @@ jobs:
       green: ${{ steps.suites.outputs.green }}
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK, as in ci.yml (docs/devel/sdk-pin.md).
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: T§3 suites (no suite counts as not green)
