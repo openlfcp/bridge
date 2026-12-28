@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       run:
-        description: "release.yml run id whose artifact release-dry-run is certified (default: the latest successful)"
+        description: "release.yml run id whose DMG artifact (release-dry-run or release-developer-id) is certified (default: the latest successful run that has one)"
         required: false
       runners:
         description: "JSON array of runner labels"
@@ -32,6 +32,10 @@ on:
         default: "{}"
       publish:
         description: "add the reports to the public certification manifest (environment certify)"
+        type: boolean
+        default: false
+      initialize:
+        description: "publish only: this is the first publication (no certification.json release asset exists yet); without it a missing predecessor is an error"
         type: boolean
         default: false
   schedule:
@@ -107,11 +111,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The candidate is the artifact the release.yml run actually produced: release-dry-run (Dev
+          # certificate) or release-developer-id (signed candidate). An explicit run must have exactly one.
+          cand() { gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" --paginate \
+            --jq '.artifacts[] | select(.expired | not) | .name | select(. == "release-dry-run" or . == "release-developer-id")'; }
           run="${{ inputs.run }}"
-          [ -n "$run" ] || run="$(gh run list --workflow release.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-          [ -n "$run" ] || { echo "no successful release.yml run"; exit 1; }
-          echo "release run: $run"
-          gh run download "$run" --name release-dry-run --dir "$RUNNER_TEMP/dist"
+          if [ -z "$run" ]; then
+            for r in $(gh run list --workflow release.yml --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+              [ "$(cand "$r" | wc -l)" -eq 1 ] && { run="$r"; break; }
+            done
+          fi
+          [ -n "$run" ] || { echo "no successful release.yml run with a DMG artifact"; exit 1; }
+          name="$(cand "$run")"
+          [ "$(echo "$name" | grep -c .)" -eq 1 ] || { echo "run $run must have exactly one of release-dry-run / release-developer-id, found: ${name:-none}"; exit 1; }
+          echo "release run: $run, artifact: $name"
+          echo "candidate: release.yml run $run, artifact $name" >> "$GITHUB_STEP_SUMMARY"
+          gh run download "$run" --name "$name" --dir "$RUNNER_TEMP/dist"
           ls -l "$RUNNER_TEMP/dist"
       - name: Install, start, scenarios, L6 report
         run: |
@@ -129,6 +144,9 @@ jobs:
           if [ -z "$id" ]; then echo "::notice::no obsidian native run for ${{ matrix.runner }}: its four IDs stay missing, the report cannot certify"; exit 0; fi
           gh run download "$id" -R openlfcp/obsidian --pattern "native-${{ matrix.runner }}-*" --dir "$RUNNER_TEMP/obsidian/dl"
           find "$RUNNER_TEMP/obsidian/dl" -path '*l6-results/*.json' -exec cp {} "$RUNNER_TEMP/obsidian/" \;
+          # candidate.json: the native run's facts (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion,
+          # mode); assemble counts the native rows only when they repeat this report's key.
+          find "$RUNNER_TEMP/obsidian/dl" -name candidate.json -exec cp {} "$RUNNER_TEMP/obsidian/" \; -quit
       - name: Certification report
         id: report
         if: always()
@@ -248,8 +266,19 @@ jobs:
           key="$RUNNER_TEMP/certification.pem"; (umask 077; printf '%s\n' "$CERTIFICATION_ED25519_KEY" > "$key")
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           args=(); for f in "$RUNNER_TEMP"/reports/*/certify-report-*.json; do args+=(--report "$f=$url"); done
-          prev=(); if gh release download certification -p certification.json --dir "$RUNNER_TEMP/prev" 2>/dev/null; then
-            prev=(--previous "$RUNNER_TEMP/prev/certification.json" --public-key "$PUBLIC_KEY"); fi
+          # A failed read of an existing manifest must never look like a first publication (E14: seq only grows,
+          # withdrawals persist). The predecessor is required unless `initialize` says this is the first one.
+          prev=()
+          if err="$(gh release view certification --json assets --jq '[.assets[].name] | index("certification.json")' 2>&1)"; then
+            [ "$err" != null ] || { echo "release certification has no certification.json asset"; exit 1; }
+            gh release download certification -p certification.json --dir "$RUNNER_TEMP/prev"
+            [ "${{ inputs.initialize }}" != true ] || { echo "initialize was set but a manifest exists"; exit 1; }
+            prev=(--previous "$RUNNER_TEMP/prev/certification.json" --public-key "$PUBLIC_KEY")
+          elif echo "$err" | grep -qi "release not found"; then
+            [ "${{ inputs.initialize }}" = true ] || { echo "no certification release: set initialize for the first publication"; exit 1; }
+          else
+            echo "cannot read the certification release: $err"; exit 1
+          fi
           mkdir -p out
           node scripts/certify/certify.mjs publish "${args[@]}" "${prev[@]}" --key "$key" --out out/certification.json
           sha="$(jq -r .manifestSha256 "$(ls "$RUNNER_TEMP"/reports/*/certify-report-*.json | head -n1)")"

@@ -12,9 +12,12 @@ report and, on request, a record in the public certification manifest.
 | `workflow_dispatch` | `runners` (default `macos-15`, `macos-15-intel`, `macos-26`) | reports; with `publish` also the record |
 | `push` on this workflow or `scripts/certify/**` | `macos-15` | report, then the proof job below (ephemeral test key) |
 
-Inputs of a dispatch: `run` (the `release.yml` run, default the latest successful), `obsidian_runs` (a JSON
+Inputs of a dispatch: `run` (the `release.yml` run, default the latest successful one with a DMG artifact; the job downloads whichever of
+`release-dry-run` / `release-developer-id` that run produced, and fails unless there is exactly one), `obsidian_runs` (a JSON
 object `{runner: native.yml run id}`: the four IDs only the native harness of openlfcp/obsidian runs, whose
-`l6-results` the job downloads; without one the report lists them `missing` and cannot certify), `publish`.
+`l6-results` the job downloads; without one the report lists them `missing` and cannot certify; the run must also upload `candidate.json` with
+(manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode): its rows count only when it equals this
+report's key, and an ID both runs report must pass in both), `publish`, `initialize` (the first publication only).
 
 ## The report
 
@@ -39,7 +42,8 @@ The report of such a run still says `certified: false`, so no record can be made
 
 `publish` runs in the environment `certify` (required reviewer: the orchestrator) with the secret
 `CERTIFICATION_ED25519_KEY` (PKCS#8 PEM) and the repository variable `CERTIFICATION_PUBLIC_KEY` (raw, base64). It
-downloads every `certify-report-*` artifact, fetches the previous manifest from the release `certification`, and
+downloads every `certify-report-*` artifact, fetches the previous manifest from the release `certification` (required and verified: a failed read stops the job;
+with no release at all it stops unless `initialize` is set, and `initialize` with an existing manifest stops too), and
 writes the next one (`seq + 1`, one `certified` entry per report, `report` = this run's URL) signed with the
 key. If any report does not certify, nothing is written (exit 1). It uploads `certification.json` and
 `certification-pages.json` to the release `certification`.
