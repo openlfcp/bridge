@@ -166,7 +166,17 @@ jobs:
           [ -f "$r" ] || exit 0
           os="$(jq -r .macOS "$r")"
           echo "image: $ImageOS $ImageVersion, macOS $os ($(jq -r .osBuild "$r"))" >> "$GITHUB_STEP_SUMMARY"
-          gh release download certification -p certification.json --dir "$RUNNER_TEMP" 2>/dev/null || { echo "::notice::no published certification manifest yet"; exit 0; }
+          # Only a confirmed absence (no release, or no asset) means "no manifest yet"; any other failure is a
+          # warning and must not be reported as an uncertified version.
+          if err="$(gh release view certification --json assets --jq '[.assets[].name] | index("certification.json")' 2>&1)"; then
+            if [ "$err" = null ]; then echo "::notice::no published certification manifest yet (release has no certification.json)"; exit 0; fi
+          elif echo "$err" | grep -qi "release not found"; then
+            echo "::notice::no published certification manifest yet"; exit 0
+          else
+            echo "::warning::image watch skipped: cannot read the certification release: $err"; exit 0
+          fi
+          gh release download certification -p certification.json --dir "$RUNNER_TEMP" --clobber \
+            || { echo "::warning::image watch skipped: the certification manifest download failed"; exit 0; }
           if ! node scripts/certify/certify.mjs watch "$RUNNER_TEMP/certification.json" --public-key "${{ vars.CERTIFICATION_PUBLIC_KEY }}" \
             --manifest-sha256 "$(jq -r .manifestSha256 "$r")" --slice "$(jq -r .artifactSliceId "$r")" --arch "$(jq -r .arch "$r")" --macos "$os"; then
             title="certify: macOS $os on image $ImageVersion is not certified"
