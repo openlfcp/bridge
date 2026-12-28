@@ -256,6 +256,59 @@ describe("certify.mjs publish: a failed ID leaves no record", () => {
     expect(r.stderr).toContain("STEP-04: fail");
     expect(existsSync(badOut)).toBe(false);
   });
+
+  it("generates both page lists from a signed manifest and nothing from an invalid signature", () => {
+    const intel = assemble({ list, bridge: bridge("x86_64", "15.7") });
+    const m = nextManifest({
+      reports: [arm(), intel].map((r) => ({ report: r, url: "https://example.test/r" })),
+      list,
+    }) as Manifest;
+    const [first] = m.entries as [Entry, ...Entry[]];
+    m.entries.push({ ...first, macos: "15.6", status: "withdrawn" });
+    const signed = join(dir, "signed.json");
+    const text = signCertification(m as never, privateKey);
+    writeFileSync(signed, text);
+    const pub = rawPublicKey(privateKey);
+    const runPages = (file: string, key: string, out: string) =>
+      spawnSync(
+        process.execPath,
+        [
+          join(import.meta.dirname, "../certify/certify.mjs"),
+          "pages",
+          file,
+          "--public-key",
+          key,
+          "--manifest-sha256",
+          sha,
+          "--out",
+          out,
+        ],
+        { encoding: "utf8" },
+      );
+    const okOut = join(dir, "pages-ok.json");
+    expect(runPages(signed, pub, okOut).status).toBe(0);
+    const p = JSON.parse(readFileSync(okOut, "utf8"));
+    expect(p.download).toEqual([
+      { macos: 15, archs: ["x86_64"] },
+      { macos: 26, archs: ["arm64"] },
+    ]);
+    expect(p.status.map((s: Entry) => `${s.macos} ${s.arch} ${s.status}`)).toEqual([
+      "15.6 arm64 withdrawn",
+      "15.7 x86_64 certified",
+      "26.2 arm64 certified",
+    ]);
+
+    const badKeyOut = join(dir, "pages-wrong-key.json");
+    const other = rawPublicKey(generateKeyPairSync("ed25519").privateKey);
+    expect(runPages(signed, other, badKeyOut).status).not.toBe(0);
+    expect(existsSync(badKeyOut)).toBe(false);
+
+    const tampered = join(dir, "tampered.json");
+    writeFileSync(tampered, text.replace('"certified"', '"withdrawn"'));
+    const tamperedOut = join(dir, "pages-tampered.json");
+    expect(runPages(tampered, pub, tamperedOut).status).not.toBe(0);
+    expect(existsSync(tamperedOut)).toBe(false);
+  });
 });
 
 describe("the packaged support smoke (E-055.A3)", () => {
