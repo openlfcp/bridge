@@ -7,15 +7,15 @@
 //   <out>/test-host.json                        the commits it was built from
 //
 //   node scripts/test-host-pack.mjs --out DIR [--sdk-ts DIR]
-//       the whole chain in this checkout: the SDK packed from an sdk-ts clone that has the commit
-//       in sdk-ts.lock (default ../sdk-ts; scripts/sdk-ts-pack.mjs), pnpm install
-//       --frozen-lockfile, tsc -b, then the bundle
+//       the whole chain in this checkout: pnpm install --frozen-lockfile, tsc -b, then the
+//       bundle. Only while sdk-ts.lock pins the SDK to a commit, the SDK is packed first from an
+//       sdk-ts clone that has it (--sdk-ts, default ../sdk-ts; scripts/sdk-ts-pack.mjs)
 //   node scripts/test-host-pack.mjs --out DIR --installed
 //       this checkout is installed already (pnpm install): tsc -b, then the bundle
 //
-// Another repository pins this repository by commit (as this one pins sdk-ts): it checks out
-// openlfcp/bridge at its lock's commit and sdk-ts at the commit in that checkout's sdk-ts.lock,
-// and runs this script there. The host keeps its own SDK pin: it runs as a separate process.
+// Another repository pins this repository by commit: it checks out openlfcp/bridge at its lock's
+// commit (and sdk-ts at the commit in that checkout's sdk-ts.lock, if it has one), and runs this
+// script there. The host keeps its own SDK pin: it runs as a separate process.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -94,9 +94,13 @@ async function main(argv) {
   const outArg = option(argv, "--out");
   if (outArg === undefined) usage();
   const out = resolve(outArg);
+  const sdkLock = existsSync(join(root, "sdk-ts.lock"))
+    ? JSON.parse(readFileSync(join(root, "sdk-ts.lock"), "utf8"))
+    : undefined;
   if (!argv.includes("--installed")) {
     const sdk = option(argv, "--sdk-ts") ?? join(root, "..", "sdk-ts");
-    run(process.execPath, [join(root, "scripts", "sdk-ts-pack.mjs"), "--checkout", resolve(sdk)]);
+    if (sdkLock !== undefined)
+      run(process.execPath, [join(root, "scripts", "sdk-ts-pack.mjs"), "--checkout", resolve(sdk)]);
     run("pnpm", ["install", "--frozen-lockfile"]);
   }
   // The workspace packages export their dist/: built first (incremental).
@@ -116,7 +120,8 @@ async function main(argv) {
   const manifest = {
     repository: "openlfcp/bridge",
     commit: commit() ?? null,
-    sdkTs: JSON.parse(readFileSync(join(root, "sdk-ts.lock"), "utf8")).commit,
+    // The sdk-ts commit while sdk-ts.lock pins one; null when the SDK comes from npm.
+    sdkTs: sdkLock?.commit ?? null,
     platform: `${process.platform}-${process.arch}`,
     node: process.versions.node,
     entry: "bridge-test-host.mjs",

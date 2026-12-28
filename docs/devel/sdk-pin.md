@@ -1,8 +1,13 @@
 # The SDK pin
 
-Until `@openlfcp/*` 0.7.0 is on npm, the bridge builds against a commit of openlfcp/sdk-ts's `main`
-(the service-control client, E-030). openlfcp/obsidian uses the same scheme and the same script, and
-pins this repository the same way for its test host (`docs/devel/test-host.md`).
+The bridge takes the SDK from npm: `packages/host/package.json` names each `@openlfcp/*` package at
+an exact version (0.6.4, published from sdk-ts `aaaa225`), and there is no `sdk-ts.lock`. Releases
+are built only that way.
+
+When a change needs an sdk-ts commit that is not on npm yet, the bridge can build against it for a
+while with the pin below (it did so for the service-control client, E-030, until 0.6.4).
+openlfcp/obsidian uses the same scheme and the same script, and pins this repository the same way
+for its test host (`docs/devel/test-host.md`). While the pin is in place:
 
 - `sdk-ts.lock` names the commit, as `server.lock` does for the server.
 - `node scripts/sdk-ts-pack.mjs [--checkout DIR]` exports that commit from a clone of sdk-ts (default
@@ -19,15 +24,16 @@ pins this repository the same way for its test host (`docs/devel/test-host.md`).
   packages themselves included, to the tarballs, never to npm. `pnpm-lock.yaml` records each
   tarball's integrity: `sdk-ts.lock` pins the commit, the pnpm lockfile its bytes, and
   `pnpm install --frozen-lockfile` fails if a tarball differs.
-- CI (`ci.yml`, `app.yml`, `helper.yml`) checks out sdk-ts at the commit in `sdk-ts.lock` under
-  `vendor/sdk-ts-src` and runs the script before `pnpm install`.
+- CI has to check out sdk-ts at the commit in `sdk-ts.lock` under `vendor/sdk-ts-src` and run the
+  script before `pnpm install` (the steps were removed with the pin; see the commit that took 0.6.4
+  from npm).
 - A release is never built from the pin: `scripts/check-release-deps.mjs` refuses `sdk-ts.lock`, any
   `@openlfcp/*` dependency that is not an exact npm version (the repository's own `workspace:`
   packages aside) and any `@openlfcp/*` override to something else. `helper/scripts/sign-release.sh`
   runs it before anything is looked up or signed, and so does the `package` job of `app.yml` on a
   tag; the release chain (E-052) calls the same script.
 
-## Building from source
+## Building from source with a pin
 
 ```sh
 git clone https://github.com/openlfcp/sdk-ts.git ../sdk-ts   # once; any clone with the commit
@@ -38,7 +44,7 @@ pnpm install --frozen-lockfile
 After a `git pull` that changes `sdk-ts.lock`, run `git -C ../sdk-ts fetch` and the script again
 before `pnpm install`.
 
-## Moving the pin
+## Moving or removing the pin
 
 Fetch the new commit into the sdk-ts clone, update `sdk-ts.lock`, run the script and `pnpm install`,
 and commit `sdk-ts.lock`, `package.json` files (if the version changed) and `pnpm-lock.yaml`

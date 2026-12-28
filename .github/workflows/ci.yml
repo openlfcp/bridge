@@ -17,25 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
-      # openlfcp/sdk-ts at the commit in sdk-ts.lock, packed by scripts/sdk-ts-pack.mjs into
-      # vendor/sdk-ts/; pnpm-lock.yaml holds each tarball's integrity (docs/devel/sdk-pin.md).
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          # Under vendor/ (gitignored): out of biome's and the boundary check's way.
-          path: vendor/sdk-ts-src
-          # Only what the packages build from (with the root files).
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       # biome, the package boundaries (and their self-test).
       - run: pnpm lint
@@ -46,25 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      # The TypeScript SDK: until @openlfcp/* 0.7.0 is on npm, the eight packages of
-      # openlfcp/sdk-ts at the commit in sdk-ts.lock, packed by scripts/sdk-ts-pack.mjs into
-      # vendor/sdk-ts/; pnpm-lock.yaml holds each tarball's integrity (docs/devel/sdk-pin.md).
-      - id: sdk-ts-lock
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          # Under vendor/ (gitignored): out of biome's and the boundary check's way.
-          path: vendor/sdk-ts-src
-          # Only what the packages build from (with the root files).
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
@@ -82,7 +54,6 @@ jobs:
       - id: locks
         run: |
           echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
-          echo "sdk=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/server
@@ -102,18 +73,11 @@ jobs:
       - name: Build the server
         working-directory: vendor/server-src
         run: cargo build --release --locked -p lfcp-server
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.sdk }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # E-008: the menu's answer, retry and check over IPC against a real `C`.
@@ -130,7 +94,7 @@ jobs:
       - run: pnpm vitest run packages/host/test/turn-on-op.live.test.ts
 
   # E-025a.3: the test host (docs/devel/test-host.md) on every runner — packed the way another
-  # repository packs it (scripts/test-host-pack.mjs: the SDK at sdk-ts.lock, install, the bundle),
+  # repository packs it (scripts/test-host-pack.mjs: install, the bundle),
   # then started as a child process against the reference server at server.lock: the ready line,
   # a connect over IPC, SIGTERM with no process or file left behind.
   # On a pull request: ubuntu and macos-15 (arm64) only, so a PR does not wait for scarce hosted
@@ -150,7 +114,6 @@ jobs:
       - id: locks
         run: |
           echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
-          echo "sdk=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/server
@@ -169,19 +132,13 @@ jobs:
       - name: Build the server
         working-directory: vendor/server-src
         run: cargo build --release --locked -p lfcp-server
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.sdk }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
       - name: Pack the test host as a consumer does
-        run: node scripts/test-host-pack.mjs --sdk-ts vendor/sdk-ts-src --out build/test-host
+        run: node scripts/test-host-pack.mjs --out build/test-host
       - name: The pack runs outside the checkout
         run: |
           cp -R build/test-host "$RUNNER_TEMP/test-host"

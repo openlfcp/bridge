@@ -156,7 +156,7 @@ export const COMMANDS: readonly CommandInfo[] = Object.freeze([
   },
 ] satisfies CommandInfo[]);
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 export const USAGE = `usage: lfcp-bridge <command> [arguments]
 

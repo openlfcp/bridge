@@ -39,15 +39,14 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
-      - id: sdk-ts-lock
+      - id: locks
         run: |
-          echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
           echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
       # The test LFCP client's server: the reference server at server.lock, as ci.yml builds it.
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/server
-          ref: ${{ steps.sdk-ts-lock.outputs.server }}
+          ref: ${{ steps.locks.outputs.server }}
           path: vendor/server-src
       - id: sdk-rs-lock
         run: echo "commit=$(jq -er .commit vendor/server-src/sdk-rs.lock)" >> "$GITHUB_OUTPUT"
@@ -62,18 +61,11 @@ jobs:
       - name: Build the server
         working-directory: vendor/server-src
         run: cargo build --release --locked -p lfcp-server
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.sdk-ts-lock.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: The Dev-candidate DMG and its manifest (release.yml artifact)
