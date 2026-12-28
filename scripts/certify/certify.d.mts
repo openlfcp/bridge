@@ -34,7 +34,13 @@ export function assemble(input: {
     results: readonly ScenarioResult[];
   };
   obsidianRow?: (id: string) => ScenarioResult | undefined;
+  obsidianMeta?: Record<string, unknown> | null;
 }): CertificationReport & { certified: boolean };
+export function nativeMismatch(
+  meta: Record<string, unknown> | null | undefined,
+  bridge: Record<string, unknown>,
+  version: string,
+): string;
 export const NATIVE_IDS: readonly string[];
 export function gateProblems(
   report: CertificationReport | undefined,

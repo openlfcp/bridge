@@ -42,15 +42,39 @@ export function scope(arch, list) {
     : { level: "L6", version: list.version };
 }
 
-/** The certification report: the facts, the rows of every ID `arch` requires, and `certified`. */
-export function assemble({ list, bridge, obsidianRow = () => undefined }) {
+/** The facts a native run's metadata must repeat for its rows to count toward a report (A§9.2 key + scenarios version). */
+const NATIVE_KEY = ["manifestSha256", "artifactSliceId", "arch", "macOS", "osBuild", "mode"];
+
+/** Why the native run described by `meta` (its candidate.json) is not the run of `bridge`'s key (empty: it is). */
+export function nativeMismatch(meta, bridge, version) {
+  const want = {
+    ...Object.fromEntries(NATIVE_KEY.map((k) => [k, bridge[k]])),
+    scenariosVersion: version,
+  };
+  const bad = Object.entries(want)
+    .filter(([k, v]) => meta?.[k] !== v)
+    .map(([k, v]) => `${k} ${meta?.[k] ?? "absent"}, expected ${v}`);
+  return bad.length === 0 ? "" : `native run is not this candidate's: ${bad.join("; ")}`;
+}
+
+/**
+ * The certification report: the facts, the rows of every ID `arch` requires, and `certified`. An ID both
+ * runs report is judged by both (the verdict rule: every contributing row must pass), so a passing bridge
+ * row never hides a failed native one. The native rows count only when `obsidianMeta` (the native run's
+ * metadata) repeats this report's key and scenarios version; otherwise they are `fail`.
+ */
+export function assemble({ list, bridge, obsidianRow = () => undefined, obsidianMeta }) {
   const { level, version } = scope(bridge.arch, list);
   const byId = new Map(bridge.results.map((r) => [r.id, r]));
-  const results = required(list, level).map((id) => {
+  const mismatch = nativeMismatch(obsidianMeta, bridge, version);
+  const results = required(list, level).flatMap((id) => {
     const b = byId.get(id);
-    const row = b && b.status !== "missing" ? b : obsidianRow(id);
-    if (!row) return { id, status: "missing", evidence: "reported by neither run" };
-    return { id, status: row.status, evidence: String(row.evidence ?? "") };
+    const o = obsidianRow(id);
+    const rows = [];
+    if (b && b.status !== "missing") rows.push(b);
+    if (o) rows.push(mismatch ? { id, status: "fail", evidence: mismatch } : o);
+    if (rows.length === 0) return [{ id, status: "missing", evidence: "reported by neither run" }];
+    return rows.map((r) => ({ id, status: r.status, evidence: String(r.evidence ?? "") }));
   });
   const v = verdict({ version, scenarios: list.scenarios }, level, results);
   const report = {
@@ -240,7 +264,13 @@ async function main(argv) {
         return undefined;
       }
     };
-    const r = assemble({ list, bridge: readJson(a["bridge-report"]), obsidianRow });
+    let obsidianMeta;
+    try {
+      obsidianMeta = dir ? readJson(join(dir, "candidate.json")) : undefined;
+    } catch {
+      obsidianMeta = undefined;
+    }
+    const r = assemble({ list, bridge: readJson(a["bridge-report"]), obsidianRow, obsidianMeta });
     writeFileSync(a.out, `${JSON.stringify(r, null, 2)}\n`);
     for (const x of r.results) console.log(`${x.status.padEnd(8)} ${x.id}`);
     console.log(

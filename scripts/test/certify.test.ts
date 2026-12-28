@@ -47,8 +47,21 @@ const bridge = (arch: string, macOS = "26.2", overrides: Record<string, string> 
 };
 const obsidian = (id: string) =>
   native.includes(id) ? { id, status: "pass", evidence: "native" } : undefined;
-const arm = (over: Record<string, string> = {}, os = obsidian) =>
-  assemble({ list, bridge: bridge("arm64", "26.2", over), obsidianRow: os });
+const nativeMeta = (over: Record<string, string> = {}) => ({
+  manifestSha256: sha,
+  artifactSliceId: slice,
+  arch: "arm64",
+  macOS: "26.2",
+  osBuild: "25C56",
+  mode: "certification-test",
+  scenariosVersion: list.version,
+  ...over,
+});
+const arm = (
+  over: Record<string, string> = {},
+  os = obsidian,
+  meta: Record<string, unknown> | null = nativeMeta(),
+) => assemble({ list, bridge: bridge("arm64", "26.2", over), obsidianRow: os, obsidianMeta: meta });
 
 describe("the report (A§9.2)", () => {
   it("carries the key, the scenarios version and the mode, and certifies when all pass", () => {
@@ -70,6 +83,38 @@ describe("the report (A§9.2)", () => {
     for (const status of ["fail", "skipped", "known-failing", "infra-error"])
       expect(arm({ "STEP-04": status }).certified).toBe(false);
     expect(arm({}, () => undefined).certified).toBe(false); // the native IDs are missing
+  });
+
+  it("does not let a passing bridge row hide a failed native row of the same ID", () => {
+    const os = (id: string) => ({
+      id,
+      status: id === "SMOKE-CONNECT" ? "fail" : "pass",
+      evidence: "n",
+    });
+    const r = arm({}, os);
+    expect(r.certified).toBe(false);
+    expect(r.results.find((x) => x.id === "SMOKE-CONNECT")?.status).toBe("fail");
+    const q = arm({}, (id) => ({
+      id,
+      status: id === "SMOKE-QUESTION-ANSWER" ? "skipped" : "pass",
+      evidence: "",
+    }));
+    expect(q.certified).toBe(false);
+  });
+
+  it("counts native rows only from a run of the same key and scenarios version", () => {
+    for (const over of [
+      { manifestSha256: "c".repeat(64) },
+      { artifactSliceId: "d".repeat(40) },
+      { osBuild: "25C57" },
+      { macOS: "26.1" },
+      { arch: "x86_64" },
+      { mode: "dev" },
+      { scenariosVersion: "v0" },
+    ])
+      expect(arm({}, obsidian, nativeMeta(over)).certified).toBe(false);
+    expect(arm({}, obsidian, null).certified).toBe(false);
+    expect(arm().certified).toBe(true);
   });
 
   it("does not trust the report's own `certified` flag", () => {
