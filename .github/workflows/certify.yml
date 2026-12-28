@@ -177,8 +177,14 @@ jobs:
           fi
           gh release download certification -p certification.json --dir "$RUNNER_TEMP" --clobber \
             || { echo "::warning::image watch skipped: the certification manifest download failed"; exit 0; }
-          if ! node scripts/certify/certify.mjs watch "$RUNNER_TEMP/certification.json" --public-key "${{ vars.CERTIFICATION_PUBLIC_KEY }}" \
-            --manifest-sha256 "$(jq -r .manifestSha256 "$r")" --slice "$(jq -r .artifactSliceId "$r")" --arch "$(jq -r .arch "$r")" --macos "$os"; then
+          # watch exits 1 only for a verified manifest with no certified coverage; any other nonzero exit
+          # (malformed manifest, missing or wrong key: 2/3) is an infrastructure error, not an uncertified version.
+          rc=0
+          node scripts/certify/certify.mjs watch "$RUNNER_TEMP/certification.json" --public-key "${{ vars.CERTIFICATION_PUBLIC_KEY }}" \
+            --manifest-sha256 "$(jq -r .manifestSha256 "$r")" --slice "$(jq -r .artifactSliceId "$r")" --arch "$(jq -r .arch "$r")" --macos "$os" || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::warning::image watch skipped: the certification manifest could not be verified or read (exit $rc)"
+          elif [ "$rc" -eq 1 ]; then
             title="certify: macOS $os on image $ImageVersion is not certified"
             echo "::warning::$title"
             if gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qx 0; then
@@ -241,7 +247,11 @@ jobs:
           echo "STEP-01 failed: no record (as required)"
           node scripts/certify/certify.mjs publish --key "$RUNNER_TEMP/test.pem" --out "$RUNNER_TEMP/some.json" --report "$RUNNER_TEMP/full.json=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           [ -s "$RUNNER_TEMP/some.json" ]
-          echo "control: all pass gave a signed record"
+          # Read the written control file back against the ephemeral public key (pages verifies the signature).
+          pub="$(node -e 'const{createPrivateKey,createPublicKey}=require("crypto");const fs=require("fs");const j=createPublicKey(createPrivateKey(fs.readFileSync(process.argv[1]))).export({format:"jwk"});process.stdout.write(Buffer.from(j.x,"base64url").toString("base64"))' "$RUNNER_TEMP/test.pem")"
+          node scripts/certify/certify.mjs pages "$RUNNER_TEMP/some.json" --public-key "$pub" --out "$RUNNER_TEMP/some-pages.json" \
+            || { echo "PROOF FAIL: the control file does not verify against the test key"; exit 1; }
+          echo "control: all pass gave a signed record that verifies"
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
