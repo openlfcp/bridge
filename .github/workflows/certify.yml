@@ -71,9 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - id: locks
-        run: |
-          echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-          echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
+        run: echo "server=$(jq -er .commit server.lock)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: openlfcp/server
@@ -92,18 +90,11 @@ jobs:
       - name: Build the server
         working-directory: vendor/server-src
         run: cargo build --release --locked -p lfcp-server
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: The candidate's DMG and its manifest (release.yml artifact)
@@ -179,20 +170,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - id: locks
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - uses: actions/download-artifact@v5
@@ -228,20 +210,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v5
-      - id: locks
-        run: echo "commit=$(jq -er .commit sdk-ts.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
-        with:
-          repository: openlfcp/sdk-ts
-          ref: ${{ steps.locks.outputs.commit }}
-          path: vendor/sdk-ts-src
-          sparse-checkout: packages
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
-      - run: node scripts/sdk-ts-pack.mjs --checkout vendor/sdk-ts-src
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - uses: actions/download-artifact@v5
