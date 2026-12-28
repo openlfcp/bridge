@@ -21,7 +21,14 @@ object `{runner: native.yml run id}`: the four IDs only the native harness of op
 `scripts/certify/certify.mjs assemble` writes, per runner, `{manifestSha256, artifactSliceId, arch, macOS, osBuild,
 scenariosVersion, mode: "certification-test", results, certified}`. `certified` is true only when every ID the arch
 requires is `pass`; `skipped`, `known-failing`, an infrastructure error and an absent ID are not. The `publish` tool
-recomputes this from the rows and never trusts the flag. The job is red unless the report certifies.
+recomputes this from the rows and never trusts the flag. `assemble`, `publish` and `certified` are never relaxed.
+
+**The job's colour** (`certify.mjs gate <report> [--tolerant]`, the `Gate` step). `workflow_dispatch` is strict: the
+job is red unless the report certifies. `push` and the nightly run have no native-harness rows, so they use
+`--tolerant`: green when a report exists and every required ID is `pass`, except that exactly the four native IDs
+(SMOKE-SECTION, SMOKE-PREVIEW-TURN-ON, SMOKE-TURN-OFF-ON, SMOKE-REMOVE) may be `missing`. A `fail`, `skipped`,
+`known-failing`, infrastructure error, any other missing ID, a report without its facts and an absent report stay red.
+The report of such a run still says `certified: false`, so no record can be made from it.
 
 - **arm64:** every ID at level `L6` (`scenariosVersion` = the list's version).
 - **x86_64 (Intel):** level `L6-intel`, `scenariosVersion: v1-intel` (T§4 item 5): every L6 ID but the four the

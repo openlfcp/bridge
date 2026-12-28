@@ -35,6 +35,12 @@ export function assemble(input: {
   };
   obsidianRow?: (id: string) => ScenarioResult | undefined;
 }): CertificationReport & { certified: boolean };
+export const NATIVE_IDS: readonly string[];
+export function gateProblems(
+  report: CertificationReport | undefined,
+  list: ScenarioList,
+  options?: { tolerant?: boolean },
+): string[];
 export function reportProblems(report: unknown, list: ScenarioList): string[];
 export function nextManifest(input: {
   previous?: Manifest;

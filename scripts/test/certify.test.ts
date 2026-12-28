@@ -15,8 +15,10 @@ import { rawPublicKey } from "../../packages/host/src/artifact/manifest.js";
 import {
   assemble,
   type Entry,
+  gateProblems,
   INTEL,
   type Manifest,
+  NATIVE_IDS,
   nextManifest,
   pages,
   reportProblems,
@@ -80,6 +82,40 @@ describe("the report (A§9.2)", () => {
     expect(reportProblems(r, list)).toEqual(
       expect.arrayContaining(["no osBuild", "mode is normal, not certification-test"]),
     );
+  });
+});
+
+describe("the stand job's gate", () => {
+  const stand = (over: Record<string, string> = {}) => arm(over, () => undefined); // push / nightly: no native rows
+  it("tolerates exactly the four native IDs as missing on push and nightly", () => {
+    const r = stand();
+    expect(r.certified).toBe(false); // the report itself is not weakened
+    expect(gateProblems(r, list, { tolerant: true })).toEqual([]);
+    expect(NATIVE_IDS).toEqual(native);
+  });
+  it("stays red for a failed ID, another missing ID, a skipped ID or no report", () => {
+    expect(gateProblems(stand({ "STEP-04": "fail" }), list, { tolerant: true })).toEqual([
+      "STEP-04: fail",
+    ]);
+    expect(gateProblems(stand({ "STEP-04": "missing" }), list, { tolerant: true })).toEqual([
+      "STEP-04: missing",
+    ]);
+    expect(gateProblems(stand({ "STEP-04": "skipped" }), list, { tolerant: true })).toEqual([
+      "STEP-04: skipped",
+    ]);
+    expect(gateProblems(undefined, list, { tolerant: true })).not.toEqual([]);
+  });
+  it("stays red for a native ID that failed, and for a report without facts", () => {
+    expect(gateProblems(stand({ "SMOKE-REMOVE": "fail" }), list, { tolerant: true })).toEqual([
+      "SMOKE-REMOVE: fail",
+    ]);
+    expect(gateProblems({ ...stand(), osBuild: "" }, list, { tolerant: true })).toEqual([
+      "no osBuild",
+    ]);
+  });
+  it("is strict for workflow_dispatch: the four missing IDs are red", () => {
+    expect(gateProblems(stand(), list)).toHaveLength(4);
+    expect(gateProblems(arm(), list)).toEqual([]);
   });
 });
 

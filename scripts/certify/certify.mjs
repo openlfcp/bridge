@@ -10,6 +10,9 @@
 //   certify.mjs ids <arm64|x86_64>
 //       the IDs the bridge stand runs for that arch, in order (GATE-PREVIEW is the stand's own first
 //       step, SMOKE-UPDATE replaces the installed app and goes last): the required IDs with a script.
+//   certify.mjs gate <report> [--tolerant]
+//       the stand job's colour: exit 0 when the report certifies; with --tolerant (push, nightly) also when only
+//       the four native-harness IDs are `missing`. Anything else, and an absent report, exits 1.
 //   certify.mjs publish --report <report>=<url> ... --key <private.pem> --out <file> [--previous <file> --public-key <b64>]
 //       the next public manifest (`seq + 1`) with one `certified` entry per report. Refuses (exit 1, nothing
 //       written) when any report is not certified or its fields are incomplete.
@@ -81,6 +84,29 @@ export function reportProblems(report, list) {
   const v = verdict({ version, scenarios: list.scenarios }, level, report.results ?? []);
   for (const r of v.results) if (r.status !== "pass") problems.push(`${r.id}: ${r.status}`);
   return problems;
+}
+
+/** The IDs only the obsidian native harness runs: the bridge stand reports them `missing` (T§4 item 4). */
+export const NATIVE_IDS = [
+  "SMOKE-SECTION",
+  "SMOKE-PREVIEW-TURN-ON",
+  "SMOKE-TURN-OFF-ON",
+  "SMOKE-REMOVE",
+];
+
+/**
+ * Why the stand job is red (empty: green). Strict (workflow_dispatch): red unless the report certifies.
+ * Tolerant (push and the nightly run, which never have the native harness's rows): the same, except that
+ * exactly the NATIVE_IDS may be `missing`. Any other non-pass row, a fail, a skipped or known-failing ID,
+ * an infrastructure error or an absent report stays red. This only decides the job's colour: `certified`,
+ * `assemble` and `publish` are not weakened, and such a report still says `certified: false`.
+ */
+export function gateProblems(report, list, { tolerant = false } = {}) {
+  if (!report) return ["no certification report"];
+  const problems = reportProblems(report, list);
+  if (!tolerant) return problems;
+  const allowed = new Set(NATIVE_IDS.map((id) => `${id}: missing`));
+  return problems.filter((p) => !allowed.has(p));
 }
 
 /** The next manifest: `seq + 1`, one `certified` entry per report; throws, adding nothing, on a bad report. */
@@ -196,6 +222,7 @@ async function main(argv) {
       arch: { type: "string" },
       macos: { type: "string" },
       out: { type: "string" },
+      tolerant: { type: "boolean" },
     },
   });
   const list = readJson(AUTO_LIST);
@@ -220,6 +247,14 @@ async function main(argv) {
       `${r.scenariosVersion} ${r.arch} ${r.macOS}: ${r.certified ? "certified" : "not certified"}`,
     );
     return r.certified ? 0 : 1;
+  }
+  if (cmd === "gate") {
+    const f = positionals[0];
+    const report = f && existsSync(f) ? readJson(f) : undefined;
+    const problems = gateProblems(report, list, { tolerant: a.tolerant });
+    for (const p of problems) console.error(`gate: ${p}`);
+    console.log(problems.length === 0 ? "gate: green" : "gate: red");
+    return problems.length === 0 ? 0 : 1;
   }
   if (cmd === "publish") {
     const reports = (a.report ?? []).map((s) => {
@@ -256,7 +291,7 @@ async function main(argv) {
     console.log(JSON.stringify({ macos: a.macos, arch: a.arch, coverage: c.kind }));
     return c.kind === "certified" ? 0 : 1;
   }
-  console.error("usage: certify.mjs assemble | publish | pages | watch (see the header)");
+  console.error("usage: certify.mjs assemble | gate | publish | pages | watch (see the header)");
   return 2;
 }
 

@@ -4,8 +4,9 @@ name: certify
 # fresh runner (the DMG installed the way a user does, TCC row for the shell only, started through launchd),
 # the scenarios of scenarios-v1-auto.json through public control only, then the certification report
 # (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode). `certified` only when
-# every required ID passed (scripts/certify/certify.mjs); a failed, skipped or missing ID fails the job and
-# no record can be made from the report.
+# every required ID passed (scripts/certify/certify.mjs); a failed, skipped or missing ID leaves the report
+# uncertified and no record can be made from it. The job's colour is the `gate` rule there: strict on
+# workflow_dispatch, and on push / nightly (no native-harness rows) the four native IDs may be `missing`.
 #
 #   - schedule: the nightly run on macos-26 (arm64): a new minor on the runner image starts the clock of
 #     A§9.3a (an issue is opened); it never publishes.
@@ -165,10 +166,17 @@ jobs:
             ${{ runner.temp }}/certify-report-${{ matrix.runner }}.json
             ${{ runner.temp }}/e2e
           if-no-files-found: ignore
-      # The job is red unless the report certifies: a green job proves nothing by itself (T§4 item 4).
+      # The job's colour (T§4 item 4): a green job proves nothing by itself. workflow_dispatch is strict: red
+      # unless the report certifies. push and the nightly run never have the native harness's rows, so there
+      # exactly those four IDs may be `missing`; anything else non-pass, and an absent report, is red. The
+      # report itself still says `certified: false` then, and publish refuses it (rule: certify.mjs gate).
       - name: Gate
         if: always()
-        run: '[ "${{ steps.report.outputs.rc }}" = 0 ] || { echo "not certified (assemble exit ${{ steps.report.outputs.rc }})"; exit 1; }'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          flag=--tolerant; [ "$EVENT" != workflow_dispatch ] || flag=
+          node scripts/certify/certify.mjs gate "$RUNNER_TEMP/certify-report-${{ matrix.runner }}.json" $flag
 
   # The proof of E-055.A1: the report of a real run on the Dev candidate, the publish tool with a test key.
   proof:
