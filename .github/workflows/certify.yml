@@ -61,6 +61,11 @@ jobs:
           echo "runners=$r" >> "$GITHUB_OUTPUT"
 
   stand:
+    # issues: write is for the image watch of the nightly run (it opens an issue); nothing else here writes.
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     needs: plan
     strategy:
       fail-fast: false
@@ -147,8 +152,10 @@ jobs:
             --manifest-sha256 "$(jq -r .manifestSha256 "$r")" --slice "$(jq -r .artifactSliceId "$r")" --arch "$(jq -r .arch "$r")" --macos "$os"; then
             title="certify: macOS $os on image $ImageVersion is not certified"
             echo "::warning::$title"
-            gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qx 0 \
-              && gh issue create --title "$title" --body "The nightly run saw macOS $os (build $(jq -r .osBuild "$r")) on image $ImageVersion with no certified record for the published candidate. Target: certified within 3 working days (A§9.3a). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" || true
+            if gh issue list --state open --search "\"$title\" in:title" --json number --jq 'length' | grep -qx 0; then
+              gh issue create --title "$title" --body "The nightly run saw macOS $os (build $(jq -r .osBuild "$r")) on image $ImageVersion with no certified record for the published candidate. Target: certified within 3 working days (A§9.3a). Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                || echo "::warning::could not open the issue \"$title\" (gh issue create failed): open it by hand"
+            fi
           fi
       - uses: actions/upload-artifact@v5
         if: always()
