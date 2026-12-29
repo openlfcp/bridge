@@ -29,8 +29,9 @@ export function runScenario(id, env = process.env, dir = SCENARIOS_DIR) {
   if (!/^[A-Z0-9-]+$/.test(id) || !existsSync(script))
     return { id, status: "missing", evidence: "no scenario script" };
   const r = spawnSync(script, { env, encoding: "utf8", timeout: 600_000 });
-  if (r.error) return { id, status: "infra-error", evidence: String(r.error.message) };
-  const tail = `${r.stdout}${r.stderr}`.trim().split("\n").slice(-12).join("\n");
+  const tail = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n").slice(-12).join("\n");
+  // A timeout keeps the partial output: it is the only evidence of where the script stopped.
+  if (r.error) return { id, status: "infra-error", evidence: `${r.error.message}\n${tail}`.trim().slice(-800) };
   return { id, status: r.status === 0 ? "pass" : "fail", evidence: tail.slice(-800) };
 }
 
