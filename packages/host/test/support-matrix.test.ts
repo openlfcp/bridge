@@ -10,20 +10,36 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppleItem, ListRef } from "@openlfcp/bridge-reminders";
 import { receiptOf } from "@openlfcp/client";
+import { toBase64url, toHex } from "@openlfcp/core";
 import { principalRef, setTitle } from "@openlfcp/shared-objects";
 import { afterEach, describe, expect, it } from "vitest";
 import { Bootstrap } from "../src/bootstrap.js";
 import { bridgePaths } from "../src/config.js";
 import { Attention, type AttentionCode } from "../src/db/attention.js";
 import { Runs } from "../src/executor/safe-mode.js";
-import { BridgeProcess, EXIT, Holds, Journal } from "../src/index.js";
+import {
+  BINDING_WRITE_MS,
+  BridgeProcess,
+  ControlClient,
+  EXIT,
+  Holds,
+  Journal,
+  type PreviewSource,
+  previewBindings,
+  previewOp,
+  removedLifecycle,
+  storedPreview,
+  turnOnOp,
+} from "../src/index.js";
 import { type MigrationPorts, Migrations } from "../src/migration.js";
 import { attentionCodes } from "../src/needs-attention.js";
 import { markerUrl, OwnershipGuard } from "../src/ownership.js";
+import { sectionView } from "../src/reconcile/section-view.js";
 import { helperReconnector } from "../src/run/machine.js";
 import type { Runtime } from "../src/runtime.js";
 import { HelperSupervisor } from "../src/supervisor.js";
 import { type Bridge, bridge } from "./support/bridge.js";
+import { replicaC } from "./support/replica-c.js";
 import { type SupportHost, supportHost } from "./support/socket.js";
 
 const INSTANCE = "1b2d3f4a-0000-4000-8000-000000000001";
@@ -165,6 +181,123 @@ async function removeFromReminders(binding: string) {
   const r = await bootstrap().unbind(binding);
   expect(r.refused).toBeUndefined();
   return r;
+}
+
+/**
+ * The plugin's Turn on after Remove (A§6.3, B17), through the host's own ops: a preview, then the
+ * approved turn-on of the section, on a run process over the same fake Reminders. Returns the new
+ * binding row (A§6.1: the new list takes the first free name).
+ */
+async function turnOnAgain() {
+  const t0 = Date.parse("2026-12-18T10:00:00Z");
+  let now = t0;
+  const x = toHex(b.R);
+  // The section's pairing as pair-section records it (A§4.3), for the installation that reads it.
+  b.db
+    .prepare("INSERT INTO meta (key, value) VALUES (?, ?)")
+    .run(`section.matrix`, JSON.stringify({ installation: "i", x, operation: "op1", ready: true }));
+  const proc = new BridgeProcess({
+    db: b.db,
+    transport: b.t,
+    installations: [
+      {
+        id: "i",
+        host: new Proxy(b.host, {
+          get(target, key) {
+            if (key === "isLive") return () => true;
+            const v = Reflect.get(target, key, target);
+            return typeof v === "function" ? v.bind(target) : v;
+          },
+        }),
+        receipt: (r, op) => receiptOf(b.storage, r, op),
+        access: { accessCheckedNow: () => true, offlineCommitAllowed: () => true },
+        me: principalRef(b.root),
+        createdBy: b.root,
+      },
+    ],
+    instanceId: INSTANCE,
+    writesVerified: () => true,
+    stopped: () => false,
+    timeZone: "UTC",
+    debounceMs: 5,
+    maxDelayMs: 20,
+    controlEveryMs: 60_000,
+  });
+  await proc.start();
+  try {
+    const c = replicaC(t0, toBase64url(b.R));
+    const gate = { writes: true, state: "certified" } as const;
+    const source: PreviewSource = {
+      section: async () => {
+        const view = sectionView(b.host, b.R);
+        return view === undefined
+          ? undefined
+          : { view: { ...view, live: true }, title: "Inbox", me: principalRef(b.root) };
+      },
+      lists: async () => (await b.t.lists()).lists.map((l) => l.title),
+    };
+    const journal = new Journal(b.db);
+    const cc = new ControlClient({
+      db: b.db,
+      installation: "i",
+      port: c.port,
+      lifecycle: () => removedLifecycle(b.db, "i", now),
+      previews: () => previewBindings(b.db, "i", gate),
+      ops: {
+        preview: previewOp({
+          db: b.db,
+          installation: "i",
+          source,
+          shown: (r) => c.shown(r).preview,
+          now: () => now,
+        }),
+        "turn-on": turnOnOp({
+          db: b.db,
+          journal,
+          installation: "i",
+          source,
+          gate: () => gate,
+          shown: (r) => c.shown(r),
+          process: () => proc,
+          instanceId: INSTANCE,
+          now: () => now,
+        }),
+      },
+      service: () => ({
+        instance: INSTANCE,
+        kind: "reminders",
+        label: "Test Mac",
+        platform: "macos",
+        app: "0.6.0",
+        artifactSliceId: "",
+        macos: "15.0",
+        cert: { state: "certified", manifestSeq: 0, certTestMode: false },
+        capacity: { sections: 1, max: 8, devicesFree: 7 },
+      }),
+      status: () => ({ state: "running" }),
+      now: () => now,
+    });
+    const until = async (ok: () => boolean, what: string) => {
+      for (let i = 0; i < 20 && !ok(); i++) {
+        now += BINDING_WRITE_MS;
+        await cc.tick();
+        await new Promise((r) => setTimeout(r, 0));
+        await proc.idle();
+      }
+      if (!ok()) throw new Error(`no ${what}`);
+    };
+    const pv = c.ask("preview");
+    await until(() => c.event(pv)?.state === "applied", "preview");
+    const kept = storedPreview(b.db, x)?.preview;
+    const on = c.ask("turn-on", { previewId: kept?.id, planHash: kept?.planHash });
+    await until(() => c.event(on)?.state === "applied", "turn-on applied");
+    await proc.idle();
+    return b.db
+      .prepare("SELECT * FROM bindings WHERE resource_id = ? AND state <> 'removed'")
+      .get(x) as { id: string; state: string; target_ref: string; target_title: string };
+  } finally {
+    await proc.stop().catch(() => {});
+  }
 }
 const bindingState = (id: string) =>
   (b.db.prepare("SELECT state FROM bindings WHERE id = ?").get(id) as { state: string }).state;
@@ -534,14 +667,13 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     expect(removed.retired).toBe(false); // the marker is gone: nothing to retire
     expect(bindingState("b")).toBe("removed");
     expect((await lfcpBridge("status")).out).not.toContain("b  active");
-    // On again: a new binding of the section. OPEN until E-034 (REPORT): its new list takes a free
-    // name ("LFCP · Inbox 2", A§6.1); the 0.5 bootstrap here refuses the title still in use.
-    expect(
-      await bootstrap().bind({ installationId: "i", resourceId: resource(), section: "Inbox" }),
-    ).toMatchObject({
-      state: "refused",
-      reason: "list_exists",
-    });
+    // On again (B17): the plugin's Turn on makes a new binding, active, on a new list that takes
+    // the free name (the old list is left as it is).
+    const fresh = await turnOnAgain();
+    expect(fresh.state).toBe("active");
+    expect(fresh.id).not.toBe("b");
+    expect(fresh.target_title).toBe("LFCP · Inbox 2");
+    expect(bindingState("b")).toBe("removed");
   });
 
   it("foreign_bridge: doctor names the other instance; the person deletes its marker; the next check lifts the hold", async () => {
@@ -657,19 +789,11 @@ describe("A§7.3 recovery matrix through support.sock (L2)", () => {
     expect(bindingState("b")).toBe("active");
     await removeFromReminders("b");
     expect(bindingState("b")).toBe("removed");
-    // On again (B17): a new binding, a new list.
-    const again = await bootstrap().bind({
-      installationId: "i",
-      resourceId: resource(),
-      section: "Inbox",
-    });
-    expect(again.state).toBe("pending_dry_run");
-    const id = (again as { bindingId: string }).bindingId;
-    expect(id).not.toBe("b");
-    const row = b.db.prepare("SELECT target_ref FROM bindings WHERE id = ?").get(id) as {
-      target_ref: string;
-    };
-    expect(row.target_ref).not.toBe(old);
+    // On again (B17): the plugin's Turn on makes a new binding, active, on a new list.
+    const fresh = await turnOnAgain();
+    expect(fresh.state).toBe("active");
+    expect(fresh.id).not.toBe("b");
+    expect(fresh.target_ref).not.toBe(old);
     expect((await lfcpBridge("doctor")).out).not.toContain("is gone");
   });
 
