@@ -346,57 +346,102 @@ describe("the packaged support smoke (E-055.A3)", () => {
     "foreign_bridge",
     "list_missing",
   ];
-  /** Every runbook code must have a packaged L6 ID with a script, or be a deferred row with an L2 case. */
+  type Unit = { code: string; variant?: string | undefined };
+  /** One unit per code of a heading; a code with several headings is split by the heading's first parenthesised word. */
+  const unitsOf = (runbook: string): Unit[] => {
+    const raw: Unit[] = [];
+    for (const m of runbook.matchAll(/^## (`.+)$/gm)) {
+      const [head = "", paren = ""] = (m[1] as string).split(/ \((?=[a-z])/);
+      const variant = paren.match(/^[a-z]+/)?.[0];
+      for (const c of head.matchAll(/`([a-z_.]+)`/g)) raw.push({ code: c[1] as string, variant });
+    }
+    return raw.map((u) => (raw.filter((o) => o.code === u.code).length > 1 ? u : { code: u.code }));
+  };
+  /** Every runbook unit must have a packaged L6 ID with a script, or be a deferred row with an L2 case. */
   const accounted = (
-    codes: string[],
+    units: Unit[],
     table: string,
     matrixTest: string,
     deferredRows: string[],
   ): string[] => {
     const problems: string[] = [];
-    for (const c of codes) {
-      const row = table.split("\n").find((l) => l.startsWith("|") && l.includes(`\`${c}\``)) ?? "";
+    for (const { code: c, variant } of units) {
+      const label = variant ? `${c} (${variant})` : c;
+      const row =
+        table
+          .split("\n")
+          .find(
+            (l) =>
+              l.startsWith("|") &&
+              l.includes(`\`${c}\``) &&
+              (variant === undefined || l.includes(`(${variant}`)),
+          ) ?? "";
       const packaged = (row.match(/\b(?:SMOKE|STEP)-[A-Z0-9-]*[A-Z0-9]\b/g) ?? []).filter(
         (id) =>
           l6.includes(id) && existsSync(join(import.meta.dirname, `../e2e/scenarios/${id}.sh`)),
       );
       if (packaged.length > 0) continue;
       if (!deferredRows.includes(c))
-        problems.push(`${c}: no packaged L6 ID with a script, not deferred`);
+        problems.push(`${label}: no packaged L6 ID with a script, not deferred`);
       else if (!new RegExp(`^\\s*it\\(\\s*"${c.replace(/\./g, "\\.")}[:( ]`, "m").test(matrixTest))
-        problems.push(`${c}: deferred without an L2 case`);
+        problems.push(`${label}: deferred without an L2 case`);
     }
     return problems;
   };
-  const codesOf = () =>
-    [
-      ...readFileSync(join(import.meta.dirname, "../../docs/support/runbook.md"), "utf8").matchAll(
-        /^## `([a-z_.]+)`/gm,
-      ),
-    ].map((m) => m[1] as string);
+  const runbookText = readFileSync(
+    join(import.meta.dirname, "../../docs/support/runbook.md"),
+    "utf8",
+  );
+  const unitsNow = () => unitsOf(runbookText);
   const matrixTest = readFileSync(
     join(import.meta.dirname, "../../packages/host/test/support-matrix.test.ts"),
     "utf8",
   );
   it("accounts for every A§7.3 row: a packaged L6 ID with a script, or one of the six deferred rows with an L2 case", () => {
     expect(deferred).toHaveLength(6);
-    expect(accounted(codesOf(), doc, matrixTest, deferred)).toEqual([]);
+    expect(accounted(unitsNow(), doc, matrixTest, deferred)).toEqual([]);
     expect(matrixTest).not.toMatch(/\b(?:it|describe)\.(?:skip|todo)\b/);
   });
   it("fails for a row with neither, and for a deferred row without its L2 case", () => {
-    expect(accounted([...codesOf(), "brand_new_code"], doc, matrixTest, deferred)).toEqual([
+    const units = unitsNow();
+    expect(units).toContainEqual({ code: "shared_item" });
+    expect(units).toContainEqual({ code: "unknown_outcome", variant: "update" });
+    expect(units).toContainEqual({ code: "unknown_outcome", variant: "create" });
+    expect(accounted([...units, { code: "brand_new_code" }], doc, matrixTest, deferred)).toEqual([
       "brand_new_code: no packaged L6 ID with a script, not deferred",
     ]);
     expect(
-      accounted(codesOf(), doc, matrixTest.replace(/it\(\s*"list_missing/g, 'it("x'), deferred),
+      accounted(units, doc, matrixTest.replace(/it\(\s*"list_missing/g, 'it("x'), deferred),
     ).toEqual(["list_missing: deferred without an L2 case"]);
     expect(
       accounted(
-        codesOf(),
+        units,
         doc,
         matrixTest,
         deferred.filter((d) => d !== "foreign_bridge"),
       ),
     ).toEqual(["foreign_bridge: no packaged L6 ID with a script, not deferred"]);
+    // A code dropped from the table, even one sharing a row or a heading with a covered code, is caught.
+    const drop = (re: RegExp) => doc.replace(re, "");
+    expect(
+      accounted(units, drop(/^\| `ambiguous_match`, `shared_item`.*\n/m), matrixTest, deferred),
+    ).toEqual([
+      "ambiguous_match: no packaged L6 ID with a script, not deferred",
+      "shared_item: no packaged L6 ID with a script, not deferred",
+    ]);
+    expect(
+      accounted(
+        units,
+        doc.replace("`ambiguous_match`, `shared_item` |", "`ambiguous_match` |"),
+        matrixTest,
+        deferred,
+      ),
+    ).toEqual(["shared_item: no packaged L6 ID with a script, not deferred"]);
+    expect(
+      accounted(units, drop(/^\| `unknown_outcome` \(update.*\n/m), matrixTest, deferred),
+    ).toEqual(["unknown_outcome (update): no packaged L6 ID with a script, not deferred"]);
+    expect(
+      accounted(units, drop(/^\| `unknown_outcome` \(create.*\n/m), matrixTest, deferred),
+    ).toEqual(["unknown_outcome (create): no packaged L6 ID with a script, not deferred"]);
   });
 });
