@@ -104,7 +104,10 @@ async function main([cmd, dir, ...rest]) {
   return 2;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// Under `node -e`/`--eval` argv[1] is the first extra argument, so a caller that imports this file by
+// passing its path (openlfcp/obsidian's native.yml does, for manifestFacts) would otherwise run the CLI.
+const evaluated = process.execArgv.some((a) => /^(-e|--eval|-p|--print)(=|$)/.test(a));
+if (!evaluated && process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     process.exit(await main(process.argv.slice(2)));
   } catch (e) {
