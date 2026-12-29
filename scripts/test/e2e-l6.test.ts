@@ -22,6 +22,32 @@ const facts = {
 const tmp = mkdtempSync(join(tmpdir(), "lfcp-l6-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
+describe("l6.mjs as a module", () => {
+  it("is importable by `node -e` that is given its own path, without running the CLI", () => {
+    const path = join(__dirname, "../e2e/l6.mjs");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        'const { pathToFileURL } = await import("node:url"); const m = await import(pathToFileURL(process.argv[1]).href); console.log(typeof m.manifestFacts)',
+        path,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(r.stderr).not.toContain("usage:");
+    expect(r.stdout.trim()).toBe("function");
+    expect(r.status).toBe(0);
+  });
+
+  it("still runs the CLI when executed directly: usage error and exit code 2 on bad arguments", () => {
+    const path = join(__dirname, "../e2e/l6.mjs");
+    const r = spawnSync(process.execPath, [path, "bogus-command"], { encoding: "utf8" });
+    expect(r.stderr).toContain("usage:");
+    expect(r.status).toBe(2);
+  });
+});
+
 describe("the L6 report", () => {
   it("carries the machine fields and the certification-test mode", () => {
     const r = buildReport(facts, l6.map(pass));
