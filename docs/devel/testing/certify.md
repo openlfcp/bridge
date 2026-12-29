@@ -80,10 +80,13 @@ The rows of the A§7.3 matrix (runbook of E-061, `docs/support/runbook.md`) and 
 | `migration` | SMOKE-MIGRATE-STATUS | L2 |
 | `safe_mode` | SMOKE-SAFE-MODE-RESET | L2 |
 | journal author, serialization, CLI starts the app, CLI never spawns the helper | SMOKE-SUPPORT-JOURNAL-AUTHOR, SMOKE-SUPPORT-SERIALIZED, SMOKE-CLI-OPENS-APP, SMOKE-CLI-NO-HELPER | |
-| `import_ambiguous`, `bootstrap.list.unknown`, `ownership_lost`, `foreign_bridge`, `list_missing`, `helper_unavailable` | not on the packaged artifact yet (TESTING §3 names the smoke set above) | L2 `support-matrix.test.ts`, executed through `support.sock` |
+| `import_ambiguous`, `bootstrap.list.unknown`, `ownership_lost`, `foreign_bridge`, `list_missing`, `helper_unavailable` | deferred to 0.6.1 (TESTING §3 names the smoke set above) | L2 `support-matrix.test.ts`, executed through `support.sock` |
 
-The packaged support matrix is therefore not complete: the six rows `import_ambiguous`, `bootstrap.list.unknown`,
-`helper_unavailable`, `ownership_lost`, `foreign_bridge` and `list_missing` are proved at L2 only for now, and get
-packaged scenarios in follow-up work.
+The packaged support matrix is therefore not complete. Owner decision of 2026-12-29: the six rows
+`import_ambiguous`, `bootstrap.list.unknown`, `helper_unavailable`, `ownership_lost`, `foreign_bridge` and
+`list_missing` are accepted for 0.6.0 on their L2 proof (`support-matrix.test.ts`, executed through `support.sock`),
+and their packaged scenarios are deferred to 0.6.1. They are not packaged in 0.6.0.
 
-`scripts/test/certify.test.ts` keeps the packaged IDs of this table in the L6 list with a script.
+`scripts/test/certify.test.ts` keeps the packaged IDs of this table in the L6 list with a script, and
+checks that every runbook code has either such an ID or a place among the six deferred rows, each with an L2 case
+in `support-matrix.test.ts`.

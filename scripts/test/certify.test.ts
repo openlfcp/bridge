@@ -337,4 +337,66 @@ describe("the packaged support smoke (E-055.A3)", () => {
     expect(codes.length).toBeGreaterThanOrEqual(10);
     for (const c of codes) expect(doc, c).toContain(`\`${c}\``);
   });
+  // Owner decision of 2026-12-29: these six rows are accepted at L2 for 0.6.0; packaged scenarios come in 0.6.1.
+  const deferred = [
+    "import_ambiguous",
+    "bootstrap.list.unknown",
+    "helper_unavailable",
+    "ownership_lost",
+    "foreign_bridge",
+    "list_missing",
+  ];
+  /** Every runbook code must have a packaged L6 ID with a script, or be a deferred row with an L2 case. */
+  const accounted = (
+    codes: string[],
+    table: string,
+    matrixTest: string,
+    deferredRows: string[],
+  ): string[] => {
+    const problems: string[] = [];
+    for (const c of codes) {
+      const row = table.split("\n").find((l) => l.startsWith("|") && l.includes(`\`${c}\``)) ?? "";
+      const packaged = (row.match(/\b(?:SMOKE|STEP)-[A-Z0-9-]*[A-Z0-9]\b/g) ?? []).filter(
+        (id) =>
+          l6.includes(id) && existsSync(join(import.meta.dirname, `../e2e/scenarios/${id}.sh`)),
+      );
+      if (packaged.length > 0) continue;
+      if (!deferredRows.includes(c))
+        problems.push(`${c}: no packaged L6 ID with a script, not deferred`);
+      else if (!new RegExp(`^\\s*it\\(\\s*"${c.replace(/\./g, "\\.")}[:( ]`, "m").test(matrixTest))
+        problems.push(`${c}: deferred without an L2 case`);
+    }
+    return problems;
+  };
+  const codesOf = () =>
+    [
+      ...readFileSync(join(import.meta.dirname, "../../docs/support/runbook.md"), "utf8").matchAll(
+        /^## `([a-z_.]+)`/gm,
+      ),
+    ].map((m) => m[1] as string);
+  const matrixTest = readFileSync(
+    join(import.meta.dirname, "../../packages/host/test/support-matrix.test.ts"),
+    "utf8",
+  );
+  it("accounts for every A§7.3 row: a packaged L6 ID with a script, or one of the six deferred rows with an L2 case", () => {
+    expect(deferred).toHaveLength(6);
+    expect(accounted(codesOf(), doc, matrixTest, deferred)).toEqual([]);
+    expect(matrixTest).not.toMatch(/\b(?:it|describe)\.(?:skip|todo)\b/);
+  });
+  it("fails for a row with neither, and for a deferred row without its L2 case", () => {
+    expect(accounted([...codesOf(), "brand_new_code"], doc, matrixTest, deferred)).toEqual([
+      "brand_new_code: no packaged L6 ID with a script, not deferred",
+    ]);
+    expect(
+      accounted(codesOf(), doc, matrixTest.replace(/it\(\s*"list_missing/g, 'it("x'), deferred),
+    ).toEqual(["list_missing: deferred without an L2 case"]);
+    expect(
+      accounted(
+        codesOf(),
+        doc,
+        matrixTest,
+        deferred.filter((d) => d !== "foreign_bridge"),
+      ),
+    ).toEqual(["foreign_bridge: no packaged L6 ID with a script, not deferred"]);
+  });
 });
