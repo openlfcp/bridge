@@ -31,9 +31,16 @@ update_fixture
 
 echo "== replace the stand's app with N (build 1), same TCC grant"
 launchctl bootout "$LABEL" 2>/dev/null || true
-pkill -TERM -f "$APP/Contents/MacOS/" || true
-for _ in $(seq 1 60); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 1; done
-rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID"
+# Everything that runs from the app bundle (the app, its host and node, the helper) must be gone before the data
+# is removed; a host still writing makes `rm -rf` fail with "Directory not empty" (seen on the slower Intel runner).
+pkill -TERM -f "$APP/Contents/" || true
+for _ in $(seq 1 60); do pgrep -f "$APP/Contents/" >/dev/null || break; sleep 1; done
+pkill -KILL -f "$APP/Contents/" || true
+for _ in $(seq 1 10); do
+  rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID" 2>/dev/null && break
+  sleep 1
+done
+rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID" || fail "cannot remove the stand's app and data"
 ditto "$WORK/n/LFCP Bridge.app" "$APP"
 GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP"
 ROW="$(tcc_row)"
