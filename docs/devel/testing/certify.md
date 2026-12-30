@@ -102,11 +102,14 @@ All runs use one candidate: the DMG of `release.yml` run
 [macos-26, 52601414996](https://github.com/openlfcp/obsidian/actions/runs/52601414996). Each `candidate.json` equals
 the bridge report's key (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode).
 
-**The full dispatch on the branch** (a branch run with the scenario fixes below, not a run on main),
-`runners` = macos-15, macos-15-intel, macos-26, `obsidian_runs` = `{"macos-15":52531501977,"macos-26":52601414996}`:
-[52696821831](https://github.com/openlfcp/bridge/actions/runs/52696821831), green on all three runners. Main
-lacks these fixes until this branch is merged (the main dispatches 52600380218 and 52607095373 failed on
-macos-15-intel for that reason); the three-runner dispatch on main follows after the merge.
+**The dispatch on main** (E-055.6.2): one `workflow_dispatch` of `certify.yml` on `main` (head `9b45ffb`), `run` =
+52497771222, `runners` = macos-15, macos-15-intel, macos-26, `obsidian_runs` =
+`{"macos-15":52531501977,"macos-26":52601414996}`, `publish=false`, `initialize=false`:
+[52768256279](https://github.com/openlfcp/bridge/actions/runs/52768256279), green on all three runners (`proof` and
+`publish` skipped, as intended). The macos-15-intel job passed on the first attempt. The macos-15 and macos-26 jobs were
+cancelled by GitHub without a runner, macos-15 twice and macos-26 four times ("The job was not acquired by Runner of type hosted even after multiple attempts",
+a macOS arm64 capacity notice), and passed on the rerun of the failed jobs that got a runner. No
+step of any job failed.
 
 | Runner | macOS (build) | scenariosVersion | Result |
 |---|---|---|---|
@@ -115,9 +118,14 @@ macos-15-intel for that reason); the three-runner dispatch on main follows after
 | macos-26 | 26.7.3 (25G342), arm64 | `scenarios-v1-auto/1` | `certified: true`, 33 IDs `pass`, the four native IDs `pass` |
 
 Every packaged support ID of the table above is `pass` on each runner, and the TCC check holds: a Reminders row for
-`org.openlfcp.bridge` (the shell), none for the helper (the test client `org.openlfcp.bridge.l3-person` has its own row,
-as the AX driver needs it). The six rows deferred to 0.6.1 (`import_ambiguous`, `bootstrap.list.unknown`,
-`helper_unavailable`, `ownership_lost`, `foreign_bridge`, `list_missing`) are L2-only for 0.6.0 and are not a failure at L6.
+`org.openlfcp.bridge` (the shell) and no other bridge row, the helper included. The six rows deferred to 0.6.1
+(`import_ambiguous`, `bootstrap.list.unknown`, `helper_unavailable`, `ownership_lost`, `foreign_bridge`,
+`list_missing`) are L2-only for 0.6.0 and are not a failure at L6. No record was published: the release `certification`
+does not exist.
+
+An earlier dispatch on the branch that carried the scenario fixes,
+[52696821831](https://github.com/openlfcp/bridge/actions/runs/52696821831), was green too and led to the merge of those
+fixes (the main dispatches 52600380218 and 52607095373 had failed on macos-15-intel before them).
 
 **The nightly path.** The schedule run [52732583791](https://github.com/openlfcp/bridge/actions/runs/52732583791)
 (main, macos-26, 2026-12-30; GitHub started it about seven hours after the 03:17 UTC slot, the first slot after the
