@@ -117,6 +117,13 @@ Every packaged support ID of the table above is `pass` on each runner, and the T
 as the AX driver needs it). The six rows deferred to 0.6.1 (`import_ambiguous`, `bootstrap.list.unknown`,
 `helper_unavailable`, `ownership_lost`, `foreign_bridge`, `list_missing`) are L2-only for 0.6.0 and are not a failure at L6.
 
+**The nightly path.** The schedule run [52732583791](https://github.com/openlfcp/bridge/actions/runs/52732583791)
+(main, macos-26, 2026-12-30; GitHub started it about seven hours after the 03:17 UTC slot, the first slot after the
+workflow was merged had no run) took the latest successful `release.yml` run with a DMG, the same
+52497771222, and was green. Its `Gate` step ran `--tolerant` (`gate: green`: every required ID `pass`, the four native
+IDs `missing`, so the report says `certified: false` and cannot be published). Its image-watch step ran and printed
+`no published certification manifest yet` as a notice: there is no public manifest, so no uncertified-version issue was opened.
+
 **Pages.** `certify.mjs publish` with a throwaway key over these three reports gave a signed manifest (seq 1, three
 entries) and `certify.mjs pages` produced the download list from it: macOS 15 (arm64, x86_64) and macOS 26 (arm64).
 That was done locally; no public record exists.
