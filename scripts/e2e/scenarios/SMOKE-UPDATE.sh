@@ -15,7 +15,7 @@ PORT=8765
 FEED="$WORK/feed"
 UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
-fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; exit 1; }
+fail() { set +e +o pipefail; echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; { echo "--- feed server"; pgrep -fl http.server || true; lsof -nP -iTCP:$PORT 2>&1 | head -5; curl -sS -m 5 -o /dev/null -w "curl feed: %{http_code}\n" "http://127.0.0.1:$PORT/appcast.xml" 2>&1; env | grep -i proxy || true; echo "--- feed.log"; tail -n 20 "$WORK/feed.log" 2>/dev/null; echo "--- unified log"; /usr/bin/log show --last 15m --style compact --predicate 'process == "LFCP Bridge" AND (eventMessage CONTAINS[c] "update" OR eventMessage CONTAINS[c] "appcast" OR eventMessage CONTAINS[c] "sparkle")' 2>/dev/null | tail -n 60; } >"$WORK/diag.log" 2>&1; exit 1; }
 ok() { echo "SMOKE-UPDATE ok: $*"; }
 build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
@@ -31,9 +31,16 @@ update_fixture
 
 echo "== replace the stand's app with N (build 1), same TCC grant"
 launchctl bootout "$LABEL" 2>/dev/null || true
-pkill -TERM -f "$APP/Contents/MacOS/" || true
-for _ in $(seq 1 60); do pgrep -f "$APP/Contents/MacOS/" >/dev/null || break; sleep 1; done
-rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID"
+# Everything that runs from the app bundle (the app, its host and node, the helper) must be gone before the data
+# is removed; a host still writing makes `rm -rf` fail with "Directory not empty" (seen on the slower Intel runner).
+pkill -TERM -f "$APP/Contents/" || true
+for _ in $(seq 1 60); do pgrep -f "$APP/Contents/" >/dev/null || break; sleep 1; done
+pkill -KILL -f "$APP/Contents/" || true
+for _ in $(seq 1 10); do
+  rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID" 2>/dev/null && break
+  sleep 1
+done
+rm -rf "$APP" "$E2E_DATA" "$HOME/Library/Logs/$BID" || fail "cannot remove the stand's app and data"
 ditto "$WORK/n/LFCP Bridge.app" "$APP"
 GRANT_ONLY=1 L3_OUT="$WORK/tcc" "$ROOT/scripts/l3/tcc-grant.sh" "$APP"
 ROW="$(tcc_row)"
@@ -48,10 +55,22 @@ ok "N (build 1, pid $PID_N) runs"
 "$E2E_CLI" certification-test on || fail "certification-test on"
 
 echo "== Check for Updates… and Sparkle's buttons"
-"$E2E_AX" menu "$BID" "Check for Updates…" >/dev/null
+# The feed server answers late on the Intel runner (a connect timed out at first, then worked): Sparkle's one
+# attempt would fail with «request timed out», so the check starts only once the feed has answered.
+feed=000
+for _ in $(seq 1 60); do
+  feed="$(curl -s -m 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT/appcast.xml" || true)"
+  [ "$feed" = 200 ] && break
+  sleep 2
+done
+[ "$feed" = 200 ] || fail "the local feed does not answer (HTTP $feed)"
+# The menu's titles go to the evidence: on a runner that never starts the check, they say what the app offered.
+"$E2E_AX" menu "$BID" "Check for Updates…" | tr '\n' '|'; echo
 # Sparkle 2's standard window offers «Install Update», then «Install and Relaunch» once downloaded.
 # A button that is not there (yet, or this build asks no second question) is not a failure.
-for _ in $(seq 1 30); do
+# Bounded in time, not in turns: an absent button costs `press` its 20 s search, twice per turn.
+deadline=$((SECONDS + 300))
+while [ "$SECONDS" -lt "$deadline" ]; do
   [ "$(build)" = 2 ] && break
   "$E2E_AX" press "$BID" "Install Update" 2>/dev/null || "$E2E_AX" press "$BID" "Install and Relaunch" 2>/dev/null || true
   sleep 3

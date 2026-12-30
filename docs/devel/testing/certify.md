@@ -90,3 +90,60 @@ and their packaged scenarios are deferred to 0.6.1. They are not packaged in 0.6
 `scripts/test/certify.test.ts` keeps the packaged IDs of this table in the L6 list with a script, and
 checks that every runbook code has either such an ID or a place among the six deferred rows, each with an L2 case
 in `support-matrix.test.ts`.
+
+## Runs on the Dev candidate (E-055.6)
+
+All runs use one candidate: the DMG of `release.yml` run
+[52497771222](https://github.com/openlfcp/bridge/actions/runs/52497771222) (built from `dbf057f`, manifest
+`ae4b2a18…88a7`). Nothing was published: every dispatch had `publish=false` and `initialize=false`.
+
+**Native harness** (openlfcp/obsidian `native.yml`, against that candidate):
+[macos-15, 52531501977](https://github.com/openlfcp/obsidian/actions/runs/52531501977) and
+[macos-26, 52601414996](https://github.com/openlfcp/obsidian/actions/runs/52601414996). Each `candidate.json` equals
+the bridge report's key (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode).
+
+**The full dispatch on the branch** (a branch run with the scenario fixes below, not a run on main),
+`runners` = macos-15, macos-15-intel, macos-26, `obsidian_runs` = `{"macos-15":52531501977,"macos-26":52601414996}`:
+[52696821831](https://github.com/openlfcp/bridge/actions/runs/52696821831), green on all three runners. Main
+lacks these fixes until this branch is merged (the main dispatches 52600380218 and 52607095373 failed on
+macos-15-intel for that reason); the three-runner dispatch on main follows after the merge.
+
+| Runner | macOS (build) | scenariosVersion | Result |
+|---|---|---|---|
+| macos-15 | 15.8.3 (24H241), arm64 | `scenarios-v1-auto/1` | `certified: true`, 33 IDs `pass`, the four native IDs `pass` |
+| macos-15-intel | 15.8.3 (24H241), x86_64 | `v1-intel` | `certified: true`, 29 IDs `pass` |
+| macos-26 | 26.7.3 (25G342), arm64 | `scenarios-v1-auto/1` | `certified: true`, 33 IDs `pass`, the four native IDs `pass` |
+
+Every packaged support ID of the table above is `pass` on each runner, and the TCC check holds: a Reminders row for
+`org.openlfcp.bridge` (the shell), none for the helper (the test client `org.openlfcp.bridge.l3-person` has its own row,
+as the AX driver needs it). The six rows deferred to 0.6.1 (`import_ambiguous`, `bootstrap.list.unknown`,
+`helper_unavailable`, `ownership_lost`, `foreign_bridge`, `list_missing`) are L2-only for 0.6.0 and are not a failure at L6.
+
+**The nightly path.** The schedule run [52732583791](https://github.com/openlfcp/bridge/actions/runs/52732583791)
+(main, macos-26, 2026-12-30; GitHub started it about seven hours after the 03:17 UTC slot, the first slot after the
+workflow was merged had no run) took the latest successful `release.yml` run with a DMG, the same
+52497771222, and was green. Its `Gate` step ran `--tolerant` (`gate: green`: every required ID `pass`, the four native
+IDs `missing`, so the report says `certified: false` and cannot be published). Its image-watch step ran and printed
+`no published certification manifest yet` as a notice: there is no public manifest, so no uncertified-version issue was opened.
+
+**Pages.** `certify.mjs publish` with a throwaway key over these three reports gave a signed manifest (seq 1, three
+entries) and `certify.mjs pages` produced the download list from it: macOS 15 (arm64, x86_64) and macOS 26 (arm64).
+That was done locally; no public record exists.
+
+**Defects the runs revealed** (all in the scenario scripts, none in the product or the gate), found on macos-15-intel
+where the stand is slower, in runs
+[52607095373](https://github.com/openlfcp/bridge/actions/runs/52607095373),
+[52621409593](https://github.com/openlfcp/bridge/actions/runs/52621409593),
+[52635019754](https://github.com/openlfcp/bridge/actions/runs/52635019754),
+[52648058135](https://github.com/openlfcp/bridge/actions/runs/52648058135),
+[52664300073](https://github.com/openlfcp/bridge/actions/runs/52664300073),
+[52675258146](https://github.com/openlfcp/bridge/actions/runs/52675258146) and
+[52685778376](https://github.com/openlfcp/bridge/actions/runs/52685778376):
+
+- SMOKE-UPDATE removed the app's data while the app's host was still running (`rm: Directory not empty`): it now stops
+  every process of the bundle first and retries.
+- Its button loop was bounded in turns, and an absent button costs 20 s per `press`: it is now bounded in time.
+- The local feed server answered late, so Sparkle's single attempt ended with "request timed out": the scenario now
+  waits until the feed answers 200 before it starts the check.
+- A timed-out scenario lost its output: the L6 report now keeps the script's own last lines as evidence.
+- One run (52675258146) lost the runner's network (a Sparkle download and the artifact upload timed out); a rerun was green.
