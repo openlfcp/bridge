@@ -1,0 +1,61 @@
+#!/bin/bash
+# lfcp-runner-once: start one macOS 27 self-hosted runner (one job, label lfcp-macos-27) on the Mac that hosts the VMs.
+#
+# Mints a just-in-time runner config with this host's gh (repo admin), hands it to the VM host over ssh,
+# where run-once.sh boots a throwaway clone of the golden Tart VM, runs the one job and deletes the clone.
+# Nothing secret stays on the host. Start it right before (or after) dispatching the workflow whose job
+# has `runs-on: lfcp-macos-27`; a job queued for that label waits until a runner like this one takes it.
+#
+#   lfcp-runner-once [-H host] [-R openlfcp/bridge] [-n count] [--follow]
+#     -H        ssh host that runs the VMs (default $LFCP_RUNNER_HOST; required, an ssh config alias or user@host)
+#     -R        repository the runner joins (default openlfcp/bridge; openlfcp/obsidian for native.yml)
+#     -n        runners to start one after another (the host runs one VM at a time; default 1)
+#     --follow  stay attached and print the host's log until the last VM is gone
+#   lfcp-runner-once --status   VMs, runs and free disk on the host, our runners on GitHub
+set -euo pipefail
+HOST="${LFCP_RUNNER_HOST:-}"
+REPO=openlfcp/bridge
+COUNT=1
+FOLLOW=0
+LABEL=lfcp-macos-27
+D='$HOME/.local/share/lfcp-runner'
+
+STATUS=0
+[ "${1:-}" = --status ] && { STATUS=1; shift; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H) HOST=$2; shift 2 ;;
+    -R) REPO=$2; shift 2 ;;
+    -n) COUNT=$2; shift 2 ;;
+    --follow) FOLLOW=1; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$HOST" ] || { echo "no host: pass -H <ssh host> or set LFCP_RUNNER_HOST" >&2; exit 2; }
+
+if [ "$STATUS" = 1 ]; then
+  ssh "$HOST" 'pmset -g batt | sed -n 2p; df -h / | tail -1; ~/.local/bin/tart list | grep -E "lfcp-|State"; pgrep -fl run-once.sh || echo "no run-once running"; ls -t /tmp/lfcp-run-once-*.log 2>/dev/null | head -1 | xargs -I{} tail -3 {}'
+  gh api "repos/$REPO/actions/runners" --jq ".runners[] | select(any(.labels[]; .name == \"$LABEL\")) | \"$REPO \(.name) \(.status) busy=\(.busy)\""
+  exit 0
+fi
+ssh -o ConnectTimeout=10 "$HOST" true || { echo "$HOST is not reachable over ssh" >&2; exit 1; }
+ssh "$HOST" 'pmset -g batt | grep -q "AC Power"' || echo "warning: $HOST runs on battery; plug it in for a certify run" >&2
+
+ts=$(date -u +%Y%m%dT%H%M%SZ)
+log="/tmp/lfcp-run-once-$ts.log"
+# One VM at a time (Apple allows two macOS guests; 18 GB of memory does not): the runners run in sequence.
+script=""
+for i in $(seq "$COUNT"); do
+  name="lfcp-27-$ts-$i"
+  jit=$(gh api -X POST "repos/$REPO/actions/runners/generate-jitconfig" -f name="$name" -F runner_group_id=1 \
+    -f 'labels[]=self-hosted' -f 'labels[]=macOS' -f 'labels[]=ARM64' -f "labels[]=$LABEL" -f work_folder=_work \
+    --jq .encoded_jit_config)
+  echo "runner $name registered in $REPO (label $LABEL)"
+  script+="printf %s '$jit' | caffeinate -i $D/run-once.sh lfcp-job-$ts-$i; "
+done
+# Detached on the host: the jobs outlive this ssh session.
+printf '%s' "$script" | ssh "$HOST" "umask 077; cat > /tmp/lfcp-run-once-$ts.sh; chmod 700 /tmp/lfcp-run-once-$ts.sh; (nohup bash -c 'bash /tmp/lfcp-run-once-$ts.sh; rm -f /tmp/lfcp-run-once-$ts.sh' > $log 2>&1 &)"
+echo "started on the host, log $HOST:$log"
+if [ "$FOLLOW" = 1 ]; then
+  ssh "$HOST" "while [ -f /tmp/lfcp-run-once-$ts.sh ]; do sleep 30; done; cat $log"
+fi
