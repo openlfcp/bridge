@@ -102,9 +102,11 @@ All runs use one candidate: the DMG of `release.yml` run
 [macos-26, 52601414996](https://github.com/openlfcp/obsidian/actions/runs/52601414996). Each `candidate.json` equals
 the bridge report's key (manifestSha256, artifactSliceId, arch, macOS, osBuild, scenariosVersion, mode).
 
-**The full dispatch**, `runners` = macos-15, macos-15-intel, macos-26, `obsidian_runs` =
-`{"macos-15":52531501977,"macos-26":52601414996}`:
-[52696821831](https://github.com/openlfcp/bridge/actions/runs/52696821831), green on all three runners.
+**The full dispatch on the branch** (a branch run with the scenario fixes below, not a run on main),
+`runners` = macos-15, macos-15-intel, macos-26, `obsidian_runs` = `{"macos-15":52531501977,"macos-26":52601414996}`:
+[52696821831](https://github.com/openlfcp/bridge/actions/runs/52696821831), green on all three runners. Main
+lacks these fixes until this branch is merged (the main dispatches 52600380218 and 52607095373 failed on
+macos-15-intel for that reason); the three-runner dispatch on main follows after the merge.
 
 | Runner | macOS (build) | scenariosVersion | Result |
 |---|---|---|---|
