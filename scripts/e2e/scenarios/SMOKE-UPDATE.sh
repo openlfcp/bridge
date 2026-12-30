@@ -55,7 +55,15 @@ ok "N (build 1, pid $PID_N) runs"
 "$E2E_CLI" certification-test on || fail "certification-test on"
 
 echo "== Check for Updates… and Sparkle's buttons"
-echo "feed reachable: $(curl -sS -m 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT/appcast.xml" 2>&1)"
+# The feed server answers late on the Intel runner (a connect timed out at first, then worked): Sparkle's one
+# attempt would fail with «request timed out», so the check starts only once the feed has answered.
+feed=000
+for _ in $(seq 1 60); do
+  feed="$(curl -s -m 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT/appcast.xml" || true)"
+  [ "$feed" = 200 ] && break
+  sleep 2
+done
+[ "$feed" = 200 ] || fail "the local feed does not answer (HTTP $feed)"
 # The menu's titles go to the evidence: on a runner that never starts the check, they say what the app offered.
 "$E2E_AX" menu "$BID" "Check for Updates…" | tr '\n' '|'; echo
 # Sparkle 2's standard window offers «Install Update», then «Install and Relaunch» once downloaded.
