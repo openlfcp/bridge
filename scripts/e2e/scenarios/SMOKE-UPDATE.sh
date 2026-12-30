@@ -15,7 +15,7 @@ PORT=8765
 FEED="$WORK/feed"
 UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
-fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; exit 1; }
+fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; { echo "--- feed.log"; tail -n 20 "$WORK/feed.log" 2>/dev/null; echo "--- unified log"; /usr/bin/log show --last 15m --style compact --predicate 'process == "LFCP Bridge" AND (eventMessage CONTAINS[c] "update" OR eventMessage CONTAINS[c] "appcast" OR eventMessage CONTAINS[c] "sparkle")' 2>/dev/null | tail -n 60; } >"$WORK/diag.log" 2>&1; exit 1; }
 ok() { echo "SMOKE-UPDATE ok: $*"; }
 build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
@@ -55,10 +55,13 @@ ok "N (build 1, pid $PID_N) runs"
 "$E2E_CLI" certification-test on || fail "certification-test on"
 
 echo "== Check for Updates… and Sparkle's buttons"
-"$E2E_AX" menu "$BID" "Check for Updates…" >/dev/null
+# The menu's titles go to the evidence: on a runner that never starts the check, they say what the app offered.
+"$E2E_AX" menu "$BID" "Check for Updates…" | tr '\n' '|'; echo
 # Sparkle 2's standard window offers «Install Update», then «Install and Relaunch» once downloaded.
 # A button that is not there (yet, or this build asks no second question) is not a failure.
-for _ in $(seq 1 30); do
+# Bounded in time, not in turns: an absent button costs `press` its 20 s search, twice per turn.
+deadline=$((SECONDS + 300))
+while [ "$SECONDS" -lt "$deadline" ]; do
   [ "$(build)" = 2 ] && break
   "$E2E_AX" press "$BID" "Install Update" 2>/dev/null || "$E2E_AX" press "$BID" "Install and Relaunch" 2>/dev/null || true
   sleep 3
