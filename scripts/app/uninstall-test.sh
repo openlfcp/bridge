@@ -20,7 +20,8 @@ DATA="$HOME/Library/Application Support/$BID"
 HOOKS="$LOGS/test-hooks"
 R="$HOOKS/report.json"
 RUNLOG="$HOOKS/removal-run.log"
-UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+. "$(dirname "$0")/../lib/tccdb.sh"
+UDB="$(lfcp_user_tccdb)" || exit 2
 
 fail() {
   echo "UNINSTALL FAIL: $*"
@@ -51,7 +52,7 @@ fresh_report() {
 }
 report_has() { fresh_report && jq -e "$1" "$R" >/dev/null; }
 app_count() { pgrep -x "LFCP Bridge" | wc -l | tr -d ' '; }
-reminders_rows() { sqlite3 "$UDB" "SELECT count(*) FROM access WHERE service='kTCCServiceReminders' AND client='$BID'"; }
+reminders_rows() { lfcp_tcc_sqlite "$UDB" "SELECT count(*) FROM access WHERE service='kTCCServiceReminders' AND client='$BID'"; }
 
 echo "== environment"
 sw_vers
@@ -75,7 +76,7 @@ mkdir -p "$DATA/seed/nested"
 echo "seeded" >"$DATA/seed/nested/file.txt"
 echo "seeded" >"$DATA/seed.txt"
 # A Reminders row of this app in the user TCC.db, for tccutil reset to take away.
-sqlite3 "$UDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
+lfcp_tcc_sqlite "$UDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
   auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,
   indirect_object_code_identity,flags,last_modified) VALUES ('kTCCServiceReminders','$BID',0,2,4,1,
   NULL,NULL,0,'UNUSED',NULL,0,CAST(strftime('%s','now') AS INTEGER));"

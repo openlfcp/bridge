@@ -13,13 +13,14 @@ APP="$E2E_APP"
 BID=org.openlfcp.bridge
 PORT=8765
 FEED="$WORK/feed"
-UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+. "$ROOT/scripts/lib/tccdb.sh"
+UDB="$(lfcp_user_tccdb)" || exit 2
 LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
 fail() { set +e +o pipefail; echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; { echo "--- feed server"; pgrep -fl http.server || true; lsof -nP -iTCP:$PORT 2>&1 | head -5; curl -sS -m 5 -o /dev/null -w "curl feed: %{http_code}\n" "http://127.0.0.1:$PORT/appcast.xml" 2>&1; env | grep -i proxy || true; echo "--- feed.log"; tail -n 20 "$WORK/feed.log" 2>/dev/null; echo "--- unified log"; /usr/bin/log show --last 15m --style compact --predicate 'process == "LFCP Bridge" AND (eventMessage CONTAINS[c] "update" OR eventMessage CONTAINS[c] "appcast" OR eventMessage CONTAINS[c] "sparkle")' 2>/dev/null | tail -n 60; } >"$WORK/diag.log" 2>&1; exit 1; }
 ok() { echo "SMOKE-UPDATE ok: $*"; }
 build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
-tcc_row() { sqlite3 "$UDB" "SELECT auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = '$BID'"; }
+tcc_row() { lfcp_tcc_sqlite "$UDB" "SELECT auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = '$BID'"; }
 answers() { "$E2E_CLI" status >/dev/null 2>&1; }
 # shellcheck source=../../app/update-fixture.sh
 . "$ROOT/scripts/app/update-fixture.sh"

@@ -27,7 +27,8 @@ DATA="$HOME/Library/Application Support/org.openlfcp.bridge"
 HOOKS="$LOGS/test-hooks"
 R="$HOOKS/report.json"
 HS="$HOOKS/helper-status.json"
-UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+. "$ROOT/scripts/lib/tccdb.sh"
+UDB="$(lfcp_user_tccdb)" || exit 2
 PORT=8765
 FEED="$WORK/feed"
 # shellcheck source=update-fixture.sh
@@ -67,7 +68,7 @@ helper_authorization() { # app → node → helper status, through the running a
   wait_until 30 "the helper's status" test -s "$HS"
   jq -r .authorization "$HS"
 }
-tcc_row() { sqlite3 "$UDB" "SELECT client, auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = 'org.openlfcp.bridge'"; }
+tcc_row() { lfcp_tcc_sqlite "$UDB" "SELECT client, auth_value, hex(csreq) FROM access WHERE service = 'kTCCServiceReminders' AND client = 'org.openlfcp.bridge'"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
 installed_build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
 build_is_2() { [ "$(installed_build)" = 2 ]; }

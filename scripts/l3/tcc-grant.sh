@@ -11,7 +11,8 @@
 set -uo pipefail
 OUT="${L3_OUT:-build/l3/out}"
 mkdir -p "$OUT"
-UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+. "$(dirname "$0")/../lib/tccdb.sh"
+UDB="$(lfcp_user_tccdb)" || exit 2
 since=$(date '+%Y-%m-%d %H:%M:%S')
 
 # Run with a hard deadline (no GNU timeout on macOS images).
@@ -20,7 +21,7 @@ deadline() { local s=$1; shift; perl -e 'alarm shift @ARGV; exec @ARGV or die "e
 # grant <bundle id> <csreq hex>: INSERT OR REPLACE, its columns from PRAGMA table_info (they differ by macOS).
 grant() {
   local bid=$1 hex=$2 info name type notnull dflt v cols=() vals=()
-  info=$(sqlite3 "$UDB" 'PRAGMA table_info(access)') || return 10
+  info=$(lfcp_tcc_sqlite "$UDB" 'PRAGMA table_info(access)') || return 10
   [ -n "$info" ] || return 11
   while IFS='|' read -r _ name type notnull dflt _; do
     case "$name" in
@@ -42,7 +43,7 @@ grant() {
     esac
     cols+=("$name"); vals+=("$v")
   done <<<"$info"
-  sqlite3 "$UDB" "INSERT OR REPLACE INTO access ($(IFS=,; echo "${cols[*]}")) VALUES ($(IFS=,; echo "${vals[*]}"));"
+  lfcp_tcc_sqlite "$UDB" "INSERT OR REPLACE INTO access ($(IFS=,; echo "${cols[*]}")) VALUES ($(IFS=,; echo "${vals[*]}"));"
 }
 
 # The app's code requirement as a hex blob: its designated requirement, or its cdhash (an ad-hoc
@@ -77,7 +78,7 @@ for app in "$@"; do
   [ "$a" = fullAccess ] || failed=1
 done
 
-sqlite3 -header "$UDB" "SELECT service,client,client_type,auth_value,auth_reason,length(csreq) AS csreq_len FROM access WHERE service='kTCCServiceReminders'" >"$OUT/tcc-rows.txt" 2>&1
+lfcp_tcc_sqlite -header "$UDB" "SELECT service,client,client_type,auth_value,auth_reason,length(csreq) AS csreq_len FROM access WHERE service='kTCCServiceReminders'" >"$OUT/tcc-rows.txt" 2>&1
 if [ $failed = 1 ]; then
   echo "Reminders access not granted: see $OUT" >&2
   cat "$OUT/tcc-rows.txt" >&2
