@@ -15,7 +15,7 @@ PORT=8765
 FEED="$WORK/feed"
 UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 LABEL="gui/$(id -u)/org.openlfcp.bridge.agent"
-fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; { echo "--- feed.log"; tail -n 20 "$WORK/feed.log" 2>/dev/null; echo "--- unified log"; /usr/bin/log show --last 15m --style compact --predicate 'process == "LFCP Bridge" AND (eventMessage CONTAINS[c] "update" OR eventMessage CONTAINS[c] "appcast" OR eventMessage CONTAINS[c] "sparkle")' 2>/dev/null | tail -n 60; } >"$WORK/diag.log" 2>&1; exit 1; }
+fail() { echo "SMOKE-UPDATE FAIL: $*"; for f in shell.log host.log; do [ -f "$HOME/Library/Logs/$BID/$f" ] && { echo "--- $f"; tail -n 40 "$HOME/Library/Logs/$BID/$f"; }; done; { echo "--- feed server"; pgrep -fl http.server; lsof -nP -iTCP:$PORT 2>&1 | head -5; curl -sS -m 5 -o /dev/null -w "curl feed: %{http_code}\n" "http://127.0.0.1:$PORT/appcast.xml" 2>&1; env | grep -i proxy; echo "--- feed.log"; tail -n 20 "$WORK/feed.log" 2>/dev/null; echo "--- unified log"; /usr/bin/log show --last 15m --style compact --predicate 'process == "LFCP Bridge" AND (eventMessage CONTAINS[c] "update" OR eventMessage CONTAINS[c] "appcast" OR eventMessage CONTAINS[c] "sparkle")' 2>/dev/null | tail -n 60; } >"$WORK/diag.log" 2>&1; exit 1; }
 ok() { echo "SMOKE-UPDATE ok: $*"; }
 build() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"; }
 requirement() { codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p'; }
@@ -55,6 +55,7 @@ ok "N (build 1, pid $PID_N) runs"
 "$E2E_CLI" certification-test on || fail "certification-test on"
 
 echo "== Check for Updates… and Sparkle's buttons"
+echo "feed reachable: $(curl -sS -m 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT/appcast.xml" 2>&1)"
 # The menu's titles go to the evidence: on a runner that never starts the check, they say what the app offered.
 "$E2E_AX" menu "$BID" "Check for Updates…" | tr '\n' '|'; echo
 # Sparkle 2's standard window offers «Install Update», then «Install and Relaunch» once downloaded.
