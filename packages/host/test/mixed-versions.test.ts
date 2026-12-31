@@ -120,7 +120,7 @@ describe('mixed versions: a "v1+" writer against the bridge 0.6 (A§3.5a)', () =
     expect(runs).toBe(1);
     expect([intents(), gens()]).toEqual([i0, g0]);
     // The refusal is final and remembered: it is not run on a later tick.
-    await client(c.port, { teleport: { run } }).tick();
+    await client(c.port, { "teleport-tasks": { run } }).tick();
     expect(runs).toBe(1);
     expect(c.s.events.u1).toMatchObject({ state: "rejected", code: "unsupported_op" });
   });
@@ -167,7 +167,11 @@ describe('mixed versions: a "v1+" writer against the bridge 0.6 (A§3.5a)', () =
     db.prepare("UPDATE bindings SET target_title = 'Renamed' WHERE id = 'b1'").run();
     now += BINDING_WRITE_MS;
     await cc.tick();
-    expect(c.s.bindings[REF1]).toMatchObject({ list: "Renamed", futureBindingField: "keep" });
+    expect(c.s.bindings[REF1]).toMatchObject({
+      list: "Renamed",
+      futureBindingField: "keep",
+      needsAttention: { code: "future_code", futureDetail: 1 },
+    });
     // The bridge's own needs-attention code replaces the one it did not write, and goes away.
     new Holds(db).set("b1", "foreign_bridge");
     now += BINDING_WRITE_MS;
