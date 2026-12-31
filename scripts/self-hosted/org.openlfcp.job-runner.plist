@@ -8,7 +8,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>[ -s ~/.jitconfig ] || exit 0; cd ~/actions-runner &amp;&amp; ./run.sh --jitconfig "$(cat ~/.jitconfig)" &gt; ~/job-runner.log 2&gt;&amp;1; rm -f ~/.jitconfig; sudo shutdown -h now</string>
+    <string>[ -s ~/.jitconfig ] || exit 0; cd ~/actions-runner &amp;&amp; export PATH="$(cat .path)" &amp;&amp; ./run.sh --jitconfig "$(cat ~/.jitconfig)" &gt; ~/job-runner.log 2&gt;&amp;1; rm -f ~/.jitconfig; sudo shutdown -h now</string>
   </array>
   <key>RunAtLoad</key><true/>
 </dict>
