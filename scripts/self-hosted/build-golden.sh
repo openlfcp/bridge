@@ -48,7 +48,7 @@ pid=$!
 ip=$("$TART" ip --wait 300 "$G")
 for i in $(seq 60); do ssh "${SSHO[@]}" "admin@$ip" true 2>/dev/null && break; sleep 5; done
 ssh "${SSHO[@]}" "admin@$ip" "mkdir -p ~/lfcp"
-scp "${SSHO[@]}" "$D/../lib/tccdb.sh" "$D/vm-check.sh" "admin@$ip:lfcp/"
+scp "${SSHO[@]}" "$D/tccdb.sh" "$D/vm-check.sh" "admin@$ip:lfcp/"
 ssh "${SSHO[@]}" "admin@$ip" "cat > /tmp/tcc.sh" < "$D/configure-tccdb-macos-27.sh"
 ssh "${SSHO[@]}" "admin@$ip" "csrutil status; bash /tmp/tcc.sh; sudo shutdown -h now" || true
 wait "$pid" || true

@@ -38,6 +38,7 @@ ourselves. The setup below gives `certify.yml` (and `native.yml` of openlfcp/obs
 D=~/.local/share/lfcp-runner
 mkdir -p "$D"
 cp scripts/self-hosted/* "$D"/            # run-once.sh, vmssh.sh, build-golden.sh, prepare-golden.sh, ...
+cp scripts/lib/tccdb.sh "$D"/                 # the shared TCC.db resolver build-golden.sh copies into the VM
 ssh-keygen -t ed25519 -N '' -f "$D/vm_key"   # the key the VMs accept
 ```
 
