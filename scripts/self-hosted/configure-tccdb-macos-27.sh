@@ -3,7 +3,7 @@
 ##  File:  configure-tccdb-macos-27.sh
 ##  Desc:  Configure permissions in the TCC databases
 ##  Source: actions/runner-images (MIT), images/macos/scripts/build, as shipped for macOS 27; the golden
-##          VM gets the same rows as GitHub's hosted images. Kept as it is, apart from this note.
+##          VM gets the same rows as GitHub's hosted images. Kept as it is, apart from this note and the user-db resolver.
 ################################################################################
 
 # (runner-images utils not needed on 27)
@@ -17,65 +17,11 @@ case "$macosMajor" in
         ;;
 esac
 
-resolve_user_tccdb() {
-    local base dbPath openPath
-    local -a databases=() activeDatabases=()
-
-    if [[ "$macosMajor" -lt 27 ]]; then
-        dbPath="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-    else
-        base="/private/var/containers/Data/ProtectedSystem"
-        while IFS= read -r dbPath; do
-            databases+=("$dbPath")
-        done < <(
-            sudo find "$base" \
-                -mindepth 6 \
-                -maxdepth 6 \
-                -type f \
-                -path "*/Data/Library/Application Support/com.apple.TCC/TCC.db" \
-                -print
-        )
-
-        case "${#databases[@]}" in
-            0)
-                echo "Unable to find a ProtectedSystem TCC database" >&2
-                return 1
-                ;;
-            1)
-                dbPath="${databases[0]}"
-                ;;
-            *)
-                while IFS= read -r openPath; do
-                    for dbPath in "${databases[@]}"; do
-                        if [[ "$openPath" == "$dbPath" ]]; then
-                            activeDatabases+=("$dbPath")
-                        fi
-                    done
-                done < <(
-                    sudo lsof -c tccd -Fn |
-                        sed -n 's/^n//p' |
-                        grep '/ProtectedSystem/.*/com\.apple\.TCC/TCC\.db$' |
-                        sort -u
-                )
-
-                if [[ "${#activeDatabases[@]}" -ne 1 ]]; then
-                    echo "Unable to identify one active ProtectedSystem TCC database:" >&2
-                    printf '  %s\n' "${databases[@]}" >&2
-                    return 1
-                fi
-                dbPath="${activeDatabases[0]}"
-                ;;
-        esac
-
-    fi
-
-    if ! sudo test -f "$dbPath"; then
-        echo "User TCC database does not exist: $dbPath" >&2
-        return 1
-    fi
-
-    printf '%s\n' "$dbPath"
-}
+# The user database is resolved by the bridge's shared helper (scripts/lib/tccdb.sh), copied into the VM
+# next to this script by build-golden.sh.
+# shellcheck disable=SC1090
+. "${LFCP_TCCDB_LIB:-$HOME/lfcp/tccdb.sh}"
+resolve_user_tccdb() { lfcp_user_tccdb; }
 
 configure_tccdb() {
     local dbPath=$1
