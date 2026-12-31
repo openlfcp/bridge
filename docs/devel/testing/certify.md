@@ -10,6 +10,7 @@ report and, on request, a record in the public certification manifest.
 |---|---|---|
 | nightly (`schedule`, 03:17 UTC) | `macos-26` (arm64) | report; the image watch opens an issue for a macOS minor with no certified record. Never publishes |
 | `workflow_dispatch` | `runners` (default `macos-15`, `macos-15-intel`, `macos-26`) | reports; with `publish` also the record |
+| `workflow_dispatch` with `lfcp-macos-27` in `runners` | the self-hosted macOS 27 runner ([runbook](self-hosted-macos-27.md)) | the same report; its four native IDs come from the artifact `native-lfcp-macos-27-*` of the `obsidian_runs` run |
 | `push` on this workflow or `scripts/certify/**` | `macos-15` | report, then the proof job below (ephemeral test key) |
 
 Inputs of a dispatch: `run` (the `release.yml` run, default the latest successful one with a DMG artifact; the job downloads whichever of

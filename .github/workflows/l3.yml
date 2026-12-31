@@ -23,9 +23,9 @@ on:
   # pull request: workflow_dispatch on that ref.
   push:
     branches: [main]
-    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
+    paths: [".github/workflows/l3.yml", "scripts/l3/**", "scripts/lib/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
   pull_request:
-    paths: [".github/workflows/l3.yml", "scripts/l3/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
+    paths: [".github/workflows/l3.yml", "scripts/l3/**", "scripts/lib/**", "packages/*/test/**/*.l3.test.ts", "packages/host/test/support/**", "scenarios/**", "scripts/scenarios/**"]
   schedule:
     # Nightly (T§2: L3 at night).
     - cron: "17 3 * * *"

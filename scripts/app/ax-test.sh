@@ -19,12 +19,13 @@ APP="/Applications/LFCP Bridge.app"
 BID=org.openlfcp.bridge
 LOGS="$HOME/Library/Logs/org.openlfcp.bridge"
 HOOKS="$LOGS/test-hooks"
-UDB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+. "$ROOT/scripts/lib/tccdb.sh"
+UDB="$(lfcp_user_tccdb)" || exit 2
 AX="$WORK/lfcp-ax"
 
 fail() {
   echo "AX FAIL: $*"
-  sqlite3 "$UDB" "SELECT client,auth_value FROM access WHERE service='kTCCServiceReminders'" || true
+  lfcp_tcc_sqlite "$UDB" "SELECT client,auth_value FROM access WHERE service='kTCCServiceReminders'" || true
   for f in shell.log host.log test-hooks/commands.jsonl; do
     [ -f "$LOGS/$f" ] && { echo "--- $f"; tail -n 40 "$LOGS/$f"; }
   done
@@ -41,7 +42,7 @@ ok "driver trusted for Accessibility"
 ditto "$SRC" "$APP"
 mkdir -p "$HOOKS"
 cp "$ROOT/scripts/app/fake-host.mjs" "$HOOKS/"
-sqlite3 "$UDB" "DELETE FROM access WHERE service='kTCCServiceReminders' AND client='$BID'"
+lfcp_tcc_sqlite "$UDB" "DELETE FROM access WHERE service='kTCCServiceReminders' AND client='$BID'"
 # The app's code requirement (ad-hoc: its cdhash), as scripts/l3/tcc-grant.sh.
 dr=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^#* *designated => //p')
 [ -n "$dr" ] || dr="cdhash H\"$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^CDHash=//p')\""
@@ -52,7 +53,7 @@ echo "== 1. first run, Reminders denied in TCC, then allowed"
 open "$APP"
 "$AX" text "$BID" first-run-text "LFCP Bridge keeps your shared" || fail "no Welcome screen"
 ok "Welcome"
-sqlite3 "$UDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
+lfcp_tcc_sqlite "$UDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
   auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,
   indirect_object_code_identity,flags,last_modified) VALUES ('kTCCServiceReminders','$BID',0,0,4,1,
   X'$CSREQ',NULL,0,'UNUSED',NULL,0,CAST(strftime('%s','now') AS INTEGER));"
@@ -61,7 +62,7 @@ ok "TCC row: kTCCServiceReminders $BID auth_value=0"
 "$AX" text "$BID" first-run-text "LFCP Bridge can't work without access" || fail "no denial screen"
 ok "denial screen after the real request"
 "$AX" press "$BID" "Open System Settings" || fail "Open System Settings"
-sqlite3 "$UDB" "UPDATE access SET auth_value=2, last_modified=CAST(strftime('%s','now') AS INTEGER)
+lfcp_tcc_sqlite "$UDB" "UPDATE access SET auth_value=2, last_modified=CAST(strftime('%s','now') AS INTEGER)
   WHERE service='kTCCServiceReminders' AND client='$BID'"
 ok "TCC row switched to allow (auth_value=2)"
 # Back to the app, as a person does: another app in front, then the app opened again (it

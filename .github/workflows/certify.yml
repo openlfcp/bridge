@@ -11,8 +11,10 @@ name: certify
 #   - schedule: the nightly run on macos-26 (arm64): a new minor on the runner image starts the clock of
 #     A§9.3a (an issue is opened); it never publishes.
 #   - workflow_dispatch: the runners named in `runners` (arm64 macos-15, macos-26; x86_64 macos-15-intel runs
-#     the reduced v1-intel set). `publish` then adds a record to the public certification manifest in the
-#     environment `certify`, which the orchestrator approves: `seq + 1`, signed with the certification key.
+#     the reduced v1-intel set; `lfcp-macos-27` is the self-hosted macOS 27 runner, one throwaway VM per job,
+#     docs/devel/testing/self-hosted-macos-27.md; GitHub has no macOS 27 image, A§9.3a). `publish` then adds
+#     a record to the public certification manifest in the environment `certify`, which the orchestrator
+#     approves: `seq + 1`, signed with the certification key.
 #   - push (this workflow and its scripts): the proof run on macos-15 with an ephemeral test key — the report
 #     of a real run, then the publish tool on it with one ID forced to `fail` (no manifest is written) and
 #     with none (a manifest is written and verifies).
@@ -23,11 +25,11 @@ on:
         description: "release.yml run id whose DMG artifact (release-dry-run or release-developer-id) is certified (default: the latest successful run that has one)"
         required: false
       runners:
-        description: "JSON array of runner labels"
+        description: "JSON array of runner labels: macos-15, macos-15-intel, macos-26, lfcp-macos-27 (self-hosted, start its runner first: scripts/self-hosted/lfcp-runner-once)"
         required: false
         default: '["macos-15","macos-15-intel","macos-26"]'
       obsidian_runs:
-        description: 'JSON object {runner: native.yml run id of openlfcp/obsidian}: the four IDs only the native harness runs'
+        description: 'JSON object {runner: native.yml run id of openlfcp/obsidian}: the four IDs only the native harness runs (for lfcp-macos-27 the artifact native-lfcp-macos-27-*)'
         required: false
         default: "{}"
       publish:
@@ -41,7 +43,7 @@ on:
   schedule:
     - cron: "17 3 * * *"
   push:
-    paths: [".github/workflows/certify.yml", "scripts/certify/**", "scripts/e2e/tcc-shell-only.sh"]
+    paths: [".github/workflows/certify.yml", "scripts/certify/**", "scripts/e2e/tcc-shell-only.sh", "scripts/lib/tccdb.sh"]
 
 permissions:
   contents: read
@@ -57,13 +59,18 @@ jobs:
       runners: ${{ steps.p.outputs.runners }}
     steps:
       - id: p
+        env:
+          INPUT_RUNNERS: ${{ inputs.runners }}
         run: |
           case "${{ github.event_name }}" in
             schedule) r='["macos-26"]' ;;
-            workflow_dispatch) r='${{ inputs.runners }}' ;;
+            workflow_dispatch) r="$INPUT_RUNNERS" ;;
             *) r='["macos-15"]' ;;
           esac
-          echo "runners=$r" >> "$GITHUB_OUTPUT"
+          # Only these labels: a self-hosted label other than ours would queue the job on a runner we do not run.
+          echo "$r" | jq -e 'type == "array" and length > 0 and all(.[]; IN("macos-15","macos-15-intel","macos-26","lfcp-macos-27"))' >/dev/null \
+            || { echo "::error::runners must be a non-empty JSON array of macos-15, macos-15-intel, macos-26, lfcp-macos-27: $r"; exit 1; }
+          echo "runners=$(echo "$r" | jq -c .)" >> "$GITHUB_OUTPUT"
 
   stand:
     # issues: write is for the image watch of the nightly run (it opens an issue); nothing else here writes.
