@@ -21,13 +21,13 @@ LABEL=lfcp-macos-27
 D='$HOME/.local/share/lfcp-runner'
 
 STATUS=0
-[ "${1:-}" = --status ] && { STATUS=1; shift; }
 while [ $# -gt 0 ]; do
   case "$1" in
     -H) HOST=$2; shift 2 ;;
     -R) REPO=$2; shift 2 ;;
     -n) COUNT=$2; shift 2 ;;
     --follow) FOLLOW=1; shift ;;
+    --status) STATUS=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done

@@ -16,8 +16,10 @@ ourselves. The setup below gives `certify.yml` (and `native.yml` of openlfcp/obs
   accepts only the four known labels in `runners`, and runs a self-hosted job only from `workflow_dispatch`
   (never from `push` or the nightly schedule).
 - **No token on the Mac.** `lfcp-runner-once` runs on a machine that has `gh` with admin rights on the repository,
-  mints the JIT config there and pipes it over ssh to `run-once.sh` on the VM host. The config is single-use, lives in the
-  VM only and is removed when the runner ends. The VM host never holds a GitHub credential.
+  mints the JIT config there and pipes it over ssh to `run-once.sh` on the VM host. The config is single-use. It is written to a
+  mode-600 launcher script on the VM host (`/tmp/lfcp-run-once-<timestamp>.sh`) until the batch ends, then that script is
+  deleted; after an interrupted batch delete the leftover script by hand (an unused JIT config expires and is useless
+  once its job is taken). The VM host never holds the repository admin token, which stays on the dispatch machine.
 - **macOS 27's user TCC.db** is in `/private/var/containers/Data/ProtectedSystem/<UUID>/...`, writable with sudo. Every
   script that touches it resolves the path through `scripts/lib/tccdb.sh` (macOS ≥ 27 only; 15 and 26 keep
   `~/Library`).
