@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — unreleased
+
+- **Newer service profile.** A paired `C` whose profile is newer than this bridge knows is not
+  opened and none of its requests run; the menu shows "Update LFCP Bridge" (architecture §3.5a).
+- **Mixed-versions tests.** `packages/host/test/mixed-versions.test.ts` is the T§3 suite; automatic
+  updates are switched on in a release when it is green.
+
 ## 0.6.0 — unreleased
 
 The bridge becomes an app: `LFCP Bridge.app` in the menu bar (macOS 15.0 or later, universal
