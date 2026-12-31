@@ -10,6 +10,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { serviceControlRosterName } from "@openlfcp/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppHost } from "../src/app/serve.js";
 import {
@@ -265,9 +266,9 @@ describe("mixed versions: a profile newer than known (A§3.5a)", () => {
   });
 
   it("the roster name of an old plugin (… (needs Shared Tasks 0.8)) does not hide or change `C`", () => {
-    const named = entry("org.openlfcp.service-control.v1", {
-      name: "Reminders bridge · MacBook Air (needs Shared Tasks 0.8)",
-    });
+    const name = serviceControlRosterName("MacBook Air");
+    expect(name).toBe("Reminders bridge · MacBook Air (needs Shared Tasks 0.8)");
+    const named = entry("org.openlfcp.service-control.v1", { name });
     expect(pickControl([named], url)).toEqual({ resource: named.resource, newer: false });
   });
 
