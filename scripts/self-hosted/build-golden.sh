@@ -50,7 +50,21 @@ for i in $(seq 60); do ssh "${SSHO[@]}" "admin@$ip" true 2>/dev/null && break; s
 ssh "${SSHO[@]}" "admin@$ip" "mkdir -p ~/lfcp"
 scp "${SSHO[@]}" "$D/tccdb.sh" "$D/vm-check.sh" "admin@$ip:lfcp/"
 ssh "${SSHO[@]}" "admin@$ip" "cat > /tmp/tcc.sh" < "$D/configure-tccdb-macos-27.sh"
-ssh "${SSHO[@]}" "admin@$ip" "csrutil status; bash /tmp/tcc.sh; sudo shutdown -h now" || true
+# Accessibility for the processes behind a job here. On GitHub's images scripts/app/ax-grant.sh grants the
+# responsible process /opt/hca/hosted-compute-agent; here a job runs under the launchd agent's /bin/bash and the
+# runner's Runner.Listener/Runner.Worker. Without these rows L6 stops at "the AX driver is not trusted".
+cat > /tmp/lfcp-ax.sh <<'AX'
+SDB="/Library/Application Support/com.apple.TCC/TCC.db"
+for c in /bin/bash "$HOME/actions-runner/bin/Runner.Listener" "$HOME/actions-runner/bin/Runner.Worker"; do
+  sudo sqlite3 "$SDB" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,
+    auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,
+    indirect_object_code_identity,flags,last_modified) VALUES ('kTCCServiceAccessibility','$c',1,2,4,1,NULL,
+    NULL,0,'UNUSED',NULL,0,CAST(strftime('%s','now') AS INTEGER));"
+done
+AX
+ssh "${SSHO[@]}" "admin@$ip" "cat > /tmp/ax.sh" < /tmp/lfcp-ax.sh
+rm -f /tmp/lfcp-ax.sh
+ssh "${SSHO[@]}" "admin@$ip" "csrutil status; bash /tmp/tcc.sh; bash /tmp/ax.sh; sudo shutdown -h now" || true
 wait "$pid" || true
 "$TART" list | grep "$G"
 echo "golden ready"
