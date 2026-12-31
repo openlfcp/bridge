@@ -53,12 +53,18 @@ lfcp_user_tccdb() {
   fi
   while IFS= read -r line; do
     for db in "${found[@]}"; do
-      [ "$line" = "$db" ] && active+=("$db")
+      if [ "$line" = "$db" ]; then
+        case " ${active[*]-} " in *" $db "*) ;; *) active+=("$db") ;; esac
+      fi
     done
   done <<<"$open"
-  if [ "${#active[@]}" -ge 1 ]; then
+  if [ "${#active[@]}" -eq 1 ]; then
     echo "${active[0]}"
     return 0
+  fi
+  if [ "${#active[@]}" -gt 1 ]; then
+    echo "tccdb: tccd holds ${#active[@]} different user TCC.db files open under $root; cannot tell the active one" >&2
+    return 1
   fi
   echo "tccdb: ${#found[@]} user TCC.db files under $root and tccd holds none of them open" >&2
   return 1

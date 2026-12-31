@@ -73,6 +73,24 @@ describe("lfcp_user_tccdb", () => {
     expect(r.stderr).toContain("holds none");
   });
 
+  it("macOS 27, two open paths: an error, no guess; one path listed twice is fine", () => {
+    const root = layout("m27-two-open", ["A", "B"]);
+    const env = { LFCP_TCC_MACOS_MAJOR: "27", LFCP_TCC_PROTECTED_ROOT: root };
+    const two = run("lfcp_user_tccdb", {
+      ...env,
+      LFCP_TCC_OPEN_FILES: `${join(root, "B", rel)}\n${join(root, "A", rel)}\n`,
+    });
+    expect(two.status).not.toBe(0);
+    expect(two.stdout.trim()).toBe("");
+    expect(two.stderr).toContain("different user TCC.db");
+    const dup = run("lfcp_user_tccdb", {
+      ...env,
+      LFCP_TCC_OPEN_FILES: `${join(root, "B", rel)}\n${join(root, "B", rel)}\n`,
+    });
+    expect(dup.status).toBe(0);
+    expect(dup.stdout.trim()).toBe(join(root, "B", rel));
+  });
+
   it("macOS 27, no database: an error", () => {
     const root = layout("m27-empty", []);
     const r = run("lfcp_user_tccdb", { LFCP_TCC_MACOS_MAJOR: "27", LFCP_TCC_PROTECTED_ROOT: root });
