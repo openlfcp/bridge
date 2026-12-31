@@ -32,6 +32,7 @@ import {
   type ServiceControlValidation,
   serviceControlCleanup,
 } from "@openlfcp/shared-objects/service-control";
+import { isAttentionCode } from "../db/attention.js";
 import type { BridgeDatabase } from "../db/database.js";
 import { type ConnectionBudget, fullJitter } from "../lfcp/budget.js";
 import { needsAttention, shownState } from "../needs-attention.js";
@@ -187,6 +188,11 @@ const keep = (have: unknown, want: unknown): unknown =>
         ...Object.fromEntries(Object.entries(want).map(([k, v]) => [k, keep(have[k], v)])),
       }
     : want;
+/** True when `C` holds a needsAttention with a code this bridge does not know. */
+const foreignAttention = (binding: unknown): boolean => {
+  const a = plain(binding) ? binding.needsAttention : undefined;
+  return plain(a) && typeof a.code === "string" && !isAttentionCode(a.code);
+};
 /**
  * The fields of `want` that `C` does not hold as they are, `undefined` when none: `*.put` replaces
  * a field's value whole, so a nested map keeps the keys it has that the host does not write
@@ -1056,7 +1062,12 @@ export class ControlClient {
           pending: st.pending,
           refused: st.refused,
           unconfirmed: st.unconfirmed,
-          needsAttention: attention === undefined ? null : { code: attention.code },
+          // A code the bridge does not know (a newer writer's) is kept, not deleted (A§3.5a).
+          ...(attention === undefined
+            ? foreignAttention(s.bindings[ref])
+              ? {}
+              : { needsAttention: null }
+            : { needsAttention: { code: attention.code } }),
           // The phase of an open Turn off or Remove (A§6.3); gone when the op ends.
           lifecycle: op === undefined ? null : { op: op.op, phase: op.phase },
           // The preview it was turned on from (A§6.1): the binding's entry has none.

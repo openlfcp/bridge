@@ -36,7 +36,6 @@ import {
 } from "@openlfcp/client";
 import { fromHex, type ResourceId, resourceId } from "@openlfcp/core";
 import { principalRef } from "@openlfcp/shared-objects";
-import { SERVICE_CONTROL_PROFILE_ID } from "@openlfcp/shared-objects/service-control";
 import { openNodeInstallation } from "@openlfcp/storage-node";
 import type { ShellCode } from "../app/serve.js";
 import { ManifestCache } from "../artifact/cache.js";
@@ -55,6 +54,7 @@ import { Departure } from "../control/depart-op.js";
 import { ControlExec } from "../control/exec.js";
 import { MAX_SECTIONS, pairSectionOp, sectionsTaken } from "../control/pair-section.js";
 import { type PreviewSource, previewBindings, previewOp } from "../control/preview-op.js";
+import { pickControl } from "../control/profile.js";
 import { Questions } from "../control/questions.js";
 import { removedLifecycle, removeOp } from "../control/remove-op.js";
 import { retryHelperOp } from "../control/retry-helper.js";
@@ -244,9 +244,7 @@ async function openInstallationRow(
     });
     closers.push(() => access.close());
     // C on the same coordinator, opened before the host starts (A§3.3–3.5).
-    const C = paired.find(
-      (p) => p.profile === SERVICE_CONTROL_PROFILE_ID && p.ready && p.url === url,
-    )?.resource;
+    const { resource: C, newer } = pickControl(paired, url);
     const control = C === undefined ? undefined : await host.openControl(C);
     const me = node.installation.signer.descriptor.principalId;
     const root = (await deviceIdentity(node))?.root;
@@ -261,6 +259,7 @@ async function openInstallationRow(
         // §5.9: a blocked batch → the access tracker asks revocationStatus.
         onBlocked: (hex) => void access.refused(resourceId(fromHex(hex)), "blocked"),
         ...(control === undefined ? {} : { control }),
+        ...(newer ? { controlNewer: true } : {}),
       },
       close,
     };
@@ -963,6 +962,7 @@ export async function machineProcess(o: {
     ...routing,
     depart: (op, a) => departure.depart(op, a),
     onDeparture: (l) => departure.onDeparture(l),
+    updateRequired: () => opened.ports.some((p) => p.controlNewer === true),
     onQuestion: (l) => {
       questionListeners.add(l);
       // The questions already open (asked before, or readable once `C` loaded) go first.

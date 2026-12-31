@@ -38,6 +38,7 @@
 
 import { isAbsolute } from "node:path";
 import type { CodeIdentity } from "../artifact/gate.js";
+import { UPDATE_BRIDGE_REASON } from "../control/profile.js";
 import { resume, stop, stopState } from "../db/stop.js";
 import { EXIT } from "../exit.js";
 import type { RunningProcess } from "../runtime.js";
@@ -393,7 +394,8 @@ export class AppHost {
   #settle(): void {
     if (this.#ending !== undefined || this.#process === undefined) return;
     this.#state = stopState(this.#o.home) === undefined ? "running" : "paused";
-    this.#reason = undefined;
+    // A§3.5a: a `C` newer than this bridge knows is never run; the shell says to update.
+    this.#reason = this.#process.updateRequired?.() === true ? UPDATE_BRIDGE_REASON : undefined;
   }
 
   /** Starts the run process once at a time; a shutdown during it stops what it brings. */
