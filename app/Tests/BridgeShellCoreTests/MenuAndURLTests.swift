@@ -59,6 +59,15 @@ final class MenuModelTests: XCTestCase {
     XCTAssertEqual(MenuModel.icon(s), .attention)
   }
 
+  func testANewerServiceControlProfileAsksForABridgeUpdate() {
+    var s = ShellState()
+    s.apply(.status(state: .running, reason: "update_bridge", sections: []))
+    XCTAssertEqual(MenuModel.headline(s), "Update LFCP Bridge")
+    XCTAssertEqual(MenuModel.icon(s), .attention)
+    s.apply(.status(state: .running, reason: nil, sections: []))
+    XCTAssertEqual(MenuModel.headline(s), "Up to date")
+  }
+
   func testSectionRowsQuestionsAndAttention() {
     var s = ShellState()
     s.apply(

@@ -118,6 +118,8 @@ public enum MenuModel {
 
   public static func headline(_ s: ShellState) -> String {
     if s.reconnecting { return "Reconnecting…" }
+    // A§3.5a: a `C` newer than this bridge knows is never run.
+    if s.host == .running, s.hostReason == "update_bridge" { return "Update LFCP Bridge" }
     switch s.host {
     case nil, .starting?: return "Starting…"
     case .running?: return needsSomething(s) ? "Needs attention" : "Up to date"
@@ -129,7 +131,9 @@ public enum MenuModel {
 
   public static func icon(_ s: ShellState) -> IconState {
     if s.host == .paused { return .stopped }
-    if s.host == .unavailable || needsSomething(s) || s.loginItem == .requiresApproval {
+    if s.host == .unavailable || needsSomething(s) || s.hostReason == "update_bridge"
+      || s.loginItem == .requiresApproval
+    {
       return .attention
     }
     return .normal

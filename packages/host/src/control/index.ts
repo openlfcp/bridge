@@ -79,6 +79,12 @@ export {
   type TurnOnGate,
 } from "./preview-op.js";
 export {
+  isNewerControlProfile,
+  type PairedEntry,
+  pickControl,
+  UPDATE_BRIDGE_REASON,
+} from "./profile.js";
+export {
   QUESTION_KINDS,
   type QuestionDraft,
   Questions,

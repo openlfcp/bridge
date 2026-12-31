@@ -78,6 +78,8 @@ export interface RunningProcess {
     | undefined;
   /** Questions asked and gone, for the shell's `question` events; returns the unsubscribe. */
   onQuestion?(listener: (e: QuestionEvent) => void): () => void;
+  /** A `C` newer than this bridge knows is paired (A§3.5a): the shell shows "Update LFCP Bridge". */
+  updateRequired?(): boolean;
 }
 
 export interface Runtime {

@@ -92,6 +92,8 @@ export interface InstallationPorts {
   readonly onBlocked?: (resourceHex: string) => void;
   /** The service resource `C` of this installation, open on its host (A§3.3–3.5). */
   readonly control?: ControlPort;
+  /** A `C` with a profile newer than known is paired: not opened, its requests never run (A§3.5a). */
+  readonly controlNewer?: boolean;
 }
 
 export type WriteModeTransport = RemindersTransport & {

@@ -63,7 +63,7 @@ repeats a field's value.
 | `codeCheck` | `id`, `paths` (bundle-relative Mach-O files of the host's slice) | the write gate (A§9.1 (3)–(5)): before the first start of the helper and before every restart. The shell answers with `codeIdentity`: `SecStaticCodeCheckValidity` (strict, nested code) of its bundle, its running cdhash, and the cdhash of each path for its arch (`app/Sources/BridgeShellCore/CodeCheck.swift`). No answer in 60 s → preview |
 
 `status.state`: `starting` (before the run process), `running`, `paused` (STOP is set),
-`unavailable` (the run process could not start; `reason: start_failed`), `stopping` (after
+`unavailable` (the run process could not start; `reason: start_failed`), `running` with `reason: update_bridge` (a `C` whose profile is newer than this bridge knows is paired: the bridge does not open it and runs none of its requests; the menu says «Update LFCP Bridge», architecture §3.5a), `stopping` (after
 `shutdown`, `reason` is the shutdown reason).
 
 `error.code`: `bad_line`, `unknown_command`, `bad_arguments`, `not_implemented`,
