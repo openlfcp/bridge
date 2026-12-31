@@ -33,7 +33,8 @@ if ! [ -x ~/actions-runner/run.sh ]; then
   tar xzf r.tgz && rm r.tgz
 fi
 # The runner's environment: PATH of a login shell, ImageOS-like facts some actions read.
-printf 'PATH=%s\n' "$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" > ~/actions-runner/.path
+# .path holds the bare PATH value (no PATH= prefix): run-once's job plist exports it before run.sh.
+printf '%s\n' "$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" > ~/actions-runner/.path
 printf 'LANG=en_US.UTF-8\n' > ~/actions-runner/.env
 
 # Never sleep, never lock: the stand's app and Reminders need the live GUI session.

@@ -74,8 +74,11 @@ If a job runs out of disk (the image has about 10 GB free after the tools), grow
 3. The runner takes one job and powers the VM off; `run-once.sh` then deletes the clone. A runner nobody used is not
    removed by this; see cleanup.
 
-Each job needs its own runner: for a dispatch with several `lfcp-macos-27` jobs (bridge and obsidian each have one),
-start one runner per job and repository.
+Each job needs its own runner. Obsidian's `native.yml` in L6 mode runs two jobs on the label (`server`, then
+`native`), so start two runners for it (`-n 2`); bridge's `certify.yml` runs one (`stand`).
+
+The first green proof on macOS 27.3 (2026-12-31, candidate `release.yml` run 52497771222): obsidian `native.yml`
+run 52919231355, then bridge `certify.yml` run 52922091557 (`certify-report-lfcp-macos-27`); `stand` took 75 minutes.
 
 ## Cleanup
 
